@@ -23,6 +23,8 @@ def summarize(payload):
     return {'id': str(head['transaction_head__id']), 'code': head.get('transaction_head__code'),
             'registration': head.get('car_auto_number'), 'opened_at': head.get('transaction_head__date'),
             'gdpr': gdpr, 'native_signature': state, 'gdpr_file_present': present,
+            'document_states': payload.get('sms_or_qrcode_sended') or {},
+            'available_documents': payload.get('documents') or {},
             'pictures': pictures, 'gallery_urls': payload.get('gallery_urls'),
             'gallery_verified': isinstance(pictures, (list, dict)),
             'gallery_empty': isinstance(pictures, (list, dict)) and not pictures}
@@ -61,6 +63,7 @@ async def audit(include_thumbnails=False):
                 transaction_head__type:h.transaction_head__type,transaction_head__status:h.transaction_head__status,
                 car_auto_number:h.car_auto_number,transaction_head__date:h.transaction_head__date},
                 electronic:{has_gdpr:p.electronic?.has_gdpr},sms_or_qrcode_sended:p.sms_or_qrcode_sended,
+                documents:p.documents??{},
                 pictures:p.pictures??null,gallery_urls:p.gallery_urls??null};
             }catch(e){return {id,error:String(e.message||'Read failed')};}
           })));

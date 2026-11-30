@@ -456,6 +456,31 @@ def master_page(request: Request):
     return HTMLResponse((BASE / 'static/master.html').read_text(encoding='utf-8'))
 
 
+@app.get('/cereri/comenzi-incomplete-dsm', response_class=HTMLResponse)
+def dsm_reception_review_page(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    return HTMLResponse((BASE / 'static/dsm_reception_review.html').read_text(encoding='utf-8'))
+
+
+@app.get('/api/dashboard/dsm-reception-review')
+async def dsm_reception_review_status(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from dsm_reception_review import start
+    return JSONResponse(start(DATA_DIR), headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/dashboard/dsm-reception-review/refresh')
+async def dsm_reception_review_refresh(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    if not request.headers.get('x-albatros-signature') and not _same_origin_request(request):
+        raise HTTPException(403, 'Origine invalidă.')
+    from dsm_reception_review import start
+    return JSONResponse(start(DATA_DIR, force=True), headers={'Cache-Control': 'no-store'})
+
+
 @app.get('/api/dashboard/master/pre-reception')
 def pre_reception_status(request: Request):
     _master_access(request)
@@ -9247,6 +9272,13 @@ def requests_dashboard():
             <div class="value" id="acceptedCount">0</div>
         </div>
     </div>
+
+    <a href="/cereri/comenzi-incomplete-dsm" id="dsm-reception-card" style="display:flex;align-items:center;gap:18px;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #c5a15b;border-radius:14px;text-decoration:none;color:#24374d;box-shadow:0 4px 20px #25344608">
+        <span style="font-size:28px" aria-hidden="true">▣</span>
+        <span style="flex:1"><strong style="font-size:17px">Comenzi incomplete DSM</strong><small style="display:block;color:#63748a;margin-top:4px" id="dsm-reception-card-detail">Semnături, documente și fotografii de recepție</small></span>
+        <strong id="dsm-reception-card-count" style="font-size:26px">—</strong><span aria-hidden="true">→</span>
+    </a>
+    <script src="/static/dsm_reception_card.js" defer></script>
 
     <div style="
         display:flex;

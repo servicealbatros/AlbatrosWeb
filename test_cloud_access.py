@@ -30,6 +30,20 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_reception_review_is_available_to_advisors_with_existing_login_and_origin_rules(self):
+        from unittest.mock import patch
+        fixture = {'checked_at': None, 'rows': [], 'counts': None, 'refreshing': True}
+        with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL': 'false', 'RECEPTION_BRIDGE_URL': ''}), patch('dsm_reception_review.start', return_value=fixture):
+            client = TestClient(app, base_url='https://app.servicealbatros.ro')
+            self.assertEqual(client.get('/api/dashboard/dsm-reception-review').status_code, 401)
+            self.assertEqual(client.get('/cereri/comenzi-incomplete-dsm').status_code, 401)
+            client.post('/receptie/login', data={'username': 'test-user', 'password': 'test-password'}, follow_redirects=False)
+            self.assertEqual(client.get('/api/dashboard/dsm-reception-review').status_code, 200)
+            self.assertEqual(client.get('/cereri/comenzi-incomplete-dsm').status_code, 200)
+            self.assertIn('dsm-reception-card', client.get('/cereri').text)
+            self.assertEqual(client.post('/api/dashboard/dsm-reception-review/refresh', headers={'Origin': 'https://other.invalid'}).status_code, 403)
+            self.assertEqual(client.post('/api/dashboard/dsm-reception-review/refresh', headers={'Origin': 'https://app.servicealbatros.ro'}).status_code, 200)
+
     def test_morning_tick_sends_once_on_weekday_and_never_on_weekend(self):
         import asyncio
         import app as core

@@ -1,0 +1,81 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import dsm_reception_review as review
+
+
+class ChecklistTests(unittest.TestCase):
+    def row(self, **updates):
+        value = dict(id='123', code='PHDEV-TEST', registration='B101TST', gdpr='signed',
+            gdpr_file_present=True, pictures=[], document_states={})
+        value.update(updates)
+        return value
+
+    def test_pdf_and_generic_images_never_prove_signature_or_laterals(self):
+        result = review.classify(self.row(pictures=[dict(extension='pdf', picture='Comanda de Lucru'),
+            dict(extension='jpg', picture_type='')]))
+        checks = {c['key']: c['state'] for c in result['checks']}
+        self.assertEqual(checks['work_order'], 'review')
+        self.assertEqual(checks['km'], 'review')
+        self.assertEqual(checks['left'], 'review')
+        self.assertEqual(checks['right'], 'review')
+
+    def test_open_order_does_not_require_final_documents(self):
+        images = [dict(extension='jpg', picture_type=kind) for kind in ['odometer', 'car_left', 'car_right']]
+        states = {k: 'complete' for k in ['2_vehicle_handover', '2_service_offer', '2_work_order']}
+        result = review.classify(self.row(pictures=images, document_states=states))
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(len(result['checks']), 7)
+
+    def test_other_transaction_signature_does_not_approve_current_order(self):
+        result = review.classify(self.row(document_states={'1_service_offer': 'signed'}))
+        self.assertIn('Deviz estimativ', result['missing'])
+
+    def test_empty_gallery_and_unknown_gallery_are_different(self):
+        missing = review.classify(self.row())
+        unknown = review.classify(self.row(pictures=None))
+        self.assertIn('Poză kilometraj', missing['missing'])
+        self.assertIn('Poză kilometraj', unknown['review'])
+        self.assertNotIn('Poză kilometraj', unknown['missing'])
+
+    def test_gdpr_file_without_electronic_signature_is_a_review(self):
+        result = review.classify(self.row(gdpr='file_requires_signature_review'))
+        self.assertNotIn('Acord GDPR', result['missing'])
+        self.assertIn('Acord GDPR', result['review'])
+
+
+class CacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_or_partial_refresh_retains_last_complete_snapshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            old = {'checked_at': '2026-01-01T00:00:00+00:00', 'rows': [{'id': '123'}], 'counts': {'missing': 1}}
+            review.path(root).write_text(json.dumps(old))
+            with patch.object(review, 'audit', AsyncMock(return_value={'errors': [{'id': '456'}]})):
+                await review.refresh(root)
+            result = review.cached(root)
+            self.assertEqual(result['rows'], old['rows'])
+            self.assertTrue(result['refresh_error'])
+
+    async def test_concurrent_visits_share_one_refresh_and_first_load_is_not_zero(self):
+        with tempfile.TemporaryDirectory() as root:
+            gate = asyncio.Event()
+            async def read():
+                await gate.wait()
+                return {'checked_at': datetime.now(timezone.utc).isoformat(), 'rows': [], 'errors': []}
+            with patch.object(review, 'audit', AsyncMock(side_effect=read)) as fetch:
+                self.assertIsNone(review.start(root)['counts'])
+                review.start(root)
+                await asyncio.sleep(0)
+                self.assertEqual(fetch.await_count, 1)
+                gate.set()
+                await review.TASKS[str(Path(root).resolve())]
+                self.assertEqual(review.cached(root)['counts']['total'], 0)
+                self.assertFalse(review.start(root)['refreshing'])
+
+
+if __name__ == '__main__':
+    unittest.main()

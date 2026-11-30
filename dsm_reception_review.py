@@ -1,0 +1,126 @@
+"""Advisor reception checklist. DSM is read-only; only this report is cached."""
+import asyncio
+import json
+import re
+import unicodedata
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dsm_reception_audit import audit
+
+TASKS = {}
+ERRORS = {}
+TTL = 300
+SIGNED = {'signed', 'complete', 'completed'}
+DOCUMENTS = {
+    'handover': ('Proces-verbal predare-primire', ('handover', 'delivery_reception', 'car_receipt', 'vehicle_acceptance', 'proces verbal de predare primire autovehicul')),
+    'estimate': ('Deviz estimativ', ('service_offer', 'estimated_budget', 'estimate', 'deviz estimativ')),
+    'work_order': ('Comandă de lucru', ('service_order', 'work_order', 'working_order', 'repair_order', 'comanda de lucru')),
+}
+
+
+def normalized(value):
+    return re.sub(r'[^a-z0-9]+', ' ', unicodedata.normalize('NFKD', str(value)).encode('ascii', 'ignore').decode().lower()).strip()
+
+
+def state(value):
+    if isinstance(value, dict):
+        value = next((value[k] for k in ('record_status__code', 'sms_feedback', 'status', 'state') if value.get(k)), '')
+    return str(value or '').strip().lower()
+
+
+def classify(row):
+    checks = []
+    native = row.get('document_states') or {}
+    pictures = row.get('pictures')
+    gallery_known = isinstance(pictures, (list, dict))
+    pictures = list(pictures.values()) if isinstance(pictures, dict) else pictures or []
+    pictures = [p for p in pictures if isinstance(p, dict)]
+    gdpr = row.get('gdpr')
+    gdpr_state = ('ok' if gdpr == 'signed' else 'missing' if gdpr == 'missing_signed_agreement'
+                  else 'registered' if row.get('gdpr_file_present') in (True, 1, '1') else 'review')
+    checks.append(dict(key='gdpr', label='Acord GDPR', state=gdpr_state,
+        detail='Semnat electronic în DSM' if gdpr_state == 'ok' else
+               'Acord înregistrat în DSM; semnătura pe document se verifică în DSM' if gdpr_state == 'registered' else
+               'Acord GDPR lipsă' if gdpr_state == 'missing' else 'Stare GDPR neconfirmată'))
+    for key, (label, aliases) in DOCUMENTS.items():
+        match = [(k, state(v)) for k, v in native.items()
+                 if str(k).startswith('2_') and any(normalized(a) in normalized(str(k)[2:]) for a in aliases)]
+        saved = any(any(normalized(a) in normalized(p.get('picture', '')) for a in aliases)
+                    for p in pictures if str(p.get('extension', '')).lower() == 'pdf')
+        signed = any(s in SIGNED for k, s in match)
+        status = 'ok' if signed else 'review' if saved else 'missing' if gallery_known else 'review'
+        checks.append(dict(key=key, label=label, state=status,
+            detail='Semnat în DSM' if signed else 'PDF existent; semnătură de verificat' if saved else
+                   'Trimis, dar semnătura nu este confirmată' if match else
+                   'Document semnat negăsit pe deviz' if gallery_known else 'Documente neconfirmate'))
+    image_ext = {'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'}
+    images = [p for p in pictures if str(p.get('extension', '')).lower() in image_ext]
+    odo = any(normalized(p.get('picture_type', '')) in {'odometer', 'mileage', 'kilometraj'} for p in images)
+    km = 'ok' if odo else 'review' if images or not gallery_known else 'missing'
+    checks.append(dict(key='km', label='Poză kilometraj', state=km,
+        detail='Fotografie etichetată kilometraj în DSM' if odo else 'Fotografii existente, kilometraj de verificat' if images else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+    other = [p for p in images if normalized(p.get('picture_type', '')) not in {'odometer', 'mileage', 'kilometraj'}]
+    for side, label in [('left', 'Laterala stângă'), ('right', 'Laterala dreaptă')]:
+        tagged = any(normalized(p.get('picture_type', '')) in {side, 'car '+side, 'vehicle '+side, side+' side'} for p in other)
+        status = 'ok' if tagged else 'review' if other or not gallery_known else 'missing'
+        checks.append(dict(key=side, label=label, state=status,
+            detail='Fotografie etichetată în DSM' if tagged else 'Fotografii existente; laterala trebuie verificată' if other else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+    missing = [c['label'] for c in checks if c['state'] == 'missing']
+    review = [c['label'] for c in checks if c['state'] in {'review', 'registered'}]
+    return {k: row.get(k) for k in ('id', 'code', 'registration', 'opened_at')} | {
+        'checks': checks, 'missing': missing, 'review': review,
+        'status': 'missing' if missing else 'review' if review else 'complete',
+        'dsm_url': 'https://s.servicemanager.q-service.ro/special/transaction/index/'+str(row['id'])}
+
+
+def path(root):
+    return Path(root) / 'dsm_reception_review.json'
+
+
+def cached(root):
+    try:
+        report = json.loads(path(root).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        report = {'checked_at': None, 'rows': [], 'counts': None, 'errors': []}
+    key = str(Path(root).resolve())
+    report['refreshing'] = key in TASKS and not TASKS[key].done()
+    report['refresh_error'] = ERRORS.get(key)
+    return report
+
+
+async def refresh(root):
+    key = str(Path(root).resolve())
+    try:
+        raw = await audit()
+        if raw.get('errors'):
+            raise ValueError('Unele devize nu au putut fi citite. Ultimul raport complet este păstrat.')
+        rows = [classify(r) for r in raw['rows']]
+        report = {'checked_at': raw['checked_at'], 'rows': rows, 'errors': [],
+                  'counts': {**{s: sum(r['status'] == s for r in rows) for s in ('missing', 'review', 'complete')},
+                             'total': len(rows)}, 'read_only': True}
+        target = path(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix('.tmp')
+        temporary.write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
+        temporary.replace(target)
+        ERRORS.pop(key, None)
+    except Exception:
+        ERRORS[key] = 'Nu am putut actualiza complet datele DSM. Raportul anterior este păstrat; verifică sesiunea DSM și încearcă din nou.'
+
+
+def start(root, force=False):
+    key = str(Path(root).resolve())
+    current = cached(root)
+    if current['refreshing']:
+        return current
+    fresh = False
+    if current.get('checked_at'):
+        try:
+            fresh = (datetime.now(timezone.utc)-datetime.fromisoformat(current['checked_at'])).total_seconds() < TTL
+        except ValueError:
+            pass
+    if force or not fresh:
+        TASKS[key] = asyncio.create_task(refresh(root))
+        current['refreshing'] = True
+    return current

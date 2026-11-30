@@ -28,7 +28,7 @@ def summarize(payload):
             'gallery_empty': isinstance(pictures, (list, dict)) and not pictures}
 
 
-async def audit():
+async def audit(include_thumbnails=False):
     refs = await _open_order_refs()
     rows, errors, skipped = [], [], []
     for offset in range(0, len(refs), 4):
@@ -41,6 +41,22 @@ async def audit():
               if(!r.ok||r.url.includes('/login'))throw Error('DSM authentication/read failure');
               const p=await r.json(), h=p.transaction;
               if(String(h?.transaction_head__id)!==id)throw Error('DSM identity mismatch');
+              if(__THUMBNAILS__ && Array.isArray(p.pictures)){
+                for(const picture of p.pictures){
+                  if(!['jpg','jpeg','png','webp','gif'].includes(String(picture.extension||'').toLowerCase()))continue;
+                  try{
+                    const u=new URL(picture.url,location.origin);
+                    if(u.origin!==location.origin)throw Error('Image origin mismatch');
+                    const image=await fetch(u.href,{credentials:'same-origin',signal:AbortSignal.timeout(12000)});
+                    const mime=image.headers.get('content-type')||'';
+                    if(!image.ok||!mime.startsWith('image/'))throw Error('Image unavailable');
+                    const bytes=new Uint8Array(await image.arrayBuffer());
+                    if(bytes.length>1000000)throw Error('Thumbnail too large');
+                    let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));
+                    picture.audit_thumbnail_data='data:'+mime+';base64,'+btoa(binary);
+                  }catch(e){picture.audit_read_error=String(e.message||'Image read failed');}
+                }
+              }
               return {transaction:{transaction_head__id:h.transaction_head__id,transaction_head__code:h.transaction_head__code,
                 transaction_head__type:h.transaction_head__type,transaction_head__status:h.transaction_head__status,
                 car_auto_number:h.car_auto_number,transaction_head__date:h.transaction_head__date},
@@ -48,7 +64,7 @@ async def audit():
                 pictures:p.pictures??null,gallery_urls:p.gallery_urls??null};
             }catch(e){return {id,error:String(e.message||'Read failed')};}
           })));
-        })()'''.replace('__IDS__', json.dumps(ids)))
+        })()'''.replace('__IDS__', json.dumps(ids)).replace('__THUMBNAILS__', 'true' if include_thumbnails else 'false'))
         if not isinstance(values, list) or len(values) != len(ids):
             raise ValueError('Răspuns DSM incomplet; auditul nu poate fi confirmat.')
         for value in values:

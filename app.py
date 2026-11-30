@@ -441,11 +441,11 @@ def _master_access(request):
 
 
 @app.get('/api/dashboard/master/dsm-reception-audit')
-async def master_dsm_reception_audit(request: Request):
+async def master_dsm_reception_audit(request: Request, include_thumbnails: bool = False):
     _master_access(request)
     from dsm_reception_audit import audit
     try:
-        return JSONResponse(await audit(), headers={'Cache-Control': 'no-store'})
+        return JSONResponse(await audit(include_thumbnails=include_thumbnails), headers={'Cache-Control': 'no-store'})
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(502, str(exc)) from exc
 

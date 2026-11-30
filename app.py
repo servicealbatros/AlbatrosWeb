@@ -440,6 +440,16 @@ def _master_access(request):
         raise HTTPException(status_code=403, detail='Origine invalidă.')
 
 
+@app.get('/api/dashboard/master/dsm-reception-audit')
+async def master_dsm_reception_audit(request: Request):
+    _master_access(request)
+    from dsm_reception_audit import audit
+    try:
+        return JSONResponse(await audit(), headers={'Cache-Control': 'no-store'})
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @app.get('/master', response_class=HTMLResponse)
 def master_page(request: Request):
     _master_access(request)

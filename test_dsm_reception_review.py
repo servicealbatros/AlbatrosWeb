@@ -36,6 +36,14 @@ class ChecklistTests(unittest.TestCase):
         result = review.classify(self.row(document_states={'1_service_offer': 'signed'}))
         self.assertIn('Deviz estimativ', result['missing'])
 
+    def test_current_dsm_document_codes_and_final_estimate_are_distinct(self):
+        states = {k: 'complete' for k in ['minutes_of_handing_over_and_receipt_car', 'detailed_estimate', 'work_order_form']}
+        result = review.classify(self.row(document_states=states))
+        for key in ['handover', 'estimate', 'work_order']:
+            self.assertEqual(next(c['state'] for c in result['checks'] if c['key'] == key), 'ok')
+        result = review.classify(self.row(document_states={'rar_estimate': 'complete', 'detailed_estimate_additional': 'complete'}))
+        self.assertIn('Deviz estimativ', result['missing'])
+
     def test_empty_gallery_and_unknown_gallery_are_different(self):
         missing = review.classify(self.row())
         unknown = review.classify(self.row(pictures=None))

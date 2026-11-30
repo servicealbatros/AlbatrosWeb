@@ -15,9 +15,9 @@ ATTEMPTS = {}
 TTL = 300
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
-    'handover': ('Proces-verbal predare-primire', ('handover', 'delivery_reception', 'car_receipt', 'vehicle_acceptance', 'proces verbal de predare primire autovehicul')),
-    'estimate': ('Deviz estimativ', ('service_offer', 'estimated_budget', 'estimate', 'deviz estimativ')),
-    'work_order': ('Comandă de lucru', ('service_order', 'work_order', 'working_order', 'repair_order', 'comanda de lucru')),
+    'handover': ('Proces-verbal predare-primire', ('minutes_of_handing_over_and_receipt_car', 'vehicle_handover', 'handover_protocol', 'delivery_reception', 'proces verbal de predare primire autovehicul')),
+    'estimate': ('Deviz estimativ', ('detailed_estimate', 'service_offer', 'estimated_budget', 'estimate', 'deviz estimativ')),
+    'work_order': ('Comandă de lucru', ('work_order_form', 'service_order', 'work_order', 'working_order', 'repair_order', 'comanda de lucru')),
 }
 
 
@@ -46,8 +46,18 @@ def classify(row):
                'Acord înregistrat în DSM; semnătura pe document se verifică în DSM' if gdpr_state == 'registered' else
                'Acord GDPR lipsă' if gdpr_state == 'missing' else 'Stare GDPR neconfirmată'))
     for key, (label, aliases) in DOCUMENTS.items():
-        match = [(k, state(v)) for k, v in native.items()
-                 if str(k).startswith('2_') and any(normalized(a) in normalized(str(k)[2:]) for a in aliases)]
+        # DSM currently returns unprefixed codes; older versions include the
+        # transaction kind. Never let a final/additional estimate approve the initial estimate.
+        match = []
+        for document, evidence in native.items():
+            document = str(document)
+            typed = re.match(r'^(\d+)_(.+)$', document)
+            if typed:
+                if typed[1] != '2':
+                    continue
+                document = typed[2]
+            if normalized(document) in {normalized(a) for a in aliases}:
+                match.append((document, state(evidence)))
         saved = any(any(normalized(a) in normalized(p.get('picture', '')) for a in aliases)
                     for p in pictures if str(p.get('extension', '')).lower() == 'pdf')
         signed = any(s in SIGNED for k, s in match)

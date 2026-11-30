@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ from dsm_reception_audit import audit
 
 TASKS = {}
 ERRORS = {}
+ATTEMPTS = {}
 TTL = 300
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
@@ -91,6 +93,7 @@ def cached(root):
 
 async def refresh(root):
     key = str(Path(root).resolve())
+    ATTEMPTS[key] = time.monotonic()
     try:
         raw = await audit()
         if raw.get('errors'):
@@ -113,6 +116,8 @@ def start(root, force=False):
     key = str(Path(root).resolve())
     current = cached(root)
     if current['refreshing']:
+        return current
+    if not force and key in ERRORS and time.monotonic() - ATTEMPTS.get(key, 0) < 60:
         return current
     fresh = False
     if current.get('checked_at'):

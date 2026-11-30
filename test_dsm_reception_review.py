@@ -76,6 +76,16 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(review.cached(root)['counts']['total'], 0)
                 self.assertFalse(review.start(root)['refreshing'])
 
+    async def test_unavailable_dsm_does_not_retry_on_every_poll(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(review, 'audit', AsyncMock(side_effect=RuntimeError('DSM unavailable'))) as fetch:
+                review.start(root)
+                await review.TASKS[str(Path(root).resolve())]
+                failed = review.start(root)
+                self.assertFalse(failed['refreshing'])
+                self.assertTrue(failed['refresh_error'])
+                self.assertEqual(fetch.await_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

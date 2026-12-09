@@ -9275,7 +9275,7 @@ def requests_dashboard():
 
     <a href="/cereri/comenzi-incomplete-dsm" id="dsm-reception-card" style="display:flex;align-items:center;gap:18px;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #c5a15b;border-radius:14px;text-decoration:none;color:#24374d;box-shadow:0 4px 20px #25344608">
         <span style="font-size:28px" aria-hidden="true">▣</span>
-        <span style="flex:1"><strong style="font-size:17px">Comenzi incomplete DSM</strong><small style="display:block;color:#63748a;margin-top:4px" id="dsm-reception-card-detail">Semnături, documente și fotografii de recepție</small></span>
+        <span style="flex:1"><strong style="font-size:17px">Fi?e incomplete DSM</strong><small style="display:block;color:#63748a;margin-top:4px" id="dsm-reception-card-detail">Semnături, documente și fotografii de recepție</small></span>
         <strong id="dsm-reception-card-count" style="font-size:26px">—</strong><span aria-hidden="true">→</span>
     </a>
     <script src="/static/dsm_reception_card.js" defer></script>

@@ -18,6 +18,7 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;transition:trans
 @media(max-width:1000px){.shell{grid-template-columns:1fr;height:auto}.panel{max-height:600px}.calendar{height:800px}}
 @keyframes readyPulse{0%,100%{background:#bbf7d0;box-shadow:0 0 0 2px #16a34a}50%{background:#86efac;box-shadow:0 0 0 5px #22c55e66}}.appointment.vehicle-ready{border-color:#16a34a!important;background:#bbf7d0!important;animation:readyPulse 1.8s ease-in-out infinite}.ready-flag{display:block;color:#14532d;font-weight:900}@media(prefers-reduced-motion:reduce){.appointment.vehicle-ready{animation:none}}
 .notification-item .notification-dismiss{float:right;margin:0 0 5px 8px;background:#fff;color:#991b1b;border:1px solid #fca5a5}.notification-item .notification-dismiss:active{transform:scale(.95);background:#fee2e2}
+.reception-review-link{display:flex;align-items:center;gap:10px;margin:10px 10px 0;padding:11px 12px;border:1px solid #e4d4a9;border-left:4px solid #b88932;border-radius:6px;background:#fffbef;color:#24374d;text-decoration:none;flex-shrink:0}.reception-review-link:hover{background:#fff3d4}.reception-review-link:focus-visible{outline:3px solid #2563eb;outline-offset:2px}.reception-review-link>span{flex:1;min-width:0}.reception-review-link strong{display:block;font-size:14px}.reception-review-link small{display:block;margin-top:5px;font-size:11px;line-height:1.4;color:#65728a}.reception-review-link .reception-count{font-size:23px;background:#fff0c8;padding:5px 8px;border-radius:6px;min-width:36px;text-align:center}
 </style>
 </head>
 <body>
@@ -25,6 +26,10 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;transition:trans
 <main class="shell">
  <aside class="panel">
   <div class="panel-title"><span>Cereri din dashboard</span><button id="refreshSignedOffersButton" onclick="refreshSignedOffers(this)" title="Actualizează ofertele semnate din DSM" aria-label="Actualizează ofertele semnate din DSM">↻</button></div>
+  <a id="dsm-reception-card" class="reception-review-link" href="/cereri/comenzi-incomplete-dsm" aria-label="Deschide fi?ele incomplete DSM">
+   <span><strong>Fi?e incomplete DSM</strong><small id="dsm-reception-card-detail">Documente, semn?turi ?i fotografii</small></span>
+   <strong id="dsm-reception-card-count" class="reception-count">?</strong><b aria-hidden="true">?</b>
+  </a>
   <div class="requests" id="requests"></div>
   <div class="notification-panel" id="mechanicReports" hidden></div><div class="notification-panel" id="notifications"></div>
  </aside>
@@ -36,6 +41,7 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;transition:trans
   <div class="status" id="status">Programările sunt salvate numai în proiectul SAFE.</div>
  </section>
 </main>
+<script src="/static/dsm_reception_card.js?v=20261209" defer></script>
 
 <div class="modal hidden" id="requestPreviewModal" onclick="if(event.target===this)closeRequestPreview()">
  <div class="dialog request-preview">

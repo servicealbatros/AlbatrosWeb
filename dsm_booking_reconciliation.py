@@ -44,9 +44,9 @@ def candidates(db_path):
         archived = conn.execute("SELECT 1 FROM sqlite_master WHERE name='request_archive'").fetchone()
         archive_filter = ' AND NOT EXISTS (SELECT 1 FROM request_archive ar WHERE ar.request_id=r.id)' if archived else ''
         rows = conn.execute('''SELECT r.id,r.registration,r.vin,r.status,l.transaction_id,
-            l.document_code,l.signature_state,l.payload_json FROM service_requests r
+            l.document_code,l.signature_state,l.eligibility,l.payload_json FROM service_requests r
             JOIN dsm_accepted_offer_links l ON l.request_id=r.id
-            WHERE r.source='dsm_accepted_offer' AND r.status IN ('acceptat','programat')''' + archive_filter).fetchall()
+            WHERE r.source='dsm_accepted_offer' AND r.status IN ('acceptat','programat','ofertat')''' + archive_filter).fetchall()
         result = []
         for row in rows:
             row = dict(row)
@@ -54,7 +54,10 @@ def candidates(db_path):
             row.update(document_type=str(payload.get('document_type') or '1'),
                        order_ids=payload.get('order_ids') or [], order_codes=payload.get('order_codes') or [],
                        signature_basis=payload.get('signature_basis') or '')
-            if (row['signature_state'] in {'signed', 'complete', 'completed'}
+            row['review_only'] = bool(row['status'] == 'ofertat' and row['eligibility'] == 'offered'
+                and payload.get('queue_stage') == 'open_order_review' and row['order_ids'])
+            if ((row['signature_state'] in {'signed', 'complete', 'completed'}
+                    and row['status'] in {'acceptat','programat'} or row['review_only'])
                     and str(row['transaction_id']).isdigit()
                     and re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', str(row['vin'] or '').upper())
                     and str(payload.get('vin') or '').upper() == str(row['vin']).upper()
@@ -170,7 +173,8 @@ def verified_booking(row, root, ident, detail, related=None):
         signed = signed or signature_status(order) in {'signed','complete','completed'}
         signed = signed or (row.get('signature_basis') == 'previously_verified_offer_and_exact_open_order'
                             and not signature_status(root) and not signature_status(order))
-    if not signed:
+    review_order = bool(row.get('review_only') and orders)
+    if not signed and not review_order:
         return None
     if (plate(detail.get('carNumber')) != plate(row['registration'])
             or not str(head.get('car_id') or '').isdigit()
@@ -197,7 +201,7 @@ def verified_booking(row, root, ident, detail, related=None):
     live_related = ident in appointment_ids(row, [], root, related)
     codes = reference_codes(' '.join(str(detail.get(k) or '') for k in ('description','services','work_summary')))
     allowed_codes = reference_codes(row['document_code']+' '+' '.join(row.get('order_codes') or []))
-    direct = (str(detail.get('estimateId')) == row['transaction_id']
+    direct = (row.get('document_type', '1') == '1' and str(detail.get('estimateId')) == row['transaction_id']
               and str(detail.get('estimateType')) == '1')
     direct = direct or (str(detail.get('estimateType')) == '2' and str(detail.get('estimateId')) in orders)
     if (str(detail.get('estimateType')) in {'1', '2'} and str(detail.get('estimateId') or '').isdigit()
@@ -206,10 +210,16 @@ def verified_booking(row, root, ident, detail, related=None):
         return None
     if not live_related and not direct and not (codes and codes.issubset(allowed_codes)):
         return None
+    if review_order and not (live_related or direct):
+        # Removing an unsigned review card requires a native work/appointment link.
+        # Text references alone never prove that this unconfirmed work was booked.
+        return None
     return dict(request_id=row['id'], registration=row['registration'], offer_id=row['transaction_id'],
                 offer_code=row['document_code'], dsm_appointment_id=detail['code'], dsm_native_appointment_id=ident,
                 start_at=start.isoformat(), end_at=end.isoformat(),
-                basis='Exact signed DSM offer and vehicle; existing DSM appointment verified')
+                signature_confirmed=bool(signed),
+                basis=('Exact DSM work order and vehicle; existing DSM appointment verified'
+                       if review_order else 'Exact signed DSM offer and vehicle; existing DSM appointment verified'))
 
 
 async def reconcile(db_path, *, apply=False):
@@ -271,7 +281,7 @@ async def reconcile(db_path, *, apply=False):
                         (request_id INTEGER PRIMARY KEY, payload_json TEXT NOT NULL, verified_at TEXT NOT NULL)''')
                     conn.execute('INSERT OR REPLACE INTO dsm_booking_reconciliations VALUES (?,?,?)',
                                  (row['id'], json.dumps(proof), datetime.now(timezone.utc).isoformat()))
-                    conn.execute("UPDATE service_requests SET status='rezolvat' WHERE id=? AND status IN ('acceptat','programat')", (row['id'],))
+                    conn.execute("UPDATE service_requests SET status='rezolvat' WHERE id=? AND status IN ('acceptat','programat','ofertat')", (row['id'],))
                     resolved.append(row['id'])
         return dict(ok=True, checked=len(rows), verified=unique, pending=pending,
                     resolved_request_ids=resolved, applied=apply)

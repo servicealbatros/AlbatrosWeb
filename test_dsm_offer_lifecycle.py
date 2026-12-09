@@ -253,6 +253,79 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['verified'][0]['dsm_appointment_id'], 'APP-2215')
         self.assertEqual(result['verified'][0]['dsm_native_appointment_id'], '20391')
 
+    async def test_unsigned_review_order_with_native_booking_leaves_queue_without_becoming_signed(self):
+        data = self.review_item()
+        ident = apply_snapshot(self.db, [data], include_unconfirmed=True)['request_ids'][0]
+        appointment = dict(code='APP-2215', carId='25', carNumber='B100TST', description='Other work',
+            start='2026-11-23T08:30', end='2026-11-23T09:30', estimateType='2', estimateId='2')
+        with patch.object(bookings, 'read_offer_details', AsyncMock(return_value={'1': self.quote, '2': self.order})), \
+             patch.object(bookings, 'search_appointments', AsyncMock(return_value={'20391'})), \
+             patch.object(bookings, 'read_appointment', AsyncMock(return_value=appointment)):
+            preview = await bookings.reconcile(self.db, apply=False)
+            self.assertEqual(preview['verified'][0]['request_id'], ident)
+            self.assertFalse(preview['verified'][0]['signature_confirmed'])
+            self.assertEqual(request_by_id(self.db, ident)['status'], 'ofertat')
+            result = await bookings.reconcile(self.db, apply=True)
+            self.assertEqual(result['resolved_request_ids'], [ident])
+            self.assertEqual((await bookings.reconcile(self.db, apply=True))['resolved_request_ids'], [])
+        self.assertEqual(accepted_requests(self.db), [])
+        record = offer_record(self.db, ident)
+        self.assertEqual(record['signature_state'], '')
+        apply_snapshot(self.db, [data], include_unconfirmed=True)
+        self.assertEqual(request_by_id(self.db, ident)['status'], 'rezolvat')
+        with connection(self.db) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM scheduler_appointments').fetchone()[0], 0)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='dsm_booking_approvals'").fetchone():
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM dsm_booking_approvals').fetchone()[0], 0)
+
+    async def test_unsigned_review_order_billed_in_dsm_is_resolved_without_signing(self):
+        ident = apply_snapshot(self.db, [self.review_item()], include_unconfirmed=True)['request_ids'][0]
+        self.order['transaction']['transaction_head__status'] = 'billed'
+        async def read(ids):
+            return {i: {'1': self.quote, '2': self.order}[i] for i in ids}
+        with patch('dsm_billing_sync._read_details', AsyncMock(side_effect=read)):
+            result = await reconcile_billed_requests(self.db)
+        self.assertEqual(result['resolved_request_ids'], [ident])
+        self.assertEqual(offer_record(self.db, ident)['signature_state'], '')
+        self.assertEqual(accepted_requests(self.db), [])
+
+    async def test_review_order_text_wrong_work_wrong_vehicle_and_cancelled_booking_stay_visible(self):
+        ident = apply_snapshot(self.db, [self.review_item()], include_unconfirmed=True)['request_ids'][0]
+        base = dict(code='APP-2215', carId='25', carNumber='B100TST', description='PHDEV-10 OFERTA-1',
+                    start='2026-11-23T08:30', end='2026-11-23T09:30', canCancel=True)
+        for change in [{}, dict(estimateType='2', estimateId='99'), dict(estimateType='2', estimateId='2',carId='26'),
+                       dict(estimateType='2',estimateId='2',status='cancelled'), dict(estimateType='2',estimateId='2',carNumber='B101TST')]:
+            with self.subTest(change=change), \
+                 patch.object(bookings, 'read_offer_details', AsyncMock(return_value={'1': self.quote, '2': self.order})), \
+                 patch.object(bookings, 'search_appointments', AsyncMock(return_value={'20391'})), \
+                 patch.object(bookings, 'read_appointment', AsyncMock(return_value={**base, **change})):
+                self.assertEqual((await bookings.reconcile(self.db, apply=True))['resolved_request_ids'], [])
+                self.assertEqual(request_by_id(self.db, ident)['status'], 'ofertat')
+
+    async def test_standalone_unsigned_order_native_parent_proves_booking_without_signature(self):
+        self.order['transaction'].update(parent_transaction_type='3', parent_transaction_id='20391', parent_transaction_code='APP-2215')
+        row = lifecycle.classify({'2': self.order})[0]
+        row['detail'] = {**item('2', 'PHDEV-10')['detail'], **row['extra']}
+        ident = apply_snapshot(self.db, [row], include_unconfirmed=True)['request_ids'][0]
+        appointment = dict(code='APP-2215', carId='25', carNumber='B100TST', description='Programare DSM',
+                           start='2026-11-23T08:30', end='2026-11-23T09:30', canCancel=True)
+        with patch.object(bookings, 'read_offer_details', AsyncMock(return_value={'2': self.order})), \
+             patch.object(bookings, 'search_appointments', AsyncMock(return_value=set())), \
+             patch.object(bookings, 'read_appointment', AsyncMock(return_value=appointment)) as reader:
+            result = await bookings.reconcile(self.db, apply=True)
+        self.assertEqual(result['resolved_request_ids'], [ident])
+        reader.assert_awaited_once_with('20391')
+        self.assertFalse(result['verified'][0]['signature_confirmed'])
+
+    async def test_unsigned_offer_without_open_review_order_is_never_cleared_as_booked(self):
+        data = item(); data.update(reason='offered', signature='sent')
+        data['detail']['queue_stage'] = 'sent_offer'
+        ident = apply_snapshot(self.db, [data])['request_ids'][0]
+        with patch.object(bookings, 'read_offer_details', AsyncMock()) as reader:
+            self.assertEqual((await bookings.reconcile(self.db, apply=True))['checked'], 0)
+        reader.assert_not_called()
+        self.assertEqual(request_by_id(self.db, ident)['status'], 'ofertat')
+
     def test_unrelated_payloads_cannot_supply_native_booking_relation(self):
         row = dict(transaction_id='1', registration='B100TST', id=1, order_ids=['2'])
         unrelated = document('9')

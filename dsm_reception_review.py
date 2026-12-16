@@ -13,6 +13,7 @@ TASKS = {}
 ERRORS = {}
 ATTEMPTS = {}
 TTL = 300
+SCHEMA_VERSION = 2
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
     'handover': ('Proces-verbal predare-primire', ('minutes_of_handing_over_and_receipt_car', 'vehicle_handover', 'handover_protocol', 'delivery_reception', 'proces verbal de predare primire autovehicul')),
@@ -73,11 +74,16 @@ def classify(row):
     checks.append(dict(key='km', label='Poză kilometraj', state=km,
         detail='Fotografie etichetată kilometraj în DSM' if odo else 'Fotografii existente, kilometraj de verificat' if images else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
     other = [p for p in images if normalized(p.get('picture_type', '')) not in {'odometer', 'mileage', 'kilometraj'}]
-    for side, label in [('left', 'Laterala stângă'), ('right', 'Laterala dreaptă')]:
-        tagged = any(normalized(p.get('picture_type', '')) in {side, 'car '+side, 'vehicle '+side, side+' side'} for p in other)
+    for angle, label, aliases in [
+        ('front', 'Fotografie unghi față', {'front', 'car front', 'vehicle front', 'front angle',
+            'front left', 'front right', 'car front left', 'car front right', 'fata', 'unghi fata', 'fata stanga', 'fata dreapta'}),
+        ('rear', 'Fotografie unghi spate', {'rear', 'back', 'car rear', 'vehicle rear', 'rear angle',
+            'rear left', 'rear right', 'car rear left', 'car rear right', 'spate', 'unghi spate', 'spate stanga', 'spate dreapta'}),
+    ]:
+        tagged = any(normalized(p.get('picture_type', '')) in aliases for p in other)
         status = 'ok' if tagged else 'review' if other or not gallery_known else 'missing'
-        checks.append(dict(key=side, label=label, state=status,
-            detail='Fotografie etichetată în DSM' if tagged else 'Fotografii existente; laterala trebuie verificată' if other else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+        checks.append(dict(key=angle, label=label, state=status,
+            detail='Fotografie etichetată în DSM' if tagged else 'Fotografii existente; unghiul trebuie verificat vizual în DSM' if other else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
     missing = [c['label'] for c in checks if c['state'] == 'missing']
     review = [c['label'] for c in checks if c['state'] in {'review', 'registered'}]
     return {k: row.get(k) for k in ('id', 'code', 'registration', 'opened_at')} | {
@@ -109,7 +115,7 @@ async def refresh(root):
         if raw.get('errors'):
             raise ValueError('Unele devize nu au putut fi citite. Ultimul raport complet este păstrat.')
         rows = [classify(r) for r in raw['rows']]
-        report = {'checked_at': raw['checked_at'], 'rows': rows, 'errors': [],
+        report = {'schema_version': SCHEMA_VERSION, 'checked_at': raw['checked_at'], 'rows': rows, 'errors': [],
                   'counts': {**{s: sum(r['status'] == s for r in rows) for s in ('missing', 'review', 'complete')},
                              'total': len(rows)}, 'read_only': True}
         target = path(root)
@@ -130,7 +136,7 @@ def start(root, force=False):
     if not force and key in ERRORS and time.monotonic() - ATTEMPTS.get(key, 0) < 60:
         return current
     fresh = False
-    if current.get('checked_at'):
+    if current.get('checked_at') and current.get('schema_version') == SCHEMA_VERSION:
         try:
             fresh = (datetime.now(timezone.utc)-datetime.fromisoformat(current['checked_at'])).total_seconds() < TTL
         except ValueError:

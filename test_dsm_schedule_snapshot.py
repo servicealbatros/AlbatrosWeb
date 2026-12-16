@@ -197,6 +197,7 @@ class ScheduleSnapshotTests(unittest.TestCase):
         environment = dict(datetime=datetime,timedelta=timedelta,DB_PATH=self.db)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'app.py','exec'),environment)
         with patch.object(sync,'import_dsm_range',AsyncMock(return_value=dict(days_imported=7,captured=0,inserted=0,updated=0))) as reader, \
+             patch('dsm_open_orders_readonly.synchronize_yard_orders',AsyncMock(return_value=dict(ok=True))), \
              patch('dsm_billing_sync.reconcile_billed_requests',AsyncMock(return_value={})):
             result = asyncio.run(environment['_import_dsm_rolling_week']('2026-12-07'))
         reader.assert_awaited_once_with(self.db,date(2026,12,7),date(2026,12,13))

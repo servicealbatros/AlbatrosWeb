@@ -49,7 +49,7 @@ from dsm_schedule_sync import (
     record_automation_run,
     record_mechanic_schedule_delivery,
 )
-from dsm_open_orders_readonly import DsmOpenOrdersError, read_open_work_orders
+from dsm_open_orders_readonly import DsmOpenOrdersError, synchronize_yard_orders
 from scheduler import (
     DEPARTMENT_LABELS,
     SKILL_LABELS,
@@ -7824,11 +7824,9 @@ async def dashboard_import_open_dsm_orders(request: Request):
     if not getattr(request.state, "dashboard_user", None):
         raise HTTPException(status_code=403, detail="Importul DSM necesită un consilier autentificat.")
     try:
-        orders = await read_open_work_orders()
+        return await synchronize_yard_orders(DB_PATH)
     except DsmOpenOrdersError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    result = scheduler_sync_dsm_open_orders(DB_PATH, orders, authoritative=True)
-    return {"ok": True, "read": len(orders), **result}
 
 
 @app.get("/api/dashboard/yard-orders")
@@ -8564,6 +8562,14 @@ async def _import_dsm_rolling_week(week_start=None):
             billing = await reconcile_billed_requests(DB_PATH)
         except Exception as exc:
             errors.append({"scope": "facturare", "error": str(exc)})
+    # The yard is its own queue. Refresh it even if calendar/billing failed;
+    # opening the dashboard must not be required to retire closed work orders.
+    yard = {"ok": False}
+    try:
+        from dsm_open_orders_readonly import synchronize_yard_orders
+        yard = await synchronize_yard_orders(DB_PATH)
+    except Exception as exc:
+        errors.append({"scope": "curte", "error": str(exc)})
     return {
         "ok": not errors,
         "week_start": monday.isoformat(),
@@ -8579,6 +8585,7 @@ async def _import_dsm_rolling_week(week_start=None):
         "warnings": imported.get('warnings',[]),
         "errors": errors,
         "billing": billing,
+        "yard": yard,
         "dsm_read_only": True,
     }
 
@@ -9743,7 +9750,7 @@ async function importYardOrders() {
         const result = await response.json();
         if (!response.ok || result.ok === false) throw new Error(result.detail || "Importul DSM a eșuat.");
         await loadRequests();
-        await window.AlbatrosAI.notify(`DSM actualizat: ${result.created} adăugate, ${result.updated} actualizate, ${result.skipped_scheduled} deja programate și excluse.`, {tone:"success",title:"DSM actualizat"});
+        await window.AlbatrosAI.notify(`DSM actualizat: ${result.created} adăugate, ${result.updated} actualizate, ${result.closed} închise și retrase, ${result.skipped_scheduled} deja programate și excluse.`, {tone:"success",title:"DSM actualizat"});
     } catch (error) {
         await window.AlbatrosAI.notify(error.message);
     } finally {

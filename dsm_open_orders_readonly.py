@@ -10,6 +10,21 @@ from dsm_history_import import READ_DETAIL_JS
 class DsmOpenOrdersError(RuntimeError):
     pass
 
+_yard_sync_lock = asyncio.Lock()
+
+
+async def synchronize_yard_orders(db_path):
+    """Apply a complete native snapshot, shared by manual and hourly refreshes.
+
+    Read failures leave the previous queue intact. Serialize full reads as well
+    as writes so an older concurrent snapshot cannot restore a billed order.
+    """
+    from scheduler import sync_dsm_open_orders
+    async with _yard_sync_lock:
+        orders = await read_open_work_orders()
+        result = sync_dsm_open_orders(db_path, orders, authoritative=True)
+        return {"ok": True, "read": len(orders), **result}
+
 from browser_resources import browser_operation
 
 @browser_operation

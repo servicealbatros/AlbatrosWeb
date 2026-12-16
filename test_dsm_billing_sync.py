@@ -134,11 +134,14 @@ class BillingSyncTests(unittest.IsolatedAsyncioTestCase):
         env=dict(datetime=datetime,timedelta=timedelta,DB_PATH=self.db)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'app.py','exec'),env)
         with patch.object(billing,'reconcile_billed_requests',AsyncMock(return_value=dict(checked=1,resolved_request_ids=[57]))) as sync, \
+             patch('dsm_open_orders_readonly.synchronize_yard_orders',AsyncMock(return_value=dict(ok=True,closed=1))) as yard, \
              patch('dsm_schedule_sync.import_dsm_range',AsyncMock(return_value=dict(days_imported=7,captured=1,inserted=0,updated=1))) as read:
             result=await env['_import_dsm_rolling_week']()
         self.assertTrue(result['ok']);self.assertEqual(result['billing']['resolved_request_ids'],[57])
         read.assert_awaited_once()
         sync.assert_awaited_once_with(self.db)
+        yard.assert_awaited_once_with(self.db)
+        self.assertEqual(result['yard']['closed'],1)
 
     async def test_detail_reader_rejects_wrong_ids_or_partial_reads(self):
         for returned in ([],[details()['11']]):

@@ -5,6 +5,7 @@ appointments only in the SAFE project's SQLite database.
 """
 from __future__ import annotations
 
+from contextlib import closing as closing_connection
 from datetime import datetime, timedelta
 import calendar as calendar_module
 import json
@@ -607,7 +608,7 @@ def list_pending_notifications(db_path: Path) -> list[dict]:
 def sync_dsm_open_orders(db_path: Path, orders: list[dict], authoritative: bool = False) -> dict:
     """Mirror DSM open orders into the dashboard yard queue, never the scheduler."""
     result = {"created": 0, "updated": 0, "closed": 0, "skipped_scheduled": 0, "invalid": 0}
-    with sqlite3.connect(db_path) as conn:
+    with closing_connection(sqlite3.connect(db_path)) as conn, conn:
         conn.row_factory = sqlite3.Row
         scheduled_plates = {
             re.sub(r"[^A-Z0-9]", "", str(row[0] or "").upper())
@@ -630,10 +631,9 @@ def sync_dsm_open_orders(db_path: Path, orders: list[dict], authoritative: bool 
             existing = conn.execute(
                 "SELECT * FROM dashboard_yard_orders WHERE source_key=?", (source_key,)
             ).fetchone()
-            if status in {"closed", "finalizat", "inchis", "închis", "facturat", "cancelled", "anulat"}:
+            if status in {"billed", "completed", "closed", "finalizat", "inchis", "închis", "facturat", "canceled", "cancelled", "anulat"}:
                 if existing:
-                    conn.execute("UPDATE dashboard_yard_orders SET status='inchis_dsm',updated_at=CURRENT_TIMESTAMP WHERE id=?", (existing["id"],))
-                    result["closed"] += 1
+                    result["closed"] += conn.execute("UPDATE dashboard_yard_orders SET status='inchis_dsm',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status!='inchis_dsm'", (existing["id"],)).rowcount
                 continue
             plate_key = re.sub(r"[^A-Z0-9]", "", str(raw.get("registration") or "").upper())
             if bool(raw.get("has_appointment")) or (plate_key and plate_key in scheduled_plates):
@@ -688,7 +688,7 @@ def sync_dsm_open_orders(db_path: Path, orders: list[dict], authoritative: bool 
 
 
 def list_yard_orders(db_path: Path) -> list[dict]:
-    with sqlite3.connect(db_path) as conn:
+    with closing_connection(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute("""
             SELECT * FROM dashboard_yard_orders

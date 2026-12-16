@@ -83,6 +83,21 @@ class FindingsTests(IsolatedAsyncioTestCase):
             await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
         self.sender.assert_awaited_once()
 
+    async def test_retry_requires_explicit_absence_check_and_never_resets_sent_messages(self):
+        ident=self.receive()
+        with connection(self.db) as c:
+            c.execute("UPDATE mechanic_findings SET status='needs_review' WHERE id=?",(ident,))
+        for value in [False,1,'true',None]:
+            with self.assertRaises(ValueError):
+                findings.retry(self.db,ident,{'confirmed_not_sent':value},'reception')
+        findings.retry(self.db,ident,{'confirmed_not_sent':True},'reception')
+        self.sender.assert_not_awaited()
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM mechanic_finding_retries').fetchone()[0],1)
+        await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
+        with self.assertRaises(ValueError):
+            findings.retry(self.db,ident,{'confirmed_not_sent':True},'reception')
+
     async def test_constatare_with_ready_and_delay_words_never_changes_schedule(self):
         tree=ast.parse(Path('app.py').read_text(encoding='utf-8-sig'))
         fn=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='_route_mechanic_message')

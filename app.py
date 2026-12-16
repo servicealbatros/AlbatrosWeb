@@ -606,6 +606,19 @@ async def mechanic_finding_send(finding_id: int, request: Request):
         raise HTTPException(502,'Trimiterea nu a putut fi confirmată. Verifică istoricul WhatsApp înainte de a retrimite.') from None
 
 
+@app.post('/api/dashboard/mechanic-findings/{finding_id}/retry')
+async def mechanic_finding_retry(finding_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'retry-mechanic-finding')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422,'Date invalide.')
+    from mechanic_findings import retry
+    try:
+        return retry(DB_PATH,finding_id,data,request.state.dashboard_user)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
 @app.get('/static/dsm_reception_card.js')
 def dsm_reception_card_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_card.js',

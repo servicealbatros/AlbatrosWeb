@@ -1,5 +1,6 @@
 """Written mechanic findings, reviewed and sent manually by reception."""
 import re
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from vehicle_ready import connection
@@ -81,6 +82,26 @@ def pending_count(db):
     with connection(db) as conn:
         schema(conn)
         return conn.execute("SELECT COUNT(*) FROM mechanic_findings WHERE status!='sent'").fetchone()[0]
+
+
+def retry(db, ident, data, actor):
+    if data.get('confirmed_not_sent') is not True:
+        raise ValueError('Confirmă că ai verificat în WhatsApp și mesajul nu a fost trimis.')
+    with connection(db) as conn:
+        import sqlite3
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
+        schema(conn)
+        row = conn.execute('SELECT * FROM mechanic_findings WHERE id=?',(ident,)).fetchone()
+        if not row or row['status']!='needs_review' or row['meta_id'] or row['sent_at']:
+            raise ValueError('Constatarea nu poate fi reluată: este deja trimisă, în curs sau nu necesită verificare.')
+        conn.execute('''CREATE TABLE IF NOT EXISTS mechanic_finding_retries (
+            id INTEGER PRIMARY KEY, finding_id INTEGER NOT NULL, actor TEXT NOT NULL,
+            previous_state TEXT NOT NULL, confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+        conn.execute('INSERT INTO mechanic_finding_retries(finding_id,actor,previous_state) VALUES(?,?,?)',
+                     (ident,actor,json.dumps(dict(row))))
+        conn.execute("UPDATE mechanic_findings SET status='pending_review' WHERE id=?",(ident,))
+    return {'ok': True}
 
 
 async def send(db, ident, data, actor, sender, normalize_phone):

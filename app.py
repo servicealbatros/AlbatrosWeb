@@ -471,6 +471,18 @@ async def dsm_reception_review_status(request: Request):
     return JSONResponse(start(DATA_DIR), headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/static/dsm_reception_review.js')
+def dsm_reception_review_script():
+    return FileResponse(BASE / 'static' / 'dsm_reception_review.js',
+                        media_type='application/javascript', headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/static/dsm_reception_card.js')
+def dsm_reception_card_script():
+    return FileResponse(BASE / 'static' / 'dsm_reception_card.js',
+                        media_type='application/javascript', headers={'Cache-Control': 'no-cache'})
+
+
 @app.post('/api/dashboard/dsm-reception-review/refresh')
 async def dsm_reception_review_refresh(request: Request):
     if not getattr(request.state, 'dashboard_user', None):
@@ -9662,15 +9674,8 @@ function renderYardOrders() {
             [row.registration, row.job_number].map(v => yardSearchText(v).replace(/\s/g, "")).join(" ");
         return terms.every(term => text.includes(term));
     });
-    const compare = new Intl.Collator("ro", {numeric:true, sensitivity:"base"}).compare;
-    filtered.sort((a, b) => {
-        const first = yardSearchText(a.registration).replace(/\s/g, "");
-        const second = yardSearchText(b.registration).replace(/\s/g, "");
-        return Number(!first) - Number(!second) || compare(first, second) ||
-            compare(String(a.job_number || ""), String(b.job_number || "")) || Number(a.id) - Number(b.id);
-    });
     document.getElementById("yardCount").textContent = yardOrders.length;
-    document.getElementById("yardSearchResults").textContent = `${filtered.length} din ${yardOrders.length} ${yardOrders.length === 1 ? "mașină" : "mașini"} · A–Z după numărul auto`;
+    document.getElementById("yardSearchResults").textContent = `${filtered.length} din ${yardOrders.length} ${yardOrders.length === 1 ? "mașină" : "mașini"} · Cele mai vechi comenzi primele`;
     empty.style.display = filtered.length ? "none" : "block";
     empty.textContent = yardOrders.length ? "Nicio mașină nu corespunde căutării." : "Nu există acum mașini fără programare sincronizate din DSM.";
     box.innerHTML = filtered.map(row => {

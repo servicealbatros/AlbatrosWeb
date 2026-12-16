@@ -8543,7 +8543,8 @@ async def _run_periodic_dsm_import(week_start=None):
 
 
 async def _import_dsm_rolling_week(week_start=None):
-    # Importă azi și următoarele 7 zile, indiferent de săptămâna afișată.
+    # Manual refresh reads the displayed week. Automatic refresh also includes
+    # earlier days of the current week and the following seven-day horizon.
     from zoneinfo import ZoneInfo
     from dsm_schedule_sync import import_dsm_range
     today = datetime.now(ZoneInfo('Europe/Bucharest')).date()

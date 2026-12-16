@@ -28,13 +28,22 @@ def schema(conn):
         conn.execute('ALTER TABLE vehicle_ready_messages ADD COLUMN recipient_phone TEXT')
 
 
-def fingerprint(row):
-    values = {k: row[k] for k in ('registration','vehicle','job_number','operations','completion_note','status','start_at','end_at','phone')}
+def fingerprint(row, *, legacy=False):
+    keys = ('registration','vehicle','job_number','operations','completion_note','status','start_at','end_at')
+    values = {k: row[k] for k in (*keys,'phone') if legacy or k!='phone'}
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
 def inspected(row):
-    return bool(row['inspection_verified'] and row['inspection_fingerprint'] == fingerprint(row))
+    return bool(row['inspection_verified'] and row['inspection_fingerprint'] in {fingerprint(row),fingerprint(row,legacy=True)})
+
+
+def preserve_inspection_before_contact_update(conn, row):
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_ready_inspections'").fetchone():
+        return
+    current = conn.execute('SELECT fingerprint FROM vehicle_ready_inspections WHERE appointment_id=?',(row['id'],)).fetchone()
+    if current and current[0] == fingerprint(row,legacy=True):
+        conn.execute('UPDATE vehicle_ready_inspections SET fingerprint=? WHERE appointment_id=?',(fingerprint(row),row['id']))
 
 
 def today_window(now=None):
@@ -135,9 +144,7 @@ async def send(db, ident, data, actor, sender, normalize_phone):
 
 async def dsm_contact(db, ident):
     """Read the contact on this exact native appointment's linked document."""
-    from dsm_booking_reconciliation import read_appointment, plate
-    from dsm_open_orders_readonly import _evaluate
-    from dsm_history_import import READ_DETAIL_JS
+    from dsm_schedule_contacts import read_contact
     with connection(db) as conn:
         conn.row_factory = sqlite3.Row
         schema(conn)
@@ -147,19 +154,30 @@ async def dsm_contact(db, ident):
     native = str(row.get('dsm_native_appointment_id') or '')
     if not native.isdigit():
         raise ValueError('Lipsește legătura exactă cu programarea DSM. Completează telefonul din fișa clientului.')
-    appointment = await read_appointment(native)
-    transaction = str(appointment.get('estimateId') or '')
-    if (plate(appointment.get('carNumber')) != plate(row['registration'])
-            or str(appointment.get('estimateType')) not in {'1','2'} or not transaction.isdigit()
-            or not str(appointment.get('carId') or '').isdigit() or int(appointment['carId']) <= 1):
-        raise ValueError('Contactul nu poate fi asociat sigur acestei mașini. Verifică telefonul în DSM.')
-    values = await _evaluate('('+READ_DETAIL_JS+')('+json.dumps([transaction])+')')
-    detail = (values[0].get('detail') or {}) if isinstance(values,list) and len(values)==1 else {}
-    if (str(detail.get('transaction_id')) != transaction
-            or str(detail.get('dsm_car_id')) != str(appointment['carId'])
-            or plate(detail.get('registration')) != plate(row['registration'])):
-        raise ValueError('Identitatea mașinii din DSM nu a putut fi confirmată.')
-    phone = str(detail.get('customer_phone') or '').strip()
-    if not phone:
-        raise ValueError('Clientul nu are telefon în documentul DSM. Completează numărul verificat cu clientul.')
-    return {'phone': phone, 'source': 'DSM', 'document_code': detail.get('document_code')}
+    return await read_contact(native, row['registration'], str(row.get('dsm_appointment_id') or '').split('@')[0])
+
+
+async def refresh_contacts(db):
+    from dsm_schedule_contacts import enrich
+    with connection(db) as conn:
+        conn.row_factory = sqlite3.Row
+        schema(conn)
+        rows = [dict(r) for r in candidates(conn)]
+    warnings = await enrich(rows)
+    updated = 0
+    with connection(db) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
+        for row in rows:
+            if row.get('contact_resolution') != 'verified':
+                continue
+            current = conn.execute('SELECT * FROM scheduler_appointments WHERE id=?',(row['id'],)).fetchone()
+            if (not current or current['updated_at'] != row['updated_at']
+                    or current['registration'] != row['registration'] or current['dsm_native_appointment_id'] != row['dsm_native_appointment_id']):
+                continue
+            preserve_inspection_before_contact_update(conn,current)
+            conn.execute('''UPDATE scheduler_appointments SET phone=?,customer_name=CASE WHEN ?!='' THEN ? ELSE customer_name END,
+                            updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+                         (row['phone'],row.get('customer_name') or '',row.get('customer_name') or '',row['id']))
+            updated += 1
+    return {'ok': True, 'updated': updated, 'contact_warnings': warnings}

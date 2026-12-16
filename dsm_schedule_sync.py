@@ -489,10 +489,13 @@ def sync_local_schedule(db_path: Path, rows: list[dict], *, snapshot_dates=None)
             # resincronizare nu ștergem datele deja cunoscute local.
             customer_name = str(row.get("customer_name") or "").strip()
             phone = str(row.get("phone") or "").strip()
+            if existing:
+                from vehicle_ready import preserve_inspection_before_contact_update
+                preserve_inspection_before_contact_update(conn, existing)
             vehicle = str(row.get("vehicle") or "").strip()
             if existing:
                 customer_name = customer_name or str(existing["customer_name"] or "")
-                phone = phone or str(existing["phone"] or "")
+                phone = phone or ('' if row.get('contact_resolution')=='blocked' else str(existing["phone"] or ""))
                 vehicle = vehicle or str(existing["vehicle"] or "")
             values = (
                 int(tech["id"]) if tech else None, start_text, end_text,
@@ -566,8 +569,11 @@ def sync_local_schedule(db_path: Path, rows: list[dict], *, snapshot_dates=None)
 
 async def import_dsm_schedule(db_path: Path, target_date: date) -> dict:
     rows = await read_dsm_schedule(target_date)
+    from dsm_schedule_contacts import enrich
+    contact_warnings = await enrich(rows)
     result = sync_local_schedule(db_path, rows, snapshot_dates={target_date.isoformat()})
     result["date"] = target_date.isoformat()
+    result['contact_warnings'] = contact_warnings
     result['appointment_ids'] = [str(r['dsm_appointment_id']) for r in rows if r.get('status')!='anulat']
     return result
 
@@ -581,5 +587,8 @@ async def import_dsm_range(db_path: Path, start: date, end: date) -> dict:
         day = start + timedelta(days=offset)
         rows.extend(await read_dsm_schedule(day))
         dates.append(day.isoformat())
+    from dsm_schedule_contacts import enrich
+    contact_warnings = await enrich(rows)
     result = sync_local_schedule(db_path, rows, snapshot_dates=dates)
+    result['contact_warnings'] = contact_warnings
     return dict(result, days_imported=len(dates), date_from=start.isoformat(), date_to=end.isoformat())

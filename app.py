@@ -530,6 +530,13 @@ async def vehicle_ready_contact(appointment_id: int, request: Request):
         raise HTTPException(502, 'Telefonul nu a putut fi citit din DSM. Completează numărul verificat al clientului.') from None
 
 
+@app.post('/api/dashboard/vehicle-ready/refresh-contacts')
+async def vehicle_ready_refresh_contacts(request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'refresh-ready-contacts')
+    from vehicle_ready import refresh_contacts
+    return await refresh_contacts(DB_PATH)
+
+
 @app.get('/static/dsm_reception_review.js')
 def dsm_reception_review_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_review.js',
@@ -8642,6 +8649,7 @@ async def _import_dsm_rolling_week(week_start=None):
         "retired_ids": imported.get('retired_ids',[]),
         "skipped": imported.get('skipped',[]),
         "warnings": imported.get('warnings',[]),
+        "contact_warnings": imported.get('contact_warnings',[]),
         "errors": errors,
         "billing": billing,
         "yard": yard,

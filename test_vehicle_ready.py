@@ -111,17 +111,34 @@ class ReadyTests(IsolatedAsyncioTestCase):
     async def test_contact_read_requires_exact_native_vehicle_relationship(self):
         with connection(self.db) as c:
             c.execute("UPDATE scheduler_appointments SET dsm_native_appointment_id='42' WHERE id=1")
-        appointment = {'carNumber': 'B01TST', 'carId': '12', 'estimateType': '2', 'estimateId': '23'}
-        detail = {'transaction_id': '23', 'dsm_car_id': '12', 'registration': 'B01TST', 'customer_phone': '0700000001'}
-        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)), patch('dsm_open_orders_readonly._evaluate', AsyncMock(return_value=[{'detail': detail}])):
-            self.assertEqual((await dsm_contact(self.db, 1))['phone'], '0700000001')
-        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value={**appointment, 'carNumber': 'B99OTHER'})), patch('dsm_open_orders_readonly._evaluate', AsyncMock()) as fetch:
+        appointment = {'carNumber': 'B01TST', 'clientId': '12', 'clientPhone': '0700000001', 'estimateId': ''}
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)):
+            self.assertEqual((await dsm_contact(self.db, 1))['phone'], '40700000001')
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value={**appointment, 'carNumber': 'B99OTHER'})), patch('dsm_pre_reception.call', AsyncMock()) as fetch:
             with self.assertRaises(ValueError):
                 await dsm_contact(self.db, 1)
             fetch.assert_not_awaited()
-        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)), patch('dsm_open_orders_readonly._evaluate', AsyncMock(return_value=[{'detail': {**detail, 'dsm_car_id': '999'}}])):
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value={**appointment, 'clientPhone': ''})), patch('dsm_pre_reception.call', AsyncMock(return_value={'mobile':[{'val':'0700000001'},{'val':'0700000002'}]})):
             with self.assertRaises(ValueError):
                 await dsm_contact(self.db, 1)
+
+    async def test_contact_refresh_preserves_legacy_engineer_verification(self):
+        from vehicle_ready import fingerprint, refresh_contacts
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test', 'updated_at': self.row['updated_at']}, 'engineer')
+        with connection(self.db) as c:
+            c.row_factory = sqlite3.Row
+            old = c.execute('SELECT * FROM scheduler_appointments WHERE id=1').fetchone()
+            c.execute('UPDATE vehicle_ready_inspections SET fingerprint=? WHERE appointment_id=1',(fingerprint(old,legacy=True),))
+        async def enrich(rows):
+            for row in rows:
+                row.update(phone='40700000002',customer_name='Client test',contact_resolution='verified')
+            return []
+        with patch('dsm_schedule_contacts.enrich',enrich):
+            result = await refresh_contacts(self.db)
+        self.assertEqual(result['updated'],1)
+        self.assertTrue(listing(self.db)[0]['inspected'])
+        self.assertEqual(listing(self.db)[0]['phone'],'40700000002')
+        self.sender.assert_not_awaited()
 
     async def test_old_vehicles_stay_hidden_even_if_synced_or_checked_today(self):
         with connection(self.db) as c:

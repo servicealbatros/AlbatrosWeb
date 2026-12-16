@@ -543,6 +543,69 @@ def dsm_reception_review_script():
                         media_type='application/javascript', headers={'Cache-Control': 'no-cache'})
 
 
+@app.get('/cereri/constatari-mecanici', response_class=HTMLResponse)
+def mechanic_findings_page(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    return HTMLResponse((BASE / 'static/mechanic_findings.html').read_text(encoding='utf-8'))
+
+
+@app.get('/api/dashboard/mechanic-findings')
+def mechanic_findings_list(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from mechanic_findings import listing
+    result = listing(DB_PATH)
+    for row in result['rows']:
+        receipt = WHATSAPP_DELIVERY_STATUS.get(row.get('meta_id')) or {}
+        row['delivery_status'] = receipt.get('status') or row.get('delivery_status')
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/dashboard/mechanic-findings/count')
+def mechanic_findings_count(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from mechanic_findings import pending_count
+    return JSONResponse({'pending': pending_count(DB_PATH)},headers={'Cache-Control':'no-store'})
+
+
+@app.get('/api/dashboard/mechanic-findings/appointments/{appointment_id}/contact')
+async def mechanic_finding_contact(appointment_id: int, request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from mechanic_findings import listing
+    from dsm_schedule_contacts import read_contact
+    row = next((r for r in listing(DB_PATH)['appointments'] if r['id']==appointment_id), None)
+    if not row:
+        raise HTTPException(409, 'Programarea nu mai este disponibilă.')
+    try:
+        return await read_contact(str(row.get('dsm_native_appointment_id') or ''), row['registration'],
+                                  str(row.get('dsm_appointment_id') or '').split('@')[0])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception:
+        raise HTTPException(502, 'Telefonul nu poate fi citit din DSM. Verifică numărul clientului.') from None
+
+
+@app.post('/api/dashboard/mechanic-findings/{finding_id}/send')
+async def mechanic_finding_send(finding_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'send-mechanic-finding')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    from mechanic_findings import send
+    try:
+        return await send(DB_PATH,finding_id,data,request.state.dashboard_user,
+                          send_whatsapp_notification,_normalize_whatsapp_phone)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502,'Trimiterea nu a putut fi confirmată. Verifică istoricul WhatsApp înainte de a retrimite.') from None
+
+
 @app.get('/static/dsm_reception_card.js')
 def dsm_reception_card_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_card.js',
@@ -8031,6 +8094,7 @@ def _technician_schedule_message(technician: dict, appointments: list[dict], sel
         "Actualizare prin WhatsApp, folosind codul exact din program:",
         f"„{example_reference} PORNITĂ”, „{example_reference} GATA” sau ",
         f"„{example_reference} ÎNTÂRZIERE 2 ORE motivul”.",
+        f"Pentru constatarea scrisă: „{example_reference} CONSTATARE: descrierea problemei”. Recepția o verifică și o trimite clientului.",
     ])
     return "\n".join(lines)
 
@@ -9369,6 +9433,8 @@ def requests_dashboard():
     </a>
     <script src="/static/dsm_reception_card.js" defer></script>
     <a href="/cereri/masini-gata" style="display:block;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #378465;border-radius:14px;text-decoration:none;color:#24374d"><strong>Mașini gata — Anunță clientul →</strong><small style="display:block;margin-top:4px">Inginerul verifică mașina · Consilierul trimite mesajul</small></a>
+    <a href="/cereri/constatari-mecanici" style="display:block;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #987b42;border-radius:14px;text-decoration:none;color:#24374d"><strong>Constatări mecanici — Recepție și istoric → <span id="findingCount"></span></strong><small style="display:block;margin-top:4px">Mesajul original al mecanicului · Verificare și trimitere către client</small></a>
+    <script>(()=>{async function update(){try{const r=await fetch('/api/dashboard/mechanic-findings/count',{cache:'no-store'});if(r.ok){const d=await r.json();document.getElementById('findingCount').textContent=d.pending?'('+d.pending+' de verificat)':''}}catch(e){}}update();setInterval(()=>{if(!document.hidden)update()},30000)})();</script>
 
     <div style="
         display:flex;
@@ -10680,7 +10746,8 @@ async def send_whatsapp_template(to_number: str, template_name: str, parameters:
 async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
                                      subject: str = "actualizare service",
                                      recipient_name: str = "client",
-                                     template_text: str | None = None) -> dict:
+                                     template_text: str | None = None,
+                                     case_id: str | None = None) -> dict:
     """Send free-form in the 24h window, otherwise require an approved utility template."""
     if kind == 'offer':
         from customer_offer_text import customer_offer_text
@@ -10689,7 +10756,7 @@ async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
             template_text = customer_offer_text(template_text)
     target = _normalize_whatsapp_phone(to_number)
     if _has_open_whatsapp_window(target):
-        result = await send_whatsapp_text(target, text)
+        result = await send_whatsapp_text(target, text, case_id=case_id) if case_id is not None else await send_whatsapp_text(target,text)
     else:
         env_key = {
             "mechanic_schedule": "WHATSAPP_TEMPLATE_MECHANIC_SCHEDULE",
@@ -10706,6 +10773,8 @@ async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
         result = await send_whatsapp_template(
             target, template_name, [recipient_name, subject, template_text if template_text is not None else text]
         )
+        if case_id is not None:
+            _log_conversation(target,'robot',text,case_id)
     message_id = str(((result.get("messages") or [{}])[0]).get("id") or "")
     deadline = time.monotonic() + 2.5
     receipt = {}
@@ -10964,6 +11033,25 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
     job_reference = _extract_mechanic_job_reference(body)
     beta_test = _is_beta_test_phone(sender)
     technician = _technician_for_sender(sender)
+    from mechanic_findings import finding_text, resolve as resolve_finding, receive as receive_finding, schema as finding_schema
+    finding = finding_text(body)
+    if technician and finding is not None:
+        with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            finding_schema(conn)
+            related = resolve_finding(conn,int(technician['id']),job_reference,_extract_plate(body),_appointment_matches_reference)
+        source_id = _record_mechanic_message(int(technician['id']),sender,body,
+            int(related['id']) if related else None,'finding','needs_review')
+        finding_id = receive_finding(DB_PATH,int(technician['id']),sender,body,finding,source_id,
+                                      int(related['id']) if related else None)
+        if related:
+            _log_mechanic_message_for_request(sender,body,related)
+        _log_conversation(sender,'mechanic',body,f'finding:{finding_id}')
+        await send_whatsapp_text(sender,
+            f"Constatarea #{finding_id} a fost păstrată pentru recepție. "
+            + (f"Mașina: {related.get('registration') or related.get('job_number')}. " if related else 'Recepția trebuie să asocieze mașina înainte de trimitere. ')
+            + 'Clientul va primi mesajul numai după verificarea și trimiterea de către recepție.')
+        return True
     appointment = None
     staff_command = _looks_like_mechanic_delay(body) or bool(re.search(r'\b(gata|terminat|finalizat|pornit|pornita|inceput|inceputa)\b', normalized))
     reference_context = None

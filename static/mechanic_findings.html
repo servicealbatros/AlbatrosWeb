@@ -1,0 +1,44 @@
+<!doctype html><html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Constatări mecanici · ALBATROS AI</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#24374d;font:16px/1.5 system-ui}main{max-width:1000px;margin:28px auto;padding:0 20px}a{color:#31597c}nav{display:flex;gap:12px;flex-wrap:wrap}article,dialog{background:white;border:1px solid #d5dfeb;border-radius:14px;padding:24px;margin:18px 0}textarea{width:100%;min-height:145px;font:inherit;padding:12px;border:1px solid #cbd6e3;border-radius:8px}input,select{max-width:100%;font:inherit;padding:10px;border:1px solid #cbd6e3;border-radius:8px}label{display:block;margin:12px 0}button{background:#24374d;color:white;border:0;border-radius:8px;padding:12px 18px;font:inherit;cursor:pointer;margin:8px 8px 0 0}button:disabled{opacity:.5;cursor:default}.brand{color:#987b42;font-size:13px;font-weight:800;letter-spacing:1px}.meta{color:#63748a;font-size:13px}.original{white-space:pre-wrap;background:#f4f6fa;border-radius:9px;padding:15px;overflow-wrap:anywhere}.error{color:#963c31}dialog{margin:auto;max-width:680px}dialog::backdrop{background:#14233388}#preview{white-space:pre-wrap;max-height:30vh;overflow:auto}</style></head>
+<body><main><nav><a href="/cereri">← Dashboard</a><a href="/cereri/masini-gata">Mașini gata — Anunță clientul</a></nav><p class="brand">ALBATROS AI · RECEPȚIE</p><h1>Constatări mecanici</h1><p>Mecanicul trimite pe WhatsApp: <b>PH27JPI CONSTATARE: descrierea problemei</b>. Recepția verifică și trimite către client. Textul original și mesajul trimis rămân în istoric.</p><button id="pending">De verificat și trimis</button><button id="history">Istoric trimiteri</button><button id="refresh">Actualizează</button><p id="status" role="status">Se încarcă…</p><div id="rows"></div>
+<dialog id="confirm"><p class="brand">ALBATROS AI · CONFIRMARE TRIMITERE</p><h2>Trimite constatarea clientului</h2><p id="recipient"></p><div id="preview" class="original"></div><label><input id="reviewed" type="checkbox"> Confirm că am verificat constatarea, mașina și destinatarul.</label><button id="cancel">Înapoi</button><button id="send" disabled>Confirm și trimit clientului</button><p id="sendStatus" role="status"></p></dialog></main>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id),el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n};
+ let data={rows:[],appointments:[]},history=false,loading=false,sending=false,selected=null;const drafts=new Map();
+ const date=value=>value?new Date(value.replace(' ','T')+'Z').toLocaleString('ro-RO'):'';
+ const draft=(row,car)=>`Bună ziua! Constatarea pentru mașina dumneavoastră cu numărul de înmatriculare ${car.registration}:\n\n${row.finding_text}\n\nService Albatros.`;
+ function render(){
+  $('rows').replaceChildren();const rows=data.rows.filter(row=>history?row.status==='sent':row.status!=='sent');
+  $('status').textContent=rows.length?`${rows.length} constatări ${history?'în istoric':'pentru recepție'}`:history?'Nu există încă trimiteri în istoric.':'Nu sunt constatări în așteptare.';
+  for(const row of rows){
+   const box=el('article');box.append(el('h2',`Constatarea #${row.id} · ${row.registration||'Mașină neasociată'}`),el('p',`${row.technician_name||'Mecanic'} · ${date(row.received_at)}`));
+   box.append(el('b','Mesajul original al mecanicului'),el('div',row.original_text,'original'));box.lastChild.className='original';
+   if(row.status!=='pending_review'){
+    const state=row.status==='sent'?({delivered:'Livrat clientului',read:'Citit de client',failed:'Livrare eșuată — verifică WhatsApp'}[row.delivery_status]||'Acceptat de WhatsApp; livrarea nu este încă confirmată'):'Trimitere de verificat în WhatsApp — fără retrimitere automată';
+    box.append(el('p',state),el('p',`Recepție: ${row.reviewed_by||'—'} · ${date(row.sent_at||row.reviewed_at)}`));
+    if(row.customer_message){box.append(el('b','Mesajul pregătit / trimis clientului'),el('div',row.customer_message));box.lastChild.className='original'}
+    $('rows').append(box);continue;
+   }
+   const cached=drafts.get(row.id)||{};const choice=el('select');choice.setAttribute('aria-label','Alege mașina și programarea');choice.append(el('option','Alege mașina / programarea'));choice.firstChild.value='';
+   for(const a of data.appointments){const option=el('option',`${a.registration||'Fără număr'} · ${a.job_number||'#'+a.id}`);option.value=a.id;choice.append(option)}
+   choice.value=cached.appointment_id??row.appointment_id??'';choice.disabled=Boolean(row.source_appointment_id);box.append(el('label','Mașina / programarea'),choice);
+   const phone=el('input');phone.type='tel';phone.placeholder='Telefonul clientului';phone.maxLength=24;phone.setAttribute('aria-label','Telefon client');
+   const car=()=>data.appointments.find(a=>a.id===Number(choice.value));phone.value=cached.phone??row.phone??car()?.phone??'';
+   const contact=el('button','Preia telefonul din DSM'),info=el('p');info.className='meta';box.append(el('label','Telefon client'),phone,contact,info);
+   const text=el('textarea');text.maxLength=4000;text.setAttribute('aria-label','Mesaj pentru client');text.value=cached.message??row.draft??'';if(!text.value&&car())text.value=draft(row,car());box.append(el('label','Mesajul pentru client — poate fi editat'),text);
+   const button=el('button','Verifică și trimite constatarea');
+   const save=()=>{drafts.set(row.id,{appointment_id:choice.value,phone:phone.value,message:text.value});button.disabled=!car()||!phone.value.trim()||!text.value.trim();contact.disabled=!car();info.textContent=!car()?'Asociază programarea exactă înainte de trimitere.':!phone.value.trim()?'Lipsește telefonul: preia-l din DSM sau completează-l după verificare.':'Verifică numărul clientului și textul constatării.'};
+   phone.oninput=save;text.oninput=save;choice.onchange=()=>{phone.value=car()?.phone||'';text.value=car()?draft(row,car()):'';save()};save();
+   contact.onclick=async()=>{if(!car())return;contact.disabled=true;info.textContent='Se citește telefonul din DSM…';try{const r=await fetch(`/api/dashboard/mechanic-findings/appointments/${car().id}/contact`,{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.detail||'Telefon indisponibil.');phone.value=d.phone;save();}catch(e){info.textContent=e.message}finally{contact.disabled=!car()}};
+   button.onclick=()=>{selected={id:row.id,appointment_id:car().id,phone:phone.value.trim(),message:text.value};$('recipient').textContent=`${car().registration} · ${car().job_number||''} · Telefon: ${selected.phone}`;$('preview').textContent=selected.message;$('reviewed').checked=false;$('send').disabled=true;$('sendStatus').textContent='';$('confirm').showModal()};
+   box.append(button);$('rows').append(box);
+  }
+ }
+ async function load(){if(loading)return;loading=true;try{const r=await fetch('/api/dashboard/mechanic-findings',{cache:'no-store'});if(!r.ok)throw Error('Nu pot încărca constatările. Verifică autentificarea.');data=await r.json();render()}catch(e){$('status').textContent=e.message}finally{loading=false}}
+ $('pending').onclick=()=>{history=false;render()};$('history').onclick=()=>{history=true;render()};$('refresh').onclick=load;
+ $('reviewed').onchange=()=>{$('send').disabled=sending||!$('reviewed').checked};$('cancel').onclick=()=>{if(!sending)$('confirm').close()};$('confirm').addEventListener('cancel',e=>{if(sending)e.preventDefault()});
+ $('send').onclick=async()=>{if(sending||!selected||!$('reviewed').checked)return;sending=true;$('send').disabled=true;$('cancel').disabled=true;$('sendStatus').textContent='Se trimite…';try{const r=await fetch(`/api/dashboard/mechanic-findings/${selected.id}/send`,{method:'POST',headers:{'Content-Type':'application/json','X-Human-Action':'send-mechanic-finding'},body:JSON.stringify({...selected,reviewed:true})});const d=await r.json();if(!r.ok)throw Error(d.detail||'Trimitere neconfirmată.');$('confirm').close();drafts.delete(selected.id);await load();await window.AlbatrosAI.notify(d.delivery_status==='delivered'||d.delivery_status==='read'?'Constatarea a fost livrată clientului.':'Constatarea a fost acceptată de WhatsApp. Livrarea nu este încă confirmată.',{tone:'success',title:'Constatare păstrată în istoric'});}catch(e){$('sendStatus').textContent=e.message;await load()}finally{sending=false;$('cancel').disabled=false;$('reviewed').checked=false;$('send').disabled=true}};
+ setInterval(()=>{if(!document.hidden&&!sending&&!$('confirm').open&&!['TEXTAREA','INPUT','SELECT'].includes(document.activeElement?.tagName))load()},15000);load();
+})();
+</script></body></html>

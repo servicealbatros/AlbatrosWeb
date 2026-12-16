@@ -84,6 +84,15 @@ class FindingsTests(IsolatedAsyncioTestCase):
             await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
         self.sender.assert_awaited_once()
 
+    async def test_unapproved_template_keeps_finding_available_for_manual_review(self):
+        class PreflightRefusal(Exception):
+            status_code=409
+        ident=self.receive()
+        self.sender.side_effect=PreflightRefusal()
+        with self.assertRaises(PreflightRefusal):
+            await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
+        self.assertEqual(findings.listing(self.db)['rows'][0]['status'],'pending_review')
+
     async def test_retry_requires_explicit_absence_check_and_never_resets_sent_messages(self):
         ident=self.receive()
         with connection(self.db) as c:

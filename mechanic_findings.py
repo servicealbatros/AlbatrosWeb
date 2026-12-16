@@ -164,9 +164,11 @@ async def send(db, ident, data, actor, sender, normalize_phone):
         meta_id = str(((result.get('messages') or [{}])[0]).get('id') or '')
         if not meta_id:
             raise RuntimeError('Trimiterea nu a fost confirmată de WhatsApp.')
-    except Exception:
+    except Exception as error:
         with connection(db) as conn:
-            conn.execute("UPDATE mechanic_findings SET status='needs_review' WHERE id=?",(ident,))
+            # HTTP 409 is a preflight refusal, before any message is submitted.
+            state='pending_review' if getattr(error,'status_code',None)==409 else 'needs_review'
+            conn.execute('UPDATE mechanic_findings SET status=? WHERE id=?',(state,ident))
         raise
     delivery = result.get('delivery_status') or 'accepted_by_meta'
     with connection(db) as conn:

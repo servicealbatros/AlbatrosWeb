@@ -1,4 +1,4 @@
-from finding_wording import wording, template_body
+from finding_wording import wording, template_body, ADVISOR_NOTE
 
 
 def test_parts_list_is_a_complete_professional_sentence_without_inventing_repairs():
@@ -29,3 +29,20 @@ def test_template_body_uses_outer_template_greeting_once():
     assert not body.startswith('Bună ziua')
     assert 'Service Albatros' not in body
     assert 'sunt necesare termostatul și modulul ABS.' in body
+
+
+def test_finding_template_has_one_registration_and_advisor_contact_not_confirmation():
+    import json
+    from pathlib import Path
+    full=wording('PH22NFO','termostat si modul abs')
+    assert full.count('PH22NFO')==1
+    assert full.count(ADVISOR_NOTE)==1
+    assert ADVISOR_NOTE not in template_body(full)
+    template=json.loads(Path('finding_message_template.json').read_text(encoding='utf-8'))
+    body=template['components'][0]['text']
+    rendered=body.replace('{{1}}','Sorin').replace('{{2}}',template_body(full))
+    assert rendered.count('PH22NFO')==1
+    assert rendered.count(ADVISOR_NOTE)==1
+    assert rendered.count('Bună ziua')==1
+    assert 'confirmare' not in rendered
+    assert '{{3}}' not in body

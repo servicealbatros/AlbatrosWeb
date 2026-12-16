@@ -10788,6 +10788,24 @@ async def send_whatsapp_template(to_number: str, template_name: str, parameters:
     return result
 
 
+async def _require_approved_finding_template(template_name: str):
+    account=os.getenv('WHATSAPP_BUSINESS_ACCOUNT_ID','')
+    token=os.getenv('WHATSAPP_ACCESS_TOKEN','')
+    if not account or not token:
+        raise HTTPException(409,'Configurarea șablonului pentru constatări este incompletă. Mesajul nu a fost trimis.')
+    url=f"https://graph.facebook.com/{os.getenv('WHATSAPP_GRAPH_VERSION','v26.0')}/{account}/message_templates"
+    POLICY.validate_url(url,'meta')
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response=await client.get(url,headers={'Authorization':f'Bearer {token}'},
+            params={'name':template_name,'fields':'name,status,language','limit':100})
+    if response.status_code>=400:
+        raise HTTPException(409,'Nu pot verifica aprobarea șablonului WhatsApp. Mesajul nu a fost trimis.')
+    language=os.getenv('WHATSAPP_TEMPLATE_LANGUAGE','ro')
+    matches=[r for r in response.json().get('data',[]) if r.get('name')==template_name and r.get('language')==language]
+    if len(matches)!=1 or matches[0].get('status')!='APPROVED':
+        raise HTTPException(409,'Șablonul pentru constatări nu este încă aprobat de WhatsApp. Mesajul nu a fost trimis; poate fi reluat după aprobare.')
+
+
 async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
                                      subject: str = "actualizare service",
                                      recipient_name: str = "client",
@@ -10808,6 +10826,7 @@ async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
             "delay": "WHATSAPP_TEMPLATE_DELAY",
             "offer": "WHATSAPP_TEMPLATE_OFFER",
             "request": "WHATSAPP_TEMPLATE_REQUEST",
+            "mechanic_finding": "WHATSAPP_TEMPLATE_MECHANIC_FINDING",
         }.get(kind, "WHATSAPP_TEMPLATE_SERVICE_UPDATE")
         template_name = str(os.getenv(env_key) or "").strip()
         if not template_name:
@@ -10815,9 +10834,11 @@ async def send_whatsapp_notification(to_number: str, text: str, *, kind: str,
                 status_code=409,
                 detail=f"Conversația WhatsApp este închisă după 24 de ore și lipsește șablonul aprobat {env_key}.",
             )
-        result = await send_whatsapp_template(
-            target, template_name, [recipient_name, subject, template_text if template_text is not None else text]
-        )
+        if kind=='mechanic_finding':
+            await _require_approved_finding_template(template_name)
+        content = template_text if template_text is not None else text
+        parameters = [recipient_name, content] if kind=='mechanic_finding' else [recipient_name, subject, content]
+        result = await send_whatsapp_template(target, template_name, parameters)
         if case_id is not None:
             _log_conversation(target,'robot',text,case_id)
     message_id = str(((result.get("messages") or [{}])[0]).get("id") or "")

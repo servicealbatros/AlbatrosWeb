@@ -16,21 +16,29 @@ class ChecklistTests(unittest.TestCase):
         value.update(updates)
         return value
 
-    def test_pdf_and_generic_images_never_prove_signature_or_laterals(self):
+    def test_pdf_and_generic_images_never_prove_signature_or_angles(self):
         result = review.classify(self.row(pictures=[dict(extension='pdf', picture='Comanda de Lucru'),
             dict(extension='jpg', picture_type='')]))
         checks = {c['key']: c['state'] for c in result['checks']}
         self.assertEqual(checks['work_order'], 'review')
         self.assertEqual(checks['km'], 'review')
-        self.assertEqual(checks['left'], 'review')
-        self.assertEqual(checks['right'], 'review')
+        self.assertEqual(checks['front'], 'review')
+        self.assertEqual(checks['rear'], 'review')
 
     def test_open_order_does_not_require_final_documents(self):
-        images = [dict(extension='jpg', picture_type=kind) for kind in ['odometer', 'car_left', 'car_right']]
+        images = [dict(extension='jpg', picture_type=kind) for kind in ['odometer', 'car_front_left', 'car_rear_right']]
         states = {k: 'complete' for k in ['2_vehicle_handover', '2_service_offer', '2_work_order']}
         result = review.classify(self.row(pictures=images, document_states=states))
         self.assertEqual(result['status'], 'complete')
         self.assertEqual(len(result['checks']), 7)
+
+    def test_one_front_photo_does_not_confirm_rear_and_side_tags_are_insufficient(self):
+        result = review.classify(self.row(pictures=[dict(extension='jpg', picture_type='front_right')]))
+        checks = {c['key']: c['state'] for c in result['checks']}
+        self.assertEqual(checks['front'], 'ok')
+        self.assertEqual(checks['rear'], 'review')
+        result = review.classify(self.row(pictures=[dict(extension='jpg', picture_type='car_left')]))
+        self.assertEqual({c['state'] for c in result['checks'] if c['key'] in {'front', 'rear'}}, {'review'})
 
     def test_other_transaction_signature_does_not_approve_current_order(self):
         result = review.classify(self.row(document_states={'1_service_offer': 'signed'}))

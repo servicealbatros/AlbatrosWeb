@@ -131,13 +131,13 @@ class BillingSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_import_calls_billing_without_dashboard_being_open(self):
         tree=ast.parse(Path(__file__).with_name('app.py').read_text(encoding='utf-8-sig'))
         node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='_import_dsm_rolling_week')
-        env=dict(datetime=datetime,timedelta=timedelta,DB_PATH=self.db,
-                 import_dsm_schedule=AsyncMock(return_value=dict(captured=1,inserted=0,updated=1)))
+        env=dict(datetime=datetime,timedelta=timedelta,DB_PATH=self.db)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'app.py','exec'),env)
-        with patch.object(billing,'reconcile_billed_requests',AsyncMock(return_value=dict(checked=1,resolved_request_ids=[57]))) as sync:
+        with patch.object(billing,'reconcile_billed_requests',AsyncMock(return_value=dict(checked=1,resolved_request_ids=[57]))) as sync, \
+             patch('dsm_schedule_sync.import_dsm_range',AsyncMock(return_value=dict(days_imported=7,captured=1,inserted=0,updated=1))) as read:
             result=await env['_import_dsm_rolling_week']()
         self.assertTrue(result['ok']);self.assertEqual(result['billing']['resolved_request_ids'],[57])
-        self.assertEqual(env['import_dsm_schedule'].await_count,8)
+        read.assert_awaited_once()
         sync.assert_awaited_once_with(self.db)
 
     async def test_detail_reader_rejects_wrong_ids_or_partial_reads(self):

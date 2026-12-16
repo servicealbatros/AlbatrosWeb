@@ -325,6 +325,7 @@ def _appointments_from_snapshot(snapshot: dict, target_date: date) -> list[dict]
         appointments.append({
             "dsm_appointment_id": f"{appointment_code}@{target_date.isoformat()}" if multi_day else appointment_code,
             "dsm_native_appointment_id": str(event.get('id') or ''),
+            "dsm_resource_id": str(event.get('resource_id') or ''),
             "job_number": " / ".join(references) or appointment_code,
             "mechanic": re.sub(r"\([^)]*\)", "", mechanic).strip(),
             "registration": str(event.get("registration") or "").strip(),
@@ -449,10 +450,13 @@ def record_automation_run(db_path: Path, kind: str, run_date: date, status: str,
         conn.commit()
 
 
-def sync_local_schedule(db_path: Path, rows: list[dict]) -> dict:
+def sync_local_schedule(db_path: Path, rows: list[dict], *, snapshot_dates=None) -> dict:
     """Idempotently insert/update captured DSM rows in the local database."""
     with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
+        import dsm_schedule_snapshot as snapshot
+        state = snapshot.initialize(conn, rows, set(snapshot_dates) if snapshot_dates is not None else None)
         techs = { _fold(row["name"]): dict(row) for row in conn.execute(
             "SELECT * FROM scheduler_technicians WHERE active=1"
         ).fetchall() }
@@ -479,11 +483,7 @@ def sync_local_schedule(db_path: Path, rows: list[dict]) -> dict:
             operations = str(row.get("operations") or "Programare DSM")
             start_text = start.isoformat(timespec="minutes")
             end_text = end.isoformat(timespec="minutes")
-            existing = conn.execute(
-                """SELECT id,source,customer_name,phone,vehicle
-                   FROM scheduler_appointments WHERE dsm_appointment_id=?""",
-                (dsm_id,),
-            ).fetchone()
+            existing = snapshot.existing(conn, row, state)
             # Noul calendar DSM expune direct programarea, dar nu include mereu
             # clientul, telefonul sau descrierea completă a vehiculului. La o
             # resincronizare nu ștergem datele deja cunoscute local.
@@ -505,15 +505,20 @@ def sync_local_schedule(db_path: Path, rows: list[dict]) -> dict:
             )
             if existing:
                 from communicated_schedule import protected_ids
-                if existing['source'] in {'mechanic_takeover', 'local_schedule_override'} or existing['id'] in protected_ids(conn):
+                native = snapshot.source(row, int(tech['id']) if tech else None)
+                protected = existing['source'] in {'mechanic_takeover', 'local_schedule_override'} or existing['id'] in protected_ids(conn)
+                if not snapshot.follows_native(existing, row, native, protected):
                     # A mechanic has explicitly taken responsibility locally.
                     # Refresh DSM evidence/contact data without assigning the
                     # car back to its old mechanic on the next import.
                     conn.execute("""UPDATE scheduler_appointments SET customer_name=?,phone=?,vehicle=?,
-                        dsm_original_operations=?,dsm_original_start_at=?,dsm_original_end_at=?,updated_at=CURRENT_TIMESTAMP
-                        WHERE id=?""", (customer_name,phone,vehicle,operations,start_text,end_text,int(existing['id'])))
+                        dsm_original_operations=?,dsm_original_start_at=?,dsm_original_end_at=?,dsm_source_snapshot_json=?,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=?""", (customer_name,phone,vehicle,operations,native['start_at'],native['end_at'],json.dumps(native),int(existing['id'])))
                     updated += 1
                     continue
+                snapshot.audit(conn, existing, dict(technician_id=int(tech['id']) if tech else None,
+                    start_at=start_text,end_at=end_text,source='dsm_schedule_readonly'), 'explicit_dsm_schedule_update')
+                snapshot.retire_children(conn, existing['id'], state)
                 conn.execute("""
                     UPDATE scheduler_appointments SET technician_id=?,start_at=?,end_at=?,status=CASE WHEN status='finalizat' THEN status ELSE 'programat' END,
                       customer_name=?,phone=?,registration=?,vehicle=?,job_number=?,operations=?,estimated_hours=?,
@@ -531,7 +536,12 @@ def sync_local_schedule(db_path: Path, rows: list[dict]) -> dict:
                     VALUES(NULL,?,?,?,'programat',?,?,?,?,?,?,?,?,'dsm_schedule_readonly',?,?,?,?,?)
                 """, values)
                 inserted += 1
+            native = snapshot.source(row, int(tech['id']) if tech else None)
+            conn.execute('UPDATE scheduler_appointments SET dsm_source_snapshot_json=? WHERE dsm_appointment_id=?', (json.dumps(native), dsm_id))
         for row in rows:
+            saved = conn.execute('SELECT id FROM scheduler_appointments WHERE dsm_appointment_id=?', (str(row.get('dsm_appointment_id') or ''),)).fetchone()
+            if saved:
+                state['kept'].add(saved['id'])
             native_id = str(row.get('dsm_native_appointment_id') or '')
             if native_id.isdigit():
                 conn.execute('UPDATE scheduler_appointments SET dsm_native_appointment_id=? WHERE dsm_appointment_id=?',
@@ -543,16 +553,33 @@ def sync_local_schedule(db_path: Path, rows: list[dict]) -> dict:
                              (ident,kind,str(row.get('dsm_appointment_id') or '')))
             if row.get('status')=='anulat':
                 conn.execute("UPDATE scheduler_appointments SET status='anulat' WHERE dsm_appointment_id=? AND status!='finalizat'",(str(row.get('dsm_appointment_id') or ''),))
+                if saved:
+                    snapshot.retire_children(conn, saved['id'], state)
+        snapshot.finish(conn, state)
         conn.commit()
     from dsm_accepted_offers import reconcile_existing_bookings
     programmed_ids = reconcile_existing_bookings(db_path)
     return {"inserted": inserted, "updated": updated, "skipped": skipped, "warnings": warnings,
-            "captured": len(rows), "programmed_request_ids": programmed_ids}
+            "captured": len(rows), "programmed_request_ids": programmed_ids,
+            "retired": len(state['retired']), "retired_ids": sorted(set(state['retired']))}
 
 
 async def import_dsm_schedule(db_path: Path, target_date: date) -> dict:
     rows = await read_dsm_schedule(target_date)
-    result = sync_local_schedule(db_path, rows)
+    result = sync_local_schedule(db_path, rows, snapshot_dates={target_date.isoformat()})
     result["date"] = target_date.isoformat()
     result['appointment_ids'] = [str(r['dsm_appointment_id']) for r in rows if r.get('status')!='anulat']
     return result
+
+
+async def import_dsm_range(db_path: Path, start: date, end: date) -> dict:
+    """Read every day before reconciling; a partial native read changes no bookings."""
+    rows, dates = [], []
+    if end < start or (end-start).days > 31:
+        raise DsmScheduleError('Interval DSM invalid sau prea mare.')
+    for offset in range((end-start).days + 1):
+        day = start + timedelta(days=offset)
+        rows.extend(await read_dsm_schedule(day))
+        dates.append(day.isoformat())
+    result = sync_local_schedule(db_path, rows, snapshot_dates=dates)
+    return dict(result, days_imported=len(dates), date_from=start.isoformat(), date_to=end.isoformat())

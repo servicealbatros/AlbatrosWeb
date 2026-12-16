@@ -8491,7 +8491,7 @@ async def scheduler_import_dsm_week(
     human_action: str | None = Header(None, alias="X-Human-Action"),
 ):
     _require_local_vehicle_action(request, human_action, "import-dsm-schedule")
-    return await _run_periodic_dsm_import()
+    return await _run_periodic_dsm_import(data.week_start)
 
 
 @app.post('/api/scheduler/dsm/signed-offers/refresh')
@@ -8513,7 +8513,7 @@ async def scheduler_refresh_signed_offers(request: Request):
 _dsm_week_import_lock = asyncio.Lock()
 
 
-async def _run_periodic_dsm_import():
+async def _run_periodic_dsm_import(week_start=None):
     from schedule_import_control import read_state, write_state, finish_import
     if _dsm_week_import_lock.locked():
         raise HTTPException(status_code=409, detail='Un import DSM este deja în curs.')
@@ -8522,7 +8522,7 @@ async def _run_periodic_dsm_import():
         state.update(status='running', last_started=datetime.now().isoformat(timespec='seconds'))
         write_state(DATA_DIR, state)
         try:
-            result = await _import_dsm_rolling_week()
+            result = await _import_dsm_rolling_week(week_start)
         except Exception as exc:
             result = {'ok': False, 'days_imported': 0, 'errors': [{'error': str(exc)[:500]}]}
         finish_import(state, result, datetime.now())
@@ -8530,20 +8530,20 @@ async def _run_periodic_dsm_import():
         return result
 
 
-async def _import_dsm_rolling_week():
+async def _import_dsm_rolling_week(week_start=None):
     # Importă azi și următoarele 7 zile, indiferent de săptămâna afișată.
     from zoneinfo import ZoneInfo
-    today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    monday = today
-    days, errors = [], []
-    for offset in range(8):
-        target = (monday + timedelta(days=offset)).date()
-        try:
-            days.append(await import_dsm_schedule(DB_PATH, target))
-        except Exception as exc:
-            errors.append({"date": target.isoformat(), "error": str(exc)})
-            if 'Autentificare DSM necesară' in str(exc):
-                break
+    from dsm_schedule_sync import import_dsm_range
+    today = datetime.now(ZoneInfo('Europe/Bucharest')).date()
+    selected = datetime.fromisoformat(week_start).date() if week_start else today
+    monday = selected - timedelta(days=selected.weekday())
+    end = monday + timedelta(days=6) if week_start else today + timedelta(days=7)
+    errors = []
+    try:
+        imported = await import_dsm_range(DB_PATH, monday, end)
+    except Exception as exc:
+        imported = dict(days_imported=0,captured=0,inserted=0,updated=0,retired=0)
+        errors.append({'scope':'calendar','error':str(exc)})
     billing = {"checked": 0, "resolved_request_ids": []}
     if not errors:
         try:
@@ -8553,15 +8553,17 @@ async def _import_dsm_rolling_week():
             errors.append({"scope": "facturare", "error": str(exc)})
     return {
         "ok": not errors,
-        "week_start": monday.date().isoformat(),
-        "date_from": today.date().isoformat(),
-        "date_to": (today + timedelta(days=7)).date().isoformat(),
-        "days_imported": len(days),
-        "captured": sum(int(item.get("captured") or 0) for item in days),
-        "inserted": sum(int(item.get("inserted") or 0) for item in days),
-        "updated": sum(int(item.get("updated") or 0) for item in days),
-        "skipped": [entry for item in days for entry in (item.get("skipped") or [])],
-        "warnings": [entry for item in days for entry in (item.get("warnings") or [])],
+        "week_start": monday.isoformat(),
+        "date_from": monday.isoformat(),
+        "date_to": end.isoformat(),
+        "days_imported": imported['days_imported'],
+        "captured": imported['captured'],
+        "inserted": imported['inserted'],
+        "updated": imported['updated'],
+        "retired": imported.get('retired',0),
+        "retired_ids": imported.get('retired_ids',[]),
+        "skipped": imported.get('skipped',[]),
+        "warnings": imported.get('warnings',[]),
         "errors": errors,
         "billing": billing,
         "dsm_read_only": True,

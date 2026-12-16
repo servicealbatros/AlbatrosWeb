@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from scheduler import init_scheduler_db
-from vehicle_ready import listing, send, connection, verify, dsm_contact, today_window
+from vehicle_ready import listing, send, connection, verify, dsm_contact, today_window, needs_notification
 
 
 class ReadyTests(IsolatedAsyncioTestCase):
@@ -35,6 +35,34 @@ class ReadyTests(IsolatedAsyncioTestCase):
         for value in [False, 'true', 1, None]:
             with self.assertRaises(ValueError):
                 await send(self.db, 1, {**self.data, 'vehicle_checked': value}, 'advisor', self.sender, str)
+        self.sender.assert_not_awaited()
+
+    async def test_pending_count_clears_after_send_but_retains_delivery_issues_and_history(self):
+        self.assertEqual(sum(needs_notification(row) for row in listing(self.db)), 1)
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test',
+                          'updated_at': self.row['updated_at']}, 'engineer')
+        self.assertEqual(sum(needs_notification(row) for row in listing(self.db)), 1)
+        await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        self.assertEqual(sum(needs_notification(row) for row in listing(self.db)), 0)
+        self.assertEqual(listing(self.db)[0]['notification_status'], 'sent')
+        for state, delivery, expected in [('sent','delivered',False), ('sent','read',False),
+                ('sent','accepted_by_meta',False), ('sent','failed',True), ('needs_review',None,True),
+                ('sending',None,True)]:
+            with self.subTest(state=state,delivery=delivery), connection(self.db) as c:
+                c.execute('UPDATE vehicle_ready_messages SET status=?,delivery_status=? WHERE appointment_id=1', (state,delivery))
+            self.assertEqual(needs_notification(listing(self.db)[0]), expected)
+        self.sender.assert_awaited_once()
+
+    async def test_completed_message_history_cannot_hide_an_older_pending_vehicle(self):
+        with connection(self.db) as c:
+            for ident in range(3, 108):
+                c.execute('''INSERT INTO scheduler_appointments
+                    (id,start_at,end_at,status,registration,operations,estimated_hours,completion_note)
+                    VALUES(?,'2026-12-16T08:30','2026-12-16T09:30','finalizat','B99TST','Revizie',1,'GATA')''', (ident,))
+                c.execute("INSERT INTO vehicle_ready_messages(appointment_id,actor,message,status,delivery_status) VALUES(?,'fixture','Gata','sent','delivered')", (ident,))
+        rows = listing(self.db)
+        self.assertEqual(len(rows), 106)
+        self.assertEqual([row['id'] for row in rows if needs_notification(row)], [1])
         self.sender.assert_not_awaited()
 
     async def test_manual_send_records_verification_and_prevents_duplicates(self):

@@ -30,6 +30,28 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_ready_vehicle_pending_count_is_authenticated_and_preserves_exact_selection(self):
+        from unittest.mock import patch
+        import app as core
+        rows = [dict(id=17,notification_status=None,delivery_status=None),
+                dict(id=18,notification_status='sent',delivery_status='accepted_by_meta'),
+                dict(id=19,notification_status='sent',delivery_status='failed')]
+        with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL':'false','RECEPTION_BRIDGE_URL':''}), \
+             patch('vehicle_ready.listing',return_value=rows) as read:
+            client = TestClient(app,base_url='https://app.servicealbatros.ro')
+            self.assertEqual(client.get('/api/dashboard/vehicle-ready').status_code,401)
+            read.assert_not_called()
+            client.post('/receptie/login',data={'username':'test-user','password':'test-password'},follow_redirects=False)
+            response = client.get('/api/dashboard/vehicle-ready')
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['pending_count'],2)
+            self.assertEqual(len(response.json()['rows']),3)
+            self.assertEqual(response.headers['cache-control'],'no-store')
+            read.assert_called_with(core.DB_PATH,None)
+            self.assertEqual(client.get('/api/dashboard/vehicle-ready?appointment_id=17').status_code,200)
+            read.assert_called_with(core.DB_PATH,17)
+            self.assertEqual(client.get('/api/dashboard/vehicle-ready?appointment_id=-1').status_code,422)
+
     def test_reception_review_is_available_to_advisors_with_existing_login_and_origin_rules(self):
         from unittest.mock import patch
         fixture = {'checked_at': None, 'rows': [], 'counts': None, 'refreshing': True}

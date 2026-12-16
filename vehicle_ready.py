@@ -77,7 +77,7 @@ def candidates(conn, appointment_id=None):
                    ON f.appointment_id=a.id
         WHERE a.status='finalizat' AND COALESCE(a.source,'')!='yard_capacity_exercise'
         AND ''' + scope + '''
-        ORDER BY a.end_at DESC,a.id DESC LIMIT 100''', params).fetchall()
+        ORDER BY a.end_at DESC,a.id DESC''', params).fetchall()
 
 
 def listing(db, appointment_id=None):
@@ -91,6 +91,11 @@ def listing(db, appointment_id=None):
             inspection_at=(r['inspection_at'].replace(' ', 'T')+'Z') if r['inspection_at'] else None,
             message=f"Bună ziua! Mașina dumneavoastră cu numărul de înmatriculare {r['registration'] or ''} este pregătită pentru ridicare. Vă așteptăm la Service Albatros.")
             for r in candidates(conn, appointment_id)]
+
+
+def needs_notification(row):
+    """Keep failed/uncertain sends visible; an accepted send leaves the queue."""
+    return row.get('notification_status') != 'sent' or row.get('delivery_status') == 'failed'
 
 
 def verify(db, ident, data, actor):

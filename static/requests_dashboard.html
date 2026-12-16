@@ -725,7 +725,11 @@ const dashboardLive=AlbatrosLive.start({refresh:loadRequests});
 document.getElementById('dashboardDate').textContent=new Intl.DateTimeFormat('ro-RO',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Bucharest'}).format(new Date());
 async function updateFindingCount(){try{const r=await fetch('/api/dashboard/mechanic-findings/count',{cache:'no-store'});if(r.ok){const d=await r.json();const count=document.getElementById('findingCount');count.textContent=d.pending||'';count.hidden=!d.pending;}}catch(_){}}
 updateFindingCount();setInterval(()=>{if(!document.hidden)updateFindingCount();},30000);
-async function updateReadyVehicleCount(){const count=document.getElementById('readyVehicleCount');try{const r=await fetch('/api/dashboard/vehicle-ready',{cache:'no-store'});if(!r.ok)throw Error('read');const d=await r.json();if(!Array.isArray(d.rows))throw Error('shape');count.textContent=d.rows.length;document.getElementById('readyVehiclesTile').title='Mașini gata astăzi — verificarea inginerului și mesaj către client';}catch(_){count.textContent='—';document.getElementById('readyVehiclesTile').title='Nu pot actualiza numărul mașinilor gata. Deschide lista pentru verificare.';}}
+async function updateReadyVehicleCount(){const count=document.getElementById('readyVehicleCount');try{const r=await fetch('/api/dashboard/vehicle-ready',{cache:'no-store'});if(!r.ok)throw Error('read');const d=await r.json();if(!Array.isArray(d.rows))throw Error('shape');count.textContent=Number.isInteger(d.pending_count)&&d.pending_count>=0?d.pending_count:d.rows.filter(row=>row.notification_status!=='sent'||row.delivery_status==='failed').length;document.getElementById('readyVehiclesTile').title='Mașini gata astăzi care mai trebuie anunțate — verificarea inginerului și mesaj către client';}catch(_){count.textContent='—';document.getElementById('readyVehiclesTile').title='Nu pot actualiza numărul mașinilor gata. Deschide lista pentru verificare.';}}
 updateReadyVehicleCount();setInterval(()=>{if(!document.hidden)updateReadyVehicleCount();},30000);
+window.addEventListener('pageshow',updateReadyVehicleCount);
+window.addEventListener('focus',updateReadyVehicleCount);
+window.addEventListener('storage',event=>{if(event.key==='albatros_vehicle_ready_changed')updateReadyVehicleCount();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateReadyVehicleCount();});
 </script>
 </body></html>

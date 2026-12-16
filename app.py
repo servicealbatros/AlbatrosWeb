@@ -482,10 +482,11 @@ def vehicle_ready_page(request: Request):
 def vehicle_ready_list(request: Request, appointment_id: int | None = None):
     if not getattr(request.state, 'dashboard_user', None):
         raise HTTPException(401, 'Autentificare necesară.')
-    from vehicle_ready import listing, today_window
+    from vehicle_ready import listing, needs_notification, today_window
     if appointment_id is not None and not 0 < appointment_id <= 9223372036854775807:
         raise HTTPException(422, 'Programare selectată invalidă.')
-    return JSONResponse({'rows': listing(DB_PATH, appointment_id), 'date': today_window()[0],
+    rows = listing(DB_PATH, appointment_id)
+    return JSONResponse({'rows': rows, 'pending_count': sum(needs_notification(row) for row in rows), 'date': today_window()[0],
                          'appointment_id': appointment_id}, headers={'Cache-Control': 'no-store'})
 
 

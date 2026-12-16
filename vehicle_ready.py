@@ -54,8 +54,19 @@ def today_window(now=None):
             end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
 
 
-def candidates(conn):
+def candidates(conn, appointment_id=None):
     today, start, end = today_window()
+    # Keep the daily queue unchanged. A calendar shortcut may open one older
+    # completed job by its exact ID, provided actual completion evidence exists.
+    if appointment_id is None:
+        scope = '''((f.completed_at>=? AND f.completed_at<?)
+             OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!='' AND date(a.end_at)=?))'''
+        params = (start, end, today)
+    else:
+        if type(appointment_id) is not int or not 0 < appointment_id <= 9223372036854775807:
+            raise ValueError('Programare selectată invalidă.')
+        scope = "a.id=? AND (f.completed_at IS NOT NULL OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!=''))"
+        params = (appointment_id,)
     return conn.execute('''SELECT a.*,m.status AS notification_status,m.delivery_status,m.recipient_phone,
         i.verified AS inspection_verified,i.fingerprint AS inspection_fingerprint,
         i.engineer_name,i.verified_at AS inspection_at
@@ -65,12 +76,11 @@ def candidates(conn):
                    FROM scheduler_mechanic_messages WHERE action='completed' GROUP BY appointment_id) f
                    ON f.appointment_id=a.id
         WHERE a.status='finalizat' AND COALESCE(a.source,'')!='yard_capacity_exercise'
-        AND ((f.completed_at>=? AND f.completed_at<?)
-             OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!='' AND date(a.end_at)=?))
-        ORDER BY a.end_at DESC,a.id DESC LIMIT 100''', (start,end,today)).fetchall()
+        AND ''' + scope + '''
+        ORDER BY a.end_at DESC,a.id DESC LIMIT 100''', params).fetchall()
 
 
-def listing(db):
+def listing(db, appointment_id=None):
     with connection(db) as conn:
         conn.row_factory = sqlite3.Row
         schema(conn)
@@ -80,7 +90,7 @@ def listing(db):
             inspected=inspected(r), engineer_name=r['engineer_name'],
             inspection_at=(r['inspection_at'].replace(' ', 'T')+'Z') if r['inspection_at'] else None,
             message=f"Bună ziua! Mașina dumneavoastră cu numărul de înmatriculare {r['registration'] or ''} este pregătită pentru ridicare. Vă așteptăm la Service Albatros.")
-            for r in candidates(conn)]
+            for r in candidates(conn, appointment_id)]
 
 
 def verify(db, ident, data, actor):
@@ -93,7 +103,7 @@ def verify(db, ident, data, actor):
         conn.row_factory = sqlite3.Row
         conn.execute('BEGIN IMMEDIATE')
         schema(conn)
-        row = next((r for r in candidates(conn) if r['id'] == ident), None)
+        row = next(iter(candidates(conn, ident)), None)
         if not row or row['updated_at'] != data.get('updated_at'):
             raise ValueError('Starea mașinii s-a schimbat. Reîncarcă lista.')
         if row['notification_status']:
@@ -115,7 +125,7 @@ async def send(db, ident, data, actor, sender, normalize_phone):
         conn.row_factory = sqlite3.Row
         conn.execute('BEGIN IMMEDIATE')
         schema(conn)
-        row = next((r for r in candidates(conn) if r['id'] == ident), None)
+        row = next(iter(candidates(conn, ident)), None)
         if not row or row['updated_at'] != data.get('updated_at'):
             raise ValueError('Starea mașinii s-a schimbat. Reîncarcă lista și verifică din nou.')
         if row['notification_status']:
@@ -148,7 +158,7 @@ async def dsm_contact(db, ident):
     with connection(db) as conn:
         conn.row_factory = sqlite3.Row
         schema(conn)
-        row = next((dict(r) for r in candidates(conn) if r['id'] == ident), None)
+        row = next((dict(r) for r in candidates(conn, ident)), None)
     if not row:
         raise ValueError('Mașina nu mai este în lista de predare.')
     native = str(row.get('dsm_native_appointment_id') or '')

@@ -479,11 +479,14 @@ def vehicle_ready_page(request: Request):
 
 
 @app.get('/api/dashboard/vehicle-ready')
-def vehicle_ready_list(request: Request):
+def vehicle_ready_list(request: Request, appointment_id: int | None = None):
     if not getattr(request.state, 'dashboard_user', None):
         raise HTTPException(401, 'Autentificare necesară.')
     from vehicle_ready import listing, today_window
-    return JSONResponse({'rows': listing(DB_PATH), 'date': today_window()[0]}, headers={'Cache-Control': 'no-store'})
+    if appointment_id is not None and not 0 < appointment_id <= 9223372036854775807:
+        raise HTTPException(422, 'Programare selectată invalidă.')
+    return JSONResponse({'rows': listing(DB_PATH, appointment_id), 'date': today_window()[0],
+                         'appointment_id': appointment_id}, headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/send')

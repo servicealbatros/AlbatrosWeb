@@ -152,6 +152,38 @@ class ReadyTests(IsolatedAsyncioTestCase):
             c.execute("UPDATE scheduler_appointments SET end_at='2026-12-16T09:30' WHERE id=1")
         self.assertEqual(listing(self.db), [])
 
+    async def test_calendar_selection_opens_only_the_exact_old_completed_vehicle(self):
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET end_at='2026-12-14T09:30' WHERE id=1")
+        self.assertEqual(listing(self.db), [])
+        rows = listing(self.db, 1)
+        self.assertEqual([r['id'] for r in rows], [1])
+        self.assertEqual(rows[0]['registration'], 'B01TST')
+        self.assertEqual(listing(self.db, 2), [])  # Billing closure alone is not a mechanic's GATA.
+        self.assertEqual(listing(self.db, 999), [])
+        self.sender.assert_not_awaited()
+        with self.assertRaisesRegex(ValueError, 'inginerul'):
+            await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test',
+                          'updated_at': rows[0]['updated_at']}, 'engineer')
+        self.assertTrue(listing(self.db, 1)[0]['inspected'])
+        await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        self.sender.assert_awaited_once()
+        with self.assertRaises(ValueError):
+            await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        self.assertEqual(listing(self.db), [])
+
+    async def test_selected_job_still_requires_completion_and_excludes_capacity_exercises(self):
+        for field, value in [('status','programat'), ('source','yard_capacity_exercise'), ('completion_note','')]:
+            with self.subTest(field=field), connection(self.db) as c:
+                c.execute("UPDATE scheduler_appointments SET status='finalizat',source='local',completion_note='GATA' WHERE id=1")
+                c.execute('UPDATE scheduler_appointments SET '+field+'=? WHERE id=1', (value,))
+            self.assertEqual(listing(self.db, 1), [])
+            with self.assertRaises(ValueError):
+                verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test',
+                                  'updated_at': self.row['updated_at']}, 'engineer')
+        self.sender.assert_not_awaited()
+
     async def test_today_uses_bucharest_day_including_local_midnight(self):
         self.assertEqual(today_window(datetime(2026,12,15,22,30,tzinfo=timezone.utc)),
                          ('2026-12-16','2026-12-15 22:00:00','2026-12-16 22:00:00'))

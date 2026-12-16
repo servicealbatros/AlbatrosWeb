@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import communicated_schedule
+import database
 import dsm_schedule_sync as sync
 import scheduler
 
@@ -20,6 +21,8 @@ class ScheduleSnapshotTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(gc.collect)
         self.db = Path(self.temp.name) / 'calendar.db'
+        with patch.object(database,'DB_PATH',self.db):
+            database.init_db()
         scheduler.init_scheduler_db(self.db)
         self.first = scheduler.save_technician(self.db, {'name':'Fixture first'})['id']
         self.second = scheduler.save_technician(self.db, {'name':'Fixture second'})['id']
@@ -114,6 +117,7 @@ class ScheduleSnapshotTests(unittest.TestCase):
         sync.sync_local_schedule(self.db,[self.row('APP-20@2026-12-16',end_at='2026-12-16T17:00',**raw),
             self.row('APP-20@2026-12-17',day='2026-12-17',**raw)],snapshot_dates={'2026-12-16','2026-12-17'})
         with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("INSERT INTO service_requests(id,session_id,registration,status,symptom) VALUES (123,'fixture','B100TST','acceptat','Test')")
             conn.execute('UPDATE scheduler_appointments SET request_id=123 WHERE id=?',(self.rows()[0]['id'],))
             conn.commit()
         sync.sync_local_schedule(self.db,[self.row(day='2026-12-17')],snapshot_dates={'2026-12-16','2026-12-17'})

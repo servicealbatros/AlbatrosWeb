@@ -471,6 +471,18 @@ async def dsm_reception_review_status(request: Request):
     return JSONResponse(start(DATA_DIR), headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/static/dsm_reception_review.js')
+def dsm_reception_review_script():
+    return FileResponse(BASE / 'static' / 'dsm_reception_review.js',
+                        media_type='application/javascript', headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/static/dsm_reception_card.js')
+def dsm_reception_card_script():
+    return FileResponse(BASE / 'static' / 'dsm_reception_card.js',
+                        media_type='application/javascript', headers={'Cache-Control': 'no-cache'})
+
+
 @app.post('/api/dashboard/dsm-reception-review/refresh')
 async def dsm_reception_review_refresh(request: Request):
     if not getattr(request.state, 'dashboard_user', None):

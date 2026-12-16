@@ -31,6 +31,7 @@
       <button class="stat" data-summary="ofertat" onclick="setStatusFilter('ofertat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg></span><span class="value" id="offeredCount">—</span><span class="label">Oferte trimise</span></button>
       <button class="stat" data-summary="acceptat" onclick="setStatusFilter('acceptat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/></svg></span><span class="value" id="acceptedCount">—</span><span class="label">De programat</span></button>
     </section>
+    <div data-ready-advisor-alert></div>
     <div class="error" id="errorBox" role="alert"></div>
     <section class="list-panel" aria-labelledby="requestsHeading">
       <div class="list-heading"><h2 id="requestsHeading" tabindex="-1">Toate cererile</h2><span class="list-note">Deschide o cerere pentru detalii și ofertare</span></div>
@@ -135,6 +136,7 @@
 
 <script src="/static/dsm_reception_card.js" defer></script>
 <script src="/static/live_refresh.js"></script>
+<script src="/static/vehicle_ready_advisor_alerts.js"></script>
 <script>let requests = [];
 let yardOrders = [];
 let activeStatusFilter = "";
@@ -725,11 +727,6 @@ const dashboardLive=AlbatrosLive.start({refresh:loadRequests});
 document.getElementById('dashboardDate').textContent=new Intl.DateTimeFormat('ro-RO',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Bucharest'}).format(new Date());
 async function updateFindingCount(){try{const r=await fetch('/api/dashboard/mechanic-findings/count',{cache:'no-store'});if(r.ok){const d=await r.json();const count=document.getElementById('findingCount');count.textContent=d.pending||'';count.hidden=!d.pending;}}catch(_){}}
 updateFindingCount();setInterval(()=>{if(!document.hidden)updateFindingCount();},30000);
-async function updateReadyVehicleCount(){const count=document.getElementById('readyVehicleCount');try{const r=await fetch('/api/dashboard/vehicle-ready',{cache:'no-store'});if(!r.ok)throw Error('read');const d=await r.json();if(!Array.isArray(d.rows))throw Error('shape');count.textContent=Number.isInteger(d.pending_count)&&d.pending_count>=0?d.pending_count:d.rows.filter(row=>row.notification_status!=='sent'||row.delivery_status==='failed').length;document.getElementById('readyVehiclesTile').title='Mașini gata astăzi care mai trebuie anunțate — verificarea inginerului și mesaj către client';}catch(_){count.textContent='—';document.getElementById('readyVehiclesTile').title='Nu pot actualiza numărul mașinilor gata. Deschide lista pentru verificare.';}}
-updateReadyVehicleCount();setInterval(()=>{if(!document.hidden)updateReadyVehicleCount();},30000);
-window.addEventListener('pageshow',updateReadyVehicleCount);
-window.addEventListener('focus',updateReadyVehicleCount);
-window.addEventListener('storage',event=>{if(event.key==='albatros_vehicle_ready_changed')updateReadyVehicleCount();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateReadyVehicleCount();});
+function updateReadyVehicleCount(){return window.AlbatrosReadyAlerts?.refresh();}
 </script>
 </body></html>

@@ -7880,7 +7880,12 @@ def _with_dashboard_live_refresh(html: str) -> str:
     # Bundle the tiny controller into the page so a deployment/network error
     # on a separate script request cannot leave automatic refresh disabled.
     controller = (BASE / "static" / "live_refresh.js").read_text(encoding="utf-8")
-    return html.replace('<script src="/static/live_refresh.js"></script>', '<script>' + controller + '</script>')
+    html = html.replace('<script src="/static/live_refresh.js"></script>', '<script>' + controller + '</script>')
+    marker = '<script src="/static/vehicle_ready_advisor_alerts.js"></script>'
+    if marker in html:
+        alerts = (BASE / "static" / "vehicle_ready_advisor_alerts.js").read_text(encoding="utf-8")
+        html = html.replace(marker, '<script>' + alerts + '</script>')
+    return html
 
 
 @app.get("/static/live_refresh.js")

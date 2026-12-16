@@ -26,6 +26,7 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;transition:trans
 <main class="shell">
  <aside class="panel">
   <div class="panel-title"><span>Cereri din dashboard</span><button id="refreshSignedOffersButton" onclick="refreshSignedOffers(this)" title="Actualizează ofertele semnate din DSM" aria-label="Actualizează ofertele semnate din DSM">↻</button></div>
+  <div data-ready-advisor-alert></div>
   <a id="dsm-reception-card" class="reception-review-link" href="/cereri/comenzi-incomplete-dsm" aria-label="Deschide fișele incomplete DSM">
    <span><strong>Fișe incomplete DSM</strong><small id="dsm-reception-card-detail">Documente, semnături și fotografii</small></span>
    <strong id="dsm-reception-card-count" class="reception-count">&mdash;</strong><b aria-hidden="true">&rarr;</b>
@@ -98,6 +99,7 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;transition:trans
  </div>
 </div>
 <script src="/static/live_refresh.js"></script>
+<script src="/static/vehicle_ready_advisor_alerts.js"></script>
 <script>
 let data={technicians:[],appointments:[],accepted_requests:[],pending_notifications:[],skill_labels:{}};
 const initialDate=new Date();

@@ -58,7 +58,22 @@ def receive(db, technician_id, sender, original, content, source_message_id, app
 
 
 def customer_text(registration, text):
-    return f'Bună ziua! Constatarea pentru mașina dumneavoastră cu numărul de înmatriculare {registration}:\n\n{text}\n\nService Albatros.'
+    from finding_wording import wording
+    return wording(registration,text)
+
+
+def preview(db, ident, appointment_id):
+    with connection(db) as conn:
+        import sqlite3
+        conn.row_factory=sqlite3.Row
+        schema(conn)
+        finding=conn.execute('SELECT * FROM mechanic_findings WHERE id=?',(ident,)).fetchone()
+        appointment=next((r for r in choices(conn) if r['id']==appointment_id),None)
+        if not finding or not appointment:
+            raise ValueError('Constatarea sau programarea nu este disponibilă.')
+        if finding['source_appointment_id'] and finding['source_appointment_id']!=appointment_id:
+            raise ValueError('Constatarea aparține altei programări.')
+        return {'message':customer_text(appointment['registration'],finding['finding_text'])}
 
 
 def listing(db):
@@ -134,8 +149,10 @@ async def send(db, ident, data, actor, sender, normalize_phone):
             customer_message=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?''',
             (appointment['id'],phone,text,actor,ident))
     try:
-        result = await sender(phone,text,kind='mechanic_finding',subject='constatarea tehnică a mașinii',
-                              recipient_name=appointment['customer_name'] or 'client',case_id=case_id)
+        from finding_wording import template_body
+        result = await sender(phone,text,kind='mechanic_finding',subject=f"autovehiculul {appointment['registration']}",
+                              recipient_name=appointment['customer_name'] or 'client',case_id=case_id,
+                              template_text=template_body(text))
         meta_id = str(((result.get('messages') or [{}])[0]).get('id') or '')
         if not meta_id:
             raise RuntimeError('Trimiterea nu a fost confirmată de WhatsApp.')

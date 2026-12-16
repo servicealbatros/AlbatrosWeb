@@ -570,6 +570,17 @@ def mechanic_findings_count(request: Request):
     return JSONResponse({'pending': pending_count(DB_PATH)},headers={'Cache-Control':'no-store'})
 
 
+@app.get('/api/dashboard/mechanic-findings/{finding_id}/preview')
+def mechanic_finding_preview(finding_id: int, appointment_id: int, request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401,'Autentificare necesară.')
+    from mechanic_findings import preview
+    try:
+        return preview(DB_PATH,finding_id,appointment_id)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
 @app.get('/api/dashboard/mechanic-findings/appointments/{appointment_id}/contact')
 async def mechanic_finding_contact(appointment_id: int, request: Request):
     if not getattr(request.state, 'dashboard_user', None):

@@ -7,7 +7,7 @@
  const $=id=>document.getElementById(id),el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n};
  let data={rows:[],appointments:[]},history=false,loading=false,sending=false,selected=null;const drafts=new Map();
  const date=value=>value?new Date(value.replace(' ','T')+'Z').toLocaleString('ro-RO'):'';
- const draft=(row,car)=>`Bună ziua! Constatarea pentru mașina dumneavoastră cu numărul de înmatriculare ${car.registration}:\n\n${row.finding_text}\n\nService Albatros.`;
+ const draft=async(row,car)=>{const r=await fetch(`/api/dashboard/mechanic-findings/${row.id}/preview?appointment_id=${car.id}`,{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.detail||'Mesajul nu a putut fi pregătit.');return d.message};
  function render(){
   $('rows').replaceChildren();const rows=data.rows.filter(row=>history?row.status==='sent':row.status!=='sent');
   $('status').textContent=rows.length?`${rows.length} constatări ${history?'în istoric':'pentru recepție'}`:history?'Nu există încă trimiteri în istoric.':'Nu sunt constatări în așteptare.';
@@ -26,10 +26,11 @@
    const phone=el('input');phone.type='tel';phone.placeholder='Telefonul clientului';phone.maxLength=24;phone.setAttribute('aria-label','Telefon client');
    const car=()=>data.appointments.find(a=>a.id===Number(choice.value));phone.value=cached.phone??row.phone??car()?.phone??'';
    const contact=el('button','Preia telefonul din DSM'),info=el('p');info.className='meta';box.append(el('label','Telefon client'),phone,contact,info);
-   const text=el('textarea');text.maxLength=4000;text.setAttribute('aria-label','Mesaj pentru client');text.value=cached.message??row.draft??'';if(!text.value&&car())text.value=draft(row,car());box.append(el('label','Mesajul pentru client — poate fi editat'),text);
+   const text=el('textarea');text.maxLength=4000;text.setAttribute('aria-label','Mesaj pentru client');text.value=cached.message??row.draft??'';box.append(el('label','Mesajul pentru client — poate fi editat'),text);
    const button=el('button','Verifică și trimite constatarea');
    const save=()=>{drafts.set(row.id,{appointment_id:choice.value,phone:phone.value,message:text.value});button.disabled=!car()||!phone.value.trim()||!text.value.trim();contact.disabled=!car();info.textContent=!car()?'Asociază programarea exactă înainte de trimitere.':!phone.value.trim()?'Lipsește telefonul: preia-l din DSM sau completează-l după verificare.':'Verifică numărul clientului și textul constatării.'};
-   phone.oninput=save;text.oninput=save;choice.onchange=()=>{phone.value=car()?.phone||'';text.value=car()?draft(row,car()):'';save()};save();
+   const fillDraft=async()=>{if(!car())return;const requested=car().id;try{const message=await draft(row,car());if(car()?.id===requested&&!text.value){text.value=message;save()}}catch(e){info.textContent=e.message}};
+   phone.oninput=save;text.oninput=save;choice.onchange=()=>{phone.value=car()?.phone||'';text.value='';save();fillDraft()};save();if(!text.value&&car())fillDraft();
    contact.onclick=async()=>{if(!car())return;contact.disabled=true;info.textContent='Se citește telefonul din DSM…';try{const r=await fetch(`/api/dashboard/mechanic-findings/appointments/${car().id}/contact`,{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.detail||'Telefon indisponibil.');phone.value=d.phone;save();}catch(e){info.textContent=e.message}finally{contact.disabled=!car()}};
    button.onclick=()=>{selected={id:row.id,appointment_id:car().id,phone:phone.value.trim(),message:text.value};$('recipient').textContent=`${car().registration} · ${car().job_number||''} · Telefon: ${selected.phone}`;$('preview').textContent=selected.message;$('reviewed').checked=false;$('send').disabled=true;$('sendStatus').textContent='';$('confirm').showModal()};
    box.append(button);$('rows').append(box);

@@ -60,6 +60,7 @@ class FindingsTests(IsolatedAsyncioTestCase):
         self.assertTrue(row['reviewed_at'])
         self.assertEqual(row['status'],'sent')
         self.assertEqual(self.sender.await_args.kwargs['case_id'],f'finding:{ident}')
+        self.assertEqual(self.sender.await_args.kwargs['subject'],'autovehiculul B01TST')
         with self.assertRaises(ValueError):
             await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
         self.sender.assert_awaited_once()
@@ -131,3 +132,14 @@ class FindingsTests(IsolatedAsyncioTestCase):
             self.assertIsNone(result)
         self.assertEqual(findings.finding_text('APP-1 CONSTATARE: Text\ncu detalii.'),'Text\ncu detalii.')
         self.assertIsNone(findings.finding_text('APP-1 GATA'))
+
+    async def test_preview_uses_professional_wording_without_rewriting_sent_history(self):
+        ident=self.receive()
+        with connection(self.db) as c:
+            c.execute("UPDATE mechanic_findings SET finding_text='termostat si modul abs' WHERE id=?",(ident,))
+        preview=findings.preview(self.db,ident,1)['message']
+        self.assertIn('sunt necesare termostatul și modulul ABS.',preview)
+        with self.assertRaises(ValueError):
+            findings.preview(self.db,ident,2)
+        await findings.send(self.db,ident,self.data(),'reception',self.sender,str)
+        self.assertEqual(findings.listing(self.db)['rows'][0]['customer_message'],self.data()['message'])

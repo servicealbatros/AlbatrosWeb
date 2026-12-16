@@ -35,7 +35,8 @@ class CloudAccessTests(unittest.TestCase):
         import app as core
         rows = [dict(id=17,notification_status=None,delivery_status=None),
                 dict(id=18,notification_status='sent',delivery_status='accepted_by_meta'),
-                dict(id=19,notification_status='sent',delivery_status='failed')]
+                dict(id=19,notification_status='sent',delivery_status='failed'),
+                dict(id=20,notification_status='cancelled',delivery_status=None)]
         with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL':'false','RECEPTION_BRIDGE_URL':''}), \
              patch('vehicle_ready.listing',return_value=rows) as read:
             # Keep this fixture's login separate from the shared tests' rate limit.
@@ -46,12 +47,25 @@ class CloudAccessTests(unittest.TestCase):
             response = client.get('/api/dashboard/vehicle-ready')
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json()['pending_count'],2)
-            self.assertEqual(len(response.json()['rows']),3)
+            self.assertEqual(len(response.json()['rows']),4)
             self.assertEqual(response.headers['cache-control'],'no-store')
             read.assert_called_with(core.DB_PATH,None)
             self.assertEqual(client.get('/api/dashboard/vehicle-ready?appointment_id=17').status_code,200)
             read.assert_called_with(core.DB_PATH,17)
             self.assertEqual(client.get('/api/dashboard/vehicle-ready?appointment_id=-1').status_code,422)
+            path = '/api/dashboard/vehicle-ready/17/cancel-notification'
+            headers = {'Origin':'https://app.servicealbatros.ro',
+                       'X-Human-Action':'cancel-vehicle-ready-notification'}
+            data = {'client_present':True,'updated_at':'fixture-version'}
+            with patch('vehicle_ready.cancel_notification',return_value={'ok':True}) as cancel:
+                self.assertEqual(client.post(path,json=data,headers={'Origin':headers['Origin']}).status_code,403)
+                self.assertEqual(client.post(path,json=data,headers={**headers,'Origin':'https://other.invalid'}).status_code,403)
+                self.assertEqual(client.post(path,json=[],headers=headers).status_code,422)
+                cancel.assert_not_called()
+                self.assertEqual(client.post(path,json=data,headers=headers).status_code,200)
+                cancel.assert_called_once_with(core.DB_PATH,17,data,'test-user')
+                cancel.side_effect = ValueError('Starea s-a schimbat.')
+                self.assertEqual(client.post(path,json=data,headers=headers).status_code,409)
 
     def test_reception_review_is_available_to_advisors_with_existing_login_and_origin_rules(self):
         from unittest.mock import patch

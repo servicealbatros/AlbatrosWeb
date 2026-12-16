@@ -508,6 +508,19 @@ async def vehicle_ready_send(appointment_id: int, request: Request):
         raise HTTPException(502, 'Trimiterea nu a putut fi confirmată. Verifică WhatsApp înainte de a retrimite.') from None
 
 
+@app.post('/api/dashboard/vehicle-ready/{appointment_id}/cancel-notification')
+async def vehicle_ready_cancel_notification(appointment_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'cancel-vehicle-ready-notification')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    from vehicle_ready import cancel_notification
+    try:
+        return cancel_notification(DB_PATH, appointment_id, data, request.state.dashboard_user)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/verify')
 async def vehicle_ready_verify(appointment_id: int, request: Request):
     _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'verify-ready-vehicle')

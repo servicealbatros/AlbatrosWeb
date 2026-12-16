@@ -26,6 +26,8 @@ def schema(conn):
         message TEXT NOT NULL, status TEXT NOT NULL, meta_id TEXT, delivery_status TEXT)''')
     if 'recipient_phone' not in {r[1] for r in conn.execute('PRAGMA table_info(vehicle_ready_messages)')}:
         conn.execute('ALTER TABLE vehicle_ready_messages ADD COLUMN recipient_phone TEXT')
+    if 'cancellation_reason' not in {r[1] for r in conn.execute('PRAGMA table_info(vehicle_ready_messages)')}:
+        conn.execute('ALTER TABLE vehicle_ready_messages ADD COLUMN cancellation_reason TEXT')
 
 
 def fingerprint(row, *, legacy=False):
@@ -68,6 +70,7 @@ def candidates(conn, appointment_id=None):
         scope = "a.id=? AND (f.completed_at IS NOT NULL OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!=''))"
         params = (appointment_id,)
     return conn.execute('''SELECT a.*,m.status AS notification_status,m.delivery_status,m.recipient_phone,
+        m.cancellation_reason,m.actor AS notification_actor,m.verified_at AS notification_at,
         i.verified AS inspection_verified,i.fingerprint AS inspection_fingerprint,
         i.engineer_name,i.verified_at AS inspection_at
         FROM scheduler_appointments a LEFT JOIN vehicle_ready_messages m ON m.appointment_id=a.id
@@ -87,6 +90,9 @@ def listing(db, appointment_id=None):
         return [dict(id=r['id'], registration=r['registration'], vehicle=r['vehicle'],
             job_number=r['job_number'], phone=r['recipient_phone'] or r['phone'], updated_at=r['updated_at'],
             notification_status=r['notification_status'], delivery_status=r['delivery_status'],
+            cancellation_reason=r['cancellation_reason'],
+            notification_actor=r['notification_actor'],
+            notification_at=(r['notification_at'].replace(' ', 'T')+'Z') if r['notification_at'] else None,
             inspected=inspected(r), engineer_name=r['engineer_name'],
             inspection_at=(r['inspection_at'].replace(' ', 'T')+'Z') if r['inspection_at'] else None,
             message=f"Bună ziua! Mașina dumneavoastră cu numărul de înmatriculare {r['registration'] or ''} este pregătită pentru ridicare. Vă așteptăm la Service Albatros.")
@@ -95,7 +101,27 @@ def listing(db, appointment_id=None):
 
 def needs_notification(row):
     """Keep failed/uncertain sends visible; an accepted send leaves the queue."""
-    return row.get('notification_status') != 'sent' or row.get('delivery_status') == 'failed'
+    return row.get('notification_status') != 'cancelled' and (
+        row.get('notification_status') != 'sent' or row.get('delivery_status') == 'failed')
+
+
+def cancel_notification(db, ident, data, actor):
+    """Record an explicit adviser decision, without sending or signing anything."""
+    if data.get('client_present') is not True:
+        raise ValueError('Confirmă că clientul este deja la service și nu mai trebuie anunțat.')
+    with connection(db) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
+        schema(conn)
+        row = next(iter(candidates(conn, ident)), None)
+        if not row or row['updated_at'] != data.get('updated_at'):
+            raise ValueError('Starea mașinii s-a schimbat. Reîncarcă lista.')
+        if row['notification_status']:
+            raise ValueError('Mesajul este deja procesat. Nu poate fi anulat aici; verifică istoricul trimiterii.')
+        conn.execute('''INSERT INTO vehicle_ready_messages
+            (appointment_id,actor,message,status,cancellation_reason)
+            VALUES(?,?,'','cancelled','client_present')''', (ident, actor))
+    return {'ok': True, 'notification_status': 'cancelled'}
 
 
 def verify(db, ident, data, actor):
@@ -111,7 +137,7 @@ def verify(db, ident, data, actor):
         row = next(iter(candidates(conn, ident)), None)
         if not row or row['updated_at'] != data.get('updated_at'):
             raise ValueError('Starea mașinii s-a schimbat. Reîncarcă lista.')
-        if row['notification_status']:
+        if row['notification_status'] and row['notification_status'] != 'cancelled':
             raise ValueError('Mesajul este deja procesat; verificarea nu mai poate fi schimbată aici.')
         conn.execute('''INSERT INTO vehicle_ready_inspections(appointment_id,actor,engineer_name,verified,fingerprint)
             VALUES(?,?,?,?,?) ON CONFLICT(appointment_id) DO UPDATE SET actor=excluded.actor,

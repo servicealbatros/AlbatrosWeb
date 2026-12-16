@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from scheduler import init_scheduler_db
-from vehicle_ready import listing, send, connection, verify, dsm_contact, today_window, needs_notification
+from vehicle_ready import listing, send, connection, verify, dsm_contact, today_window, needs_notification, cancel_notification
 
 
 class ReadyTests(IsolatedAsyncioTestCase):
@@ -36,6 +36,50 @@ class ReadyTests(IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await send(self.db, 1, {**self.data, 'vehicle_checked': value}, 'advisor', self.sender, str)
         self.sender.assert_not_awaited()
+
+    async def test_client_present_cancellation_clears_queue_without_signing_or_sending(self):
+        data = {'client_present': True, 'updated_at': self.row['updated_at']}
+        cancel_notification(self.db, 1, data, 'advisor-fixture')
+        row = listing(self.db)[0]
+        self.assertFalse(needs_notification(row))
+        self.assertFalse(row['inspected'])
+        self.assertEqual(row['notification_status'], 'cancelled')
+        self.assertEqual(row['cancellation_reason'], 'client_present')
+        self.assertEqual(row['notification_actor'], 'advisor-fixture')
+        self.assertTrue(row['notification_at'])
+        self.assertIsNone(row['delivery_status'])
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT message,meta_id FROM vehicle_ready_messages').fetchone(), ('', None))
+        # Cancelling a notification must not prevent a later final engineering check.
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test',
+                          'updated_at': self.row['updated_at']}, 'engineer')
+        self.assertTrue(listing(self.db)[0]['inspected'])
+        self.assertFalse(needs_notification(listing(self.db)[0]))
+        with self.assertRaises(ValueError):
+            await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        with self.assertRaises(ValueError):
+            cancel_notification(self.db, 1, data, 'other-advisor')
+        self.assertEqual(listing(self.db)[0]['notification_actor'], 'advisor-fixture')
+        self.sender.assert_not_awaited()
+
+    async def test_cancellation_requires_boolean_current_exact_job_and_unprocessed_message(self):
+        data = {'client_present': True, 'updated_at': self.row['updated_at']}
+        for value in [False, 'true', 1, None]:
+            with self.assertRaises(ValueError):
+                cancel_notification(self.db, 1, {**data, 'client_present': value}, 'advisor')
+        for ident, version in [(1, 'stale'), (2, data['updated_at']), (999, data['updated_at'])]:
+            with self.assertRaises(ValueError):
+                cancel_notification(self.db, ident, {**data, 'updated_at': version}, 'advisor')
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test',
+                          'updated_at': self.row['updated_at']}, 'engineer')
+        await send(self.db, 1, self.data, 'advisor', self.sender, str)
+        for status, delivery in [('sent', 'delivered'), ('sent', 'failed'), ('sending', None), ('needs_review', None)]:
+            with connection(self.db) as c:
+                c.execute('UPDATE vehicle_ready_messages SET status=?,delivery_status=?', (status, delivery))
+            with self.assertRaises(ValueError):
+                cancel_notification(self.db, 1, data, 'other-advisor')
+            self.assertEqual(listing(self.db)[0]['notification_status'], status)
+        self.sender.assert_awaited_once()
 
     async def test_pending_count_clears_after_send_but_retains_delivery_issues_and_history(self):
         self.assertEqual(sum(needs_notification(row) for row in listing(self.db)), 1)

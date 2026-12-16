@@ -21,7 +21,7 @@
     .adv-ready-sound svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.6}
     .adv-ready-error{font-size:10px;color:#987b43}
     .adv-ready-panel{display:flex;align-items:center;justify-content:space-between;gap:15px;border:1px solid #c8dfcf;border-left:3px solid #45876a;border-radius:9px;padding:13px 15px;background:#f2f9f4}
-    .adv-ready-panel[hidden]{display:none}
+    .adv-ready-panel[hidden]{display:none!important}
     .adv-ready-heading{display:block;font-size:12px;font-weight:650;line-height:1.5;color:#2d654a}
     .adv-ready-detail{color:#738778;font-size:11px;margin:3px 0 7px}
     .adv-ready-cars{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
@@ -58,7 +58,7 @@
   panel.setAttribute('aria-label', 'Mașini verificate de inginer, cu clientul de anunțat');
   controls.append(error, sound);
   host.append(controls, panel);
-  const pending = row => row.notification_status !== 'sent' || row.delivery_status === 'failed';
+  const pending = row => row.notification_status !== 'cancelled' && (row.notification_status !== 'sent' || row.delivery_status === 'failed');
   const actionable = row => row.inspected === true && !row.notification_status && /^[1-9]\d*$/.test(String(row.id));
   const vehicleUrl = row => '/cereri/masini-gata?appointment_id=' + encodeURIComponent(row.id);
   const groupUrl = rows => rows.length === 1 ? vehicleUrl(rows[0]) : '/cereri/masini-gata?filter=ready';

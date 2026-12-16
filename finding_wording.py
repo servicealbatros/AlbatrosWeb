@@ -21,7 +21,7 @@ PARTS = {
     'discuri spate': ('discurile de frână spate', 'necesare'),
 }
 
-ADVISOR_NOTE = 'Pentru ofertă și detalii privind reparația, vă rugăm să contactați consilierul de service.'
+ADVISOR_NOTE = 'Pentru ofertă, răspundeți la acest mesaj cu „Doresc ofertă”. Cererea va fi preluată de consilierul de service.'
 
 
 def wording(registration, text):
@@ -47,4 +47,6 @@ def template_body(text):
     body = re.sub(r'\s*(?:Echipa\s+)?Service Albatros\.?\s*$','',body,flags=re.I).strip()
     if body.endswith(ADVISOR_NOTE):
         body = body[:-len(ADVISOR_NOTE)].rstrip()
+    previous_note='Pentru ofertă și detalii privind reparația, vă rugăm să contactați consilierul de service.'
+    if body.endswith(previous_note):body=body[:-len(previous_note)].rstrip()
     return body

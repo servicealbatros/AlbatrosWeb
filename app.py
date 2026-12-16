@@ -10871,6 +10871,7 @@ _case_counter_by_sender: dict[str, int] = {}
 
 # Buffer pentru mesaje trimise rapid unul dupa altul.
 _message_buffer_by_sender: dict[str, list[str]] = {}
+_message_reply_context_by_sender: dict[str, list[str]] = {}
 _buffer_task_by_sender: dict[str, asyncio.Task] = {}
 _buffer_processing_senders: set[str] = set()
 
@@ -12917,7 +12918,8 @@ def _recover_offer_request_for_sender(sender: str) -> int | None:
 
 async def _route_buffered_message(
     sender: str,
-    body: str
+    body: str,
+    reply_to: str | None = None
 ):
     body = body.strip()
 
@@ -12928,6 +12930,18 @@ async def _route_buffered_message(
         f"WHATSAPP BUFFERED FROM {sender}: "
         f"{body}"
     )
+    from finding_quote_requests import request_quote
+    finding_quote=request_quote(DB_PATH,sender,body,reply_to)
+    if finding_quote:
+        if finding_quote.get('clarify'):
+            await send_whatsapp_text(sender,'Pentru ce constatare doriți oferta? Folosiți funcția „Răspunde” la mesajul constatării sau precizați numărul mașinii.')
+        else:
+            case=finding_quote['case_id']
+            _log_conversation(sender,'client',body,case)
+            message=(f"Am înregistrat cererea de ofertă #{finding_quote['request_id']} pentru {finding_quote.get('registration') or 'constatarea transmisă'}. Consilierul de service o va pregăti."
+                     if finding_quote.get('created') else f"Cererea de ofertă #{finding_quote['request_id']} este deja înregistrată și așteaptă consilierul de service.")
+            await send_whatsapp_text(sender,message,case_id=case)
+        return
     if await _route_mechanic_message(sender, body):
         return
     from pre_reception import text as pre_reception_text
@@ -13249,7 +13263,11 @@ async def _flush_sender_buffer(sender: str):
         body = "\n".join(parts)
         print(f"WHATSAPP BUFFER FLUSH [{sender}]: {body}")
 
-        await _route_buffered_message(sender, body)
+        contexts=set(globals().get('_message_reply_context_by_sender',{}).pop(sender,[]))
+        if contexts:
+            await _route_buffered_message(sender,body,reply_to=next(iter(contexts)) if len(contexts)==1 else '__ambiguous__')
+        else:
+            await _route_buffered_message(sender,body)
 
     except asyncio.CancelledError:
         return
@@ -13283,8 +13301,11 @@ async def _flush_sender_buffer(sender: str):
 
 async def queue_whatsapp_text(
     sender: str,
-    body: str
+    body: str,
+    reply_to: str | None = None
 ):
+    if reply_to:
+        globals().setdefault('_message_reply_context_by_sender',{}).setdefault(sender,[]).append(reply_to)
     _message_buffer_by_sender.setdefault(
         sender,
         []
@@ -13734,10 +13755,11 @@ async def process_whatsapp_payload(
                         f"{body}"
                     )
 
-                    await queue_whatsapp_text(
-                        sender,
-                        body
-                    )
+                    reply_to=str((message.get('context') or {}).get('id') or '')
+                    if reply_to:
+                        await queue_whatsapp_text(sender,body,reply_to=reply_to)
+                    else:
+                        await queue_whatsapp_text(sender,body)
 
     except Exception as exc:
 

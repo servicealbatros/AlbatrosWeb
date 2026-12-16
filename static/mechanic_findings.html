@@ -14,6 +14,7 @@
   for(const row of rows){
    const box=el('article');box.append(el('h2',`Constatarea #${row.id} · ${row.registration||'Mașină neasociată'}`),el('p',`${row.technician_name||'Mecanic'} · ${date(row.received_at)}`));
    box.append(el('b','Mesajul original al mecanicului'),el('div',row.original_text,'original'));box.lastChild.className='original';
+   if(row.quote_request_id){const quote=el('a',`Cerere de ofertă #${row.quote_request_id} — deschide în Dashboard`);quote.href='/oferta/'+encodeURIComponent(row.quote_request_id);box.append(quote)}
    if(row.status!=='pending_review'){
     const state=row.status==='sent'?({delivered:'Livrat clientului',read:'Citit de client',failed:'Livrare eșuată — verifică WhatsApp'}[row.delivery_status]||'Acceptat de WhatsApp; livrarea nu este încă confirmată'):'Trimitere de verificat în WhatsApp — fără retrimitere automată';
     box.append(el('p',state),el('p',`Recepție: ${row.reviewed_by||'—'} · ${date(row.sent_at||row.reviewed_at)}`));

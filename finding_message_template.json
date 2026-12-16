@@ -1,11 +1,11 @@
 {
-  "name": "albatros_constatare_service_v2",
+  "name": "albatros_constatare_service_v3",
   "language": "ro",
   "category": "UTILITY",
   "components": [
     {
       "type": "BODY",
-      "text": "Bună ziua, {{1}}!\n\n{{2}}\n\nPentru ofertă și detalii privind reparația, vă rugăm să contactați consilierul de service.\n\nEchipa Service Albatros.",
+      "text": "Bună ziua, {{1}}!\n\n{{2}}\n\nPentru ofertă, răspundeți la acest mesaj cu „Doresc ofertă”. Cererea va fi preluată de consilierul de service.\n\nEchipa Service Albatros.",
       "example": {
         "body_text": [["Sorin", "În urma verificării mașinii dumneavoastră (PH01ABC), sunt necesare termostatul și modulul ABS."]]
       }

@@ -91,6 +91,10 @@ def listing(db):
             FROM mechanic_findings f LEFT JOIN scheduler_technicians t ON t.id=f.technician_id
             LEFT JOIN scheduler_appointments a ON a.id=f.appointment_id ORDER BY f.id DESC''')]
         for r in rows:
+            quote=None
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='mechanic_finding_quote_requests'").fetchone():
+                quote=conn.execute('SELECT request_id FROM mechanic_finding_quote_requests WHERE finding_id=?',(r['id'],)).fetchone()
+            r['quote_request_id']=quote[0] if quote else None
             r.pop('sender',None)
             appointment_phone = r.pop('appointment_phone')
             r['phone'] = r['recipient_phone'] or appointment_phone or ''

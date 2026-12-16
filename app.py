@@ -517,6 +517,19 @@ async def vehicle_ready_verify(appointment_id: int, request: Request):
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.get('/api/dashboard/vehicle-ready/{appointment_id}/contact')
+async def vehicle_ready_contact(appointment_id: int, request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from vehicle_ready import dsm_contact
+    try:
+        return await dsm_contact(DB_PATH, appointment_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception:
+        raise HTTPException(502, 'Telefonul nu a putut fi citit din DSM. Completează numărul verificat al clientului.') from None
+
+
 @app.get('/static/dsm_reception_review.js')
 def dsm_reception_review_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_review.js',

@@ -1,11 +1,11 @@
 import sqlite3
 import gc
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from scheduler import init_scheduler_db
-from vehicle_ready import listing, send, connection, verify
+from vehicle_ready import listing, send, connection, verify, dsm_contact
 
 
 class ReadyTests(IsolatedAsyncioTestCase):
@@ -91,3 +91,30 @@ class ReadyTests(IsolatedAsyncioTestCase):
         for data in [{'verified': 'true', 'engineer_name': 'Test'}, {'verified': True, 'engineer_name': ''}]:
             with self.assertRaises(ValueError):
                 verify(self.db, 1, {**data, 'updated_at': self.row['updated_at']}, 'engineer')
+
+    async def test_missing_imported_phone_can_be_completed_without_losing_inspection(self):
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET phone='' WHERE id=1")
+        row = listing(self.db)[0]
+        self.assertIn('Mașina dumneavoastră cu numărul de înmatriculare B01TST este pregătită pentru ridicare.', row['message'])
+        verify(self.db, 1, {'verified': True, 'engineer_name': 'Inginer test', 'updated_at': row['updated_at']}, 'engineer')
+        await send(self.db, 1, {**self.data, 'phone': '0700000001'}, 'advisor', self.sender, str)
+        self.assertEqual(self.sender.await_args.args[0], '0700000001')
+        row = listing(self.db)[0]
+        self.assertTrue(row['inspected'])
+        self.assertEqual(row['phone'], '0700000001')
+
+    async def test_contact_read_requires_exact_native_vehicle_relationship(self):
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET dsm_native_appointment_id='42' WHERE id=1")
+        appointment = {'carNumber': 'B01TST', 'carId': '12', 'estimateType': '2', 'estimateId': '23'}
+        detail = {'transaction_id': '23', 'dsm_car_id': '12', 'registration': 'B01TST', 'customer_phone': '0700000001'}
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)), patch('dsm_open_orders_readonly._evaluate', AsyncMock(return_value=[{'detail': detail}])):
+            self.assertEqual((await dsm_contact(self.db, 1))['phone'], '0700000001')
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value={**appointment, 'carNumber': 'B99OTHER'})), patch('dsm_open_orders_readonly._evaluate', AsyncMock()) as fetch:
+            with self.assertRaises(ValueError):
+                await dsm_contact(self.db, 1)
+            fetch.assert_not_awaited()
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)), patch('dsm_open_orders_readonly._evaluate', AsyncMock(return_value=[{'detail': {**detail, 'dsm_car_id': '999'}}])):
+            with self.assertRaises(ValueError):
+                await dsm_contact(self.db, 1)

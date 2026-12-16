@@ -693,8 +693,8 @@ def list_yard_orders(db_path: Path) -> list[dict]:
         return [dict(row) for row in conn.execute("""
             SELECT * FROM dashboard_yard_orders
             WHERE status IN ('in_curte','in_ofertare')
-            ORDER BY CASE status WHEN 'in_curte' THEN 0 ELSE 1 END,
-                     COALESCE(opened_at,created_at),id
+            ORDER BY COALESCE(julianday(opened_at),julianday(created_at)) IS NULL,
+                     COALESCE(julianday(opened_at),julianday(created_at)),id
         """).fetchall()]
 
 

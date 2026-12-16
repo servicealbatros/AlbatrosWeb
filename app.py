@@ -559,6 +559,9 @@ def mechanic_findings_list(request: Request):
     for row in result['rows']:
         receipt = WHATSAPP_DELIVERY_STATUS.get(row.get('meta_id')) or {}
         row['delivery_status'] = receipt.get('status') or row.get('delivery_status')
+        for resend in row.get('resends',[]):
+            receipt = WHATSAPP_DELIVERY_STATUS.get(resend.get('meta_id')) or {}
+            resend['delivery_status'] = receipt.get('status') or resend.get('delivery_status')
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
@@ -628,6 +631,24 @@ async def mechanic_finding_retry(finding_id: int, request: Request):
         return retry(DB_PATH,finding_id,data,request.state.dashboard_user)
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from exc
+
+
+@app.post('/api/dashboard/mechanic-findings/{finding_id}/resend')
+async def mechanic_finding_resend(finding_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'resend-mechanic-finding')
+    data=await request.json()
+    if not isinstance(data,dict):
+        raise HTTPException(422,'Date invalide.')
+    from mechanic_findings import resend
+    try:
+        return await resend(DB_PATH,finding_id,data,request.state.dashboard_user,
+                            send_whatsapp_notification,_normalize_whatsapp_phone)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502,'Retrimitere neconfirmată. Verifică istoricul WhatsApp înainte de a continua.') from None
 
 
 @app.get('/static/dsm_reception_card.js')

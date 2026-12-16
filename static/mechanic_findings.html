@@ -18,6 +18,7 @@
     const state=row.status==='sent'?({delivered:'Livrat clientului',read:'Citit de client',failed:'Livrare eșuată — verifică WhatsApp'}[row.delivery_status]||'Acceptat de WhatsApp; livrarea nu este încă confirmată'):'Trimitere de verificat în WhatsApp — fără retrimitere automată';
     box.append(el('p',state),el('p',`Recepție: ${row.reviewed_by||'—'} · ${date(row.sent_at||row.reviewed_at)}`));
     if(row.customer_message){box.append(el('b','Mesajul pregătit / trimis clientului'),el('div',row.customer_message));box.lastChild.className='original'}
+    for(const resend of row.resends||[]){box.append(el('b','Retrimitere confirmată de recepție'),el('p',`${date(resend.sent_at||resend.requested_at)} · ${resend.status==='sent'?({delivered:'Livrat',read:'Citit'}[resend.delivery_status]||'Acceptat de WhatsApp; livrare neconfirmată'):'Necesită verificare'}`),el('div',resend.customer_message));box.lastChild.className='original'}
     $('rows').append(box);continue;
    }
    const cached=drafts.get(row.id)||{};const choice=el('select');choice.setAttribute('aria-label','Alege mașina și programarea');choice.append(el('option','Alege mașina / programarea'));choice.firstChild.value='';

@@ -12,6 +12,11 @@ def finding_text(body):
 
 
 def schema(conn):
+    conn.execute('''CREATE TABLE IF NOT EXISTS mechanic_finding_resends (
+        id TEXT PRIMARY KEY, finding_id INTEGER NOT NULL, actor TEXT NOT NULL,
+        recipient_phone TEXT NOT NULL, customer_message TEXT NOT NULL,
+        status TEXT NOT NULL, meta_id TEXT, delivery_status TEXT,
+        requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, sent_at TEXT)''')
     conn.execute('''CREATE TABLE IF NOT EXISTS mechanic_findings (
         id INTEGER PRIMARY KEY, source_message_id INTEGER NOT NULL UNIQUE,
         technician_id INTEGER NOT NULL, sender TEXT NOT NULL, original_text TEXT NOT NULL,
@@ -90,6 +95,9 @@ def listing(db):
             appointment_phone = r.pop('appointment_phone')
             r['phone'] = r['recipient_phone'] or appointment_phone or ''
             r['draft'] = r['customer_message'] or (customer_text(r['registration'],r['finding_text']) if r['registration'] else '')
+            r['resends'] = [dict(x) for x in conn.execute('''SELECT id,actor,customer_message,status,meta_id,
+                delivery_status,requested_at,sent_at FROM mechanic_finding_resends WHERE finding_id=?
+                ORDER BY requested_at,id''',(r['id'],))]
         return {'rows': rows, 'appointments': [{k:r[k] for k in ('id','registration','job_number','phone','dsm_native_appointment_id','dsm_appointment_id','customer_name')} for r in choices(conn)]}
 
 
@@ -165,3 +173,48 @@ async def send(db, ident, data, actor, sender, normalize_phone):
         conn.execute('''UPDATE mechanic_findings SET status='sent',meta_id=?,delivery_status=?,sent_at=CURRENT_TIMESTAMP WHERE id=?''',(meta_id,delivery,ident))
         conn.execute("UPDATE scheduler_mechanic_messages SET status='forwarded_to_client',updated_at=CURRENT_TIMESTAMP WHERE id=?",(row['source_message_id'],))
     return {'ok': True,'delivery_status': delivery}
+
+
+async def resend(db, ident, data, actor, sender, normalize_phone):
+    if data.get('resend_confirmed') is not True:
+        raise ValueError('Confirmă explicit a doua trimitere către același client.')
+    request_key = str(data.get('request_key') or '')
+    text = str(data.get('message') or '').strip()
+    if not re.fullmatch(r'[a-f0-9]{32}',request_key) or not text or len(text)>4000:
+        raise ValueError('Cererea de retrimitere sau mesajul nu este valid.')
+    with connection(db) as conn:
+        import sqlite3
+        conn.row_factory=sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
+        schema(conn)
+        previous=conn.execute('SELECT * FROM mechanic_finding_resends WHERE id=?',(request_key,)).fetchone()
+        if previous:
+            if previous['finding_id']!=ident or previous['customer_message']!=text:
+                raise ValueError('Identificatorul retrimiterii aparține altei cereri.')
+            if previous['status']=='sent':
+                return {'ok':True,'resend_id':request_key,'delivery_status':previous['delivery_status'],'already_sent':True}
+            raise ValueError('Retrimiterea este deja procesată; verifică istoricul înainte de a continua.')
+        finding=conn.execute('SELECT * FROM mechanic_findings WHERE id=?',(ident,)).fetchone()
+        if not finding or finding['status']!='sent' or not finding['meta_id'] or not finding['recipient_phone']:
+            raise ValueError('Prima trimitere nu este confirmată; folosește fluxul de verificare a constatării.')
+        appointment=conn.execute('SELECT * FROM scheduler_appointments WHERE id=?',(finding['appointment_id'],)).fetchone()
+        if not appointment:
+            raise ValueError('Programarea inițială nu mai există.')
+        phone=normalize_phone(finding['recipient_phone'])
+        conn.execute('''INSERT INTO mechanic_finding_resends(id,finding_id,actor,recipient_phone,customer_message,status)
+            VALUES(?,?,?,?,?,'sending')''',(request_key,ident,actor,phone,text))
+    try:
+        from finding_wording import template_body
+        result=await sender(phone,text,kind='mechanic_finding',subject=f"autovehiculul {appointment['registration']}",
+            recipient_name=appointment['customer_name'] or 'client',case_id=f'finding:{ident}',template_text=template_body(text))
+        meta_id=str(((result.get('messages') or [{}])[0]).get('id') or '')
+        if not meta_id:
+            raise RuntimeError('WhatsApp nu a confirmat retrimiterea.')
+    except Exception:
+        with connection(db) as conn:
+            conn.execute("UPDATE mechanic_finding_resends SET status='needs_review' WHERE id=?",(request_key,))
+        raise
+    delivery=result.get('delivery_status') or 'accepted_by_meta'
+    with connection(db) as conn:
+        conn.execute("UPDATE mechanic_finding_resends SET status='sent',meta_id=?,delivery_status=?,sent_at=CURRENT_TIMESTAMP WHERE id=?",(meta_id,delivery,request_key))
+    return {'ok':True,'resend_id':request_key,'delivery_status':delivery}

@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cereri service · Albatros</title><style id="albatros-navigation-style">/* DASHBOARD_STYLES */</style></head>
+<body>
+<a class="sr-only" href="#requestsHeading">Sari la cereri</a>
+<aside class="sidebar" aria-label="Navigație principală">
+  <a class="brand" href="/cereri" aria-label="Albatros Service — Cereri"><span class="brand-mark" aria-hidden="true">A</span><span class="brand-name">ALBATROS<small>SERVICE</small></span></a>
+  <div class="nav-label">ATELIER</div>
+  <nav>
+    <a class="nav-item active" href="/cereri" aria-current="page" title="Cereri service"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="nav-text">Cereri service</span><span class="nav-count" id="navRequestCount">—</span></a>
+    <a class="nav-item" href="/programator" title="Programator"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/></svg><span class="nav-text">Programator</span></a>
+    <button class="nav-item" onclick="openYardModal()" title="Mașini în curte"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 7 2-4h10l2 4M3 12l2-5h14l2 5v7H3zM6 19v2M18 19v2M6 12h2M16 12h2"/></svg><span class="nav-text">Mașini în curte</span><span class="nav-count" id="yardCount">—</span></button>
+    <a class="nav-item" href="/cereri/masini-gata" title="Mașini gata"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span class="nav-text">Mașini gata</span></a>
+    <a class="nav-item" href="/cereri/constatari-mecanici" title="Constatări mecanici"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg><span class="nav-text">Constatări mecanici</span><span class="nav-count" id="findingCount" hidden></span></a>
+    <a class="nav-item" id="dsm-reception-card" href="/cereri/comenzi-incomplete-dsm" title="Fișe incomplete DSM"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"/></svg><span class="nav-text">Fișe incomplete DSM</span><span class="nav-count" id="dsm-reception-card-count">—</span><span class="sr-only" id="dsm-reception-card-detail">Semnături, documente și fotografii de recepție</span></a>
+  </nav>
+  <div class="nav-secondary"><div class="nav-label">RESURSE</div><nav>
+    <a class="nav-item" href="/baza-dsm" title="Istoric DSM"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.7 7M3 4v7h7M12 7v5l3 2"/></svg><span class="nav-text">Istoric DSM</span></a>
+    <a class="nav-item" href="/arhiva" title="Arhiva cererilor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="5" rx="1"/><path d="M5 8v12h14V8M10 12h4"/></svg><span class="nav-text">Arhivă cereri</span></a>
+    <a class="nav-item" href="/acuratete" title="Acuratețe ofertare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v17h17M8 15v-4M13 15V7M18 15v-6"/></svg><span class="nav-text">Acuratețe ofertare</span></a>
+  </nav></div>
+  <div class="sidebar-footer"><p>Recepție &amp; coordonare</p><form method="post" action="/receptie/logout"><button class="nav-item" type="submit" title="Deconectare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H4V3h5M9 12h12m-4-4 4 4-4 4"/></svg><span class="nav-text">Deconectare</span></button></form></div>
+</aside>
+<div class="workspace">
+  <header class="global-header"><div class="breadcrumb">Recepție <span aria-hidden="true">/</span> <strong>Cereri service</strong></div><div class="header-right"><span id="liveStatus" role="status">Se conectează…</span><time id="dashboardDate"></time><span class="avatar" aria-label="Recepție">AS</span></div></header>
+  <main class="wrap" id="mainContent">
+    <div class="topbar"><div><h1>Cereri service</h1><div class="subtitle">O privire de ansamblu. Fiecare lucrare, la locul ei.</div></div><div class="actions"><button class="refresh-button" onclick="refreshDashboard()" title="Actualizează lista" aria-label="Actualizează lista"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 13-2l2 2M4 17l2 2a8 8 0 0 0 13-2"/></svg></button><button class="primary-action" onclick="toggleNewRequest()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Cerere nouă</button></div></div>
+    <section class="stats" aria-label="Situația cererilor">
+      <button class="stat" data-summary="" onclick="showAllRequests()" title="Toate cererile"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="value" id="totalCount">—</span><span class="label">Total cereri</span></button>
+      <button class="stat" data-summary="nou" onclick="setStatusFilter('nou')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"/></svg></span><span class="value" id="newCount">—</span><span class="label">Cereri noi</span></button>
+      <button class="stat" data-summary="urgent" onclick="setStatusFilter('urgent')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></span><span class="value" id="urgentCount">—</span><span class="label">Urgente</span></button>
+      <button class="stat" data-summary="ofertat" onclick="setStatusFilter('ofertat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg></span><span class="value" id="offeredCount">—</span><span class="label">Oferte trimise</span></button>
+      <button class="stat" data-summary="acceptat" onclick="setStatusFilter('acceptat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/></svg></span><span class="value" id="acceptedCount">—</span><span class="label">De programat</span></button>
+    </section>
+    <div class="error" id="errorBox" role="alert"></div>
+    <section class="list-panel" aria-labelledby="requestsHeading">
+      <div class="list-heading"><h2 id="requestsHeading" tabindex="-1">Toate cererile</h2><span class="list-note">Deschide o cerere pentru detalii și ofertare</span></div>
+      <div class="list-tools"><div class="status-tabs" aria-label="Filtrează după stare">
+        <button class="status-filter active" data-status-filter="" onclick="setStatusFilter('')" aria-pressed="true">Toate <span class="tab-count" data-count="all">—</span></button>
+        <button class="status-filter" data-status-filter="nou" onclick="setStatusFilter('nou')" aria-pressed="false">Noi <span class="tab-count" data-count="nou">—</span></button>
+        <button class="status-filter" data-status-filter="ofertat" onclick="setStatusFilter('ofertat')" aria-pressed="false">Ofertate <span class="tab-count" data-count="ofertat">—</span></button>
+        <button class="status-filter" data-status-filter="acceptat" onclick="setStatusFilter('acceptat')" aria-pressed="false">De programat <span class="tab-count" data-count="acceptat">—</span></button>
+        <button class="status-filter" data-status-filter="programat" onclick="setStatusFilter('programat')" aria-pressed="false">Programate <span class="tab-count" data-count="programat">—</span></button>
+        <button class="status-filter" data-status-filter="urgent" onclick="setStatusFilter('urgent')" aria-pressed="false">Urgente <span class="tab-count" data-count="urgent">—</span></button>
+      </div></div>
+      <div class="toolbar"><div class="search-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><label class="sr-only" for="search">Caută în cereri</label><input id="search" type="search" placeholder="Caută număr auto, client sau lucrare…" oninput="render()" aria-controls="requestsTable"></div><label class="sr-only" for="priorityFilter">Prioritate</label><select id="priorityFilter" onchange="render()"><option value="">Toate prioritățile</option><option value="urgent">Urgente</option><option value="normal">Normale</option></select><label class="sr-only" for="monthFilter">Luna cererii</label><input id="monthFilter" type="month" onchange="render()" title="Luna cererii"><button class="clear-filters" onclick="resetFilters()" title="Resetează căutarea și filtrele">Resetează</button></div>
+      <div class="table-scroll" id="requestsTableScroll"><table id="requestsTable"><caption class="sr-only">Cereri service. Deschide o cerere pentru oferta completă.</caption><colgroup><col class="col-id"><col class="col-vehicle"><col class="col-work"><col class="col-status"><col class="col-offer"><col class="col-date"><col class="col-action"></colgroup><thead><tr><th scope="col">Cerere</th><th scope="col">Vehicul / client</th><th scope="col">Lucrare solicitată</th><th scope="col">Stare</th><th scope="col">Ofertare</th><th scope="col">Data</th><th scope="col"><span class="sr-only">Acțiuni</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div class="empty" id="emptyState" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><strong>Nicio cerere găsită</strong><div class="subtitle">Încearcă altă căutare sau resetează filtrele.</div><button onclick="resetFilters()" style="margin-top:15px">Resetează filtrele</button></div>
+      <footer class="table-footer"><span id="visibleCount" role="status" aria-live="polite">Se încarcă cererile…</span><span class="footer-hint">Click pe cerere pentru ofertare <span aria-hidden="true">·</span> <kbd>Enter</kbd> pentru deschidere</span></footer>
+    </section>
+    <div class="status-help"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg> Detaliile, documentele și pregătirea ofertei sunt în interiorul fiecărei cereri.</div>
+  </main>
+</div>
+<div class="row-menu" id="requestMenu" hidden role="group" aria-label="Acțiuni cerere"><strong id="menuTitle"></strong><a id="menuOfferLink" class="link-button">Deschide cererea și ofertarea →</a><label for="menuStatus" style="margin-top:13px">Schimbă starea</label><select id="menuStatus"></select><button class="archive-action" id="menuArchive">Arhivează cererea</button><button onclick="closeRequestMenu()">Închide</button></div>
+<div class="modal-shell" id="newRequestPanel" onclick="if(event.target===this)toggleNewRequest()"><section class="modal-window" role="dialog" aria-modal="true" aria-labelledby="newRequestTitle"><header class="modal-head"><div><h2 id="newRequestTitle">Cerere nouă</h2><div class="subtitle">Completează mașina și lucrarea solicitată.</div></div><button class="modal-close" onclick="toggleNewRequest()" aria-label="Închide cererea nouă">×</button></header><div class="modal-body">        <div class="new-request-grid">
+            <div class="new-request-field span2">
+                <label for="newRegistration">Număr înmatriculare *</label>
+                <input id="newRegistration" autocomplete="off" placeholder="Ex.: B100TST" oninput="this.value=this.value.toUpperCase()">
+            </div>
+            <div class="new-request-field span2">
+                <label for="newVin">VIN doar dacă DSM nu găsește mașina</label>
+                <input id="newVin" maxlength="17" autocomplete="off" placeholder="Opțional — 17 caractere" oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')">
+            </div>
+            <div class="new-request-field">
+                <label for="newMileage">Kilometraj</label>
+                <input id="newMileage" inputmode="numeric" placeholder="Ex.: 185000">
+            </div>
+            <div class="new-request-field span4">
+                <label for="newSymptom">Lucrare solicitată *</label>
+                <textarea id="newSymptom" placeholder="Ex.: înlocuire pivot, capete de bară și bielete față"></textarea>
+            </div>
+            <div class="new-request-field">
+                <label for="newCustomer">Client</label>
+                <input id="newCustomer" placeholder="Nume client / firmă">
+            </div>
+            <div class="new-request-field">
+                <label for="newPhone">Telefon opțional</label>
+                <input id="newPhone" inputmode="tel" placeholder="Nu se trimite mesaj automat">
+            </div>
+            <div class="new-request-field">
+                <label for="newVehicle">Mașină (dacă este cunoscută)</label>
+                <input id="newVehicle" placeholder="Ex.: VW Tiguan 2.0 TDI">
+            </div>
+            <div class="new-request-field">
+                <label for="newCategory">Categorie</label>
+                <select id="newCategory">
+                    <option>Mecanică</option><option>Revizie</option><option>Frânare</option>
+                    <option>Direcție / suspensie</option><option>Ambreiaj</option><option>Distribuție</option><option>Diagnoză</option>
+                </select>
+            </div>
+            <div class="new-request-field">
+                <label for="newPriority">Prioritate</label>
+                <select id="newPriority"><option value="normală">Normală</option><option value="urgent">Urgentă</option></select>
+            </div>
+            <div class="new-request-field span4 labour-only-field">
+                <label >
+                    <input id="newLabourOnly" type="checkbox">
+                    Ofertare doar manoperă din HaynesPro și TecRMI — fără căutare de piese
+                </label>
+            </div>
+        </div>
+        <div class="new-request-actions">
+            <button class="primary-action" id="createAndStartBtn" onclick="createDashboardRequest(true)">Creează și pornește ofertarea</button>
+            <button id="createOnlyBtn" onclick="createDashboardRequest(false)">Doar salvează cererea</button>
+            <button onclick="toggleNewRequest()">Renunță</button>
+            <span class="create-status" id="createRequestStatus"></span>
+        </div>
+</div></section></div>
+    <div class="yard-modal hidden" id="yardModal" onclick="closeYardModal(event)">
+        <section class="yard-window" role="dialog" aria-modal="true" aria-labelledby="yardTitle" onclick="event.stopPropagation()">
+            <div class="yard-window-head">
+                <div>
+                    <h2 id="yardTitle" style="margin:0">Mașini în curte — fără programare</h2>
+                    <div class="subtitle">Comenzi în lucru citite din DSM. Cele deja programate sunt excluse.</div>
+                </div>
+                <div>
+                    <button id="importYardButton" onclick="importYardOrders()">Actualizează din DSM</button>
+                    <button class="yard-close" onclick="closeYardModal()" title="Închide">×</button>
+                </div>
+                <div class="yard-search">
+                    <label for="yardSearch">Caută o mașină</label>
+                    <div class="yard-search-controls">
+                        <input id="yardSearch" type="search" autocomplete="off" placeholder="Număr auto, client, mașină, cod comandă sau lucrare" aria-controls="yardOrders" oninput="renderYardOrders()">
+                        <button type="button" onclick="clearYardSearch()" aria-label="Golește căutarea mașinilor din curte">Golește</button>
+                    </div>
+                    <div class="yard-search-results muted" id="yardSearchResults" role="status" aria-live="polite"></div>
+                </div>
+            </div>
+            <div class="yard-window-body">
+                <div class="yard-list" id="yardOrders"></div>
+                <div class="muted" id="yardEmpty">Nu există acum mașini fără programare sincronizate din DSM.</div>
+            </div>
+        </section>
+    </div>
+
+
+<script src="/static/dsm_reception_card.js" defer></script>
+<script src="/static/live_refresh.js"></script>
+<script>let requests = [];
+let yardOrders = [];
+let activeStatusFilter = "";
+let finalizedOnly = false;
+
+
+function refreshDashboard() { dashboardLive.refresh(); }
+let modalTrigger = null;
+function toggleNewRequest() {
+    const panel = document.getElementById('newRequestPanel');
+    const opening = !panel.classList.contains('open');
+    if(opening) modalTrigger = document.activeElement;
+    panel.classList.toggle('open', opening);
+    document.body.style.overflow = opening ? 'hidden' : '';
+    if(opening) document.getElementById('newRegistration').focus();
+    else modalTrigger?.focus();
+}
+function resetFilters() {
+    activeStatusFilter=''; finalizedOnly=false;
+    document.getElementById('search').value='';
+    document.getElementById('priorityFilter').value='';
+    document.getElementById('monthFilter').value='';
+    render();
+}
+
+
+async function createDashboardRequest(startSearch) {
+    const vin = document.getElementById("newVin").value.trim().toUpperCase();
+    const registration = document.getElementById("newRegistration").value.trim();
+    const symptom = document.getElementById("newSymptom").value.trim();
+    const status = document.getElementById("createRequestStatus");
+    const buttons = [document.getElementById("createAndStartBtn"), document.getElementById("createOnlyBtn")];
+    const labourOnly = Boolean(document.getElementById("newLabourOnly")?.checked);
+    if (!registration) { status.textContent = "Completează numărul de înmatriculare."; return; }
+    if (vin && vin.length !== 17) { status.textContent = "VIN-ul opțional trebuie să aibă exact 17 caractere."; return; }
+    if (symptom.length < 3) { status.textContent = "Completează lucrarea solicitată."; return; }
+    buttons.forEach(button => button.disabled = true);
+    status.textContent = "Se caută mașina în DSM (doar citire)…";
+    const payload = {
+        vin,
+        symptom,
+        registration,
+        mileage: document.getElementById("newMileage").value.trim(),
+        customer_name: document.getElementById("newCustomer").value.trim(),
+        phone: document.getElementById("newPhone").value.trim(),
+        vehicle: document.getElementById("newVehicle").value.trim(),
+        category: document.getElementById("newCategory").value,
+        priority: document.getElementById("newPriority").value,
+        start_search: startSearch,
+        search_mode: labourOnly ? "labour_only" : "full"
+    };
+    try {
+        const response = await fetch("/api/requests", {
+            method: "POST",
+            headers: {"Content-Type":"application/json", "X-Human-Action":"create-dashboard-request"},
+            body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.detail || "Cererea nu a putut fi creată.");
+        const vehicle = data.dsm?.vehicle ? ` — ${data.dsm.vehicle}` : "";
+        status.textContent = startSearch
+            ? (labourOnly
+                ? `DSM confirmat${vehicle}. Cererea #${data.request_id} a fost creată; pornesc numai Haynes și TecRMI…`
+                : `DSM confirmat${vehicle}. Cererea #${data.request_id} a fost creată; pornesc ofertarea completă…`)
+            : `DSM confirmat${vehicle}. Cererea #${data.request_id} a fost salvată.`;
+        await loadRequests();
+        if (startSearch) window.location.href = data.offer_url;
+    } catch (error) {
+        status.textContent = "Eroare: " + error.message;
+        buttons.forEach(button => button.disabled = false);
+    }
+}
+
+function value(row, ...keys) {
+    for (const key of keys) {
+        if (row && row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== "") {
+            return row[key];
+        }
+    }
+    return "";
+}
+
+function esc(value) {
+    return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+}
+
+function requestDateRaw(row) {
+    if (row.source === 'dsm_accepted_offer') return String(row.accepted_at || "");
+    return String(value(row, "request_datetime", "created_at", "created", "timestamp", "date_created") || "");
+}
+function requestMonth(row) {
+    const raw = requestDateRaw(row).trim();
+    if (!raw) return "";
+    const direct = raw.match(/^(\d{4})-(\d{2})/);
+    if (direct) return `${direct[1]}-${direct[2]}`;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
+}
+function formatRequestDate(row) {
+    const raw = requestDateRaw(row).trim();
+    if (row.source === 'dsm_accepted_offer' && !raw) return "Data acceptării indisponibilă în DSM";
+    if (!raw) return "—";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw.split('-').reverse().join('.');
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleString("ro-RO", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+    }
+    return raw;
+}
+function clearMonthFilter() {
+    document.getElementById("monthFilter").value = "";
+    render();
+}
+
+function normalizePriority(row) {
+    return String(value(row, "priority", "prioritate") || "normală").toLowerCase();
+}
+
+function rowStatus(row) {
+    return String(value(row, "desktop_status") || "nou").toLowerCase();
+}
+
+function statusLabel(status) {
+    const labels = {
+        "nou": "Nou",
+        "urgent": "Urgent",
+        "asteptare": "În așteptare accept",
+        "ofertat": "Ofertat",
+        "acceptat": "Acceptate — în așteptarea programării",
+        "programat": "Programat",
+        "rezolvat": "Rezolvat",
+    };
+    return labels[status] || status;
+}
+
+function statusClass(status) {
+    if (status === "urgent") return "status-urgent";
+    if (status === "asteptare") return "status-waiting";
+    if (status === "ofertat") return "status-blue";
+    if (status === "acceptat") return "status-accepted";
+    if (status === "programat") return "status-green";
+    if (status === "rezolvat") return "status-gray";
+    return "status-new";
+}
+
+async function updateStatus(requestId, status) {
+    try {
+        const response = await fetch(`/api/requests/${requestId}/status`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-Human-Action": "update-request-status"
+            },
+            body: JSON.stringify({ status })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json();
+            throw new Error(errorData.detail || "HTTP " + response.status);
+        }
+
+        const row = requests.find(r => String(requestId) === String(value(r, "id", "request_id", "req_id")));
+        if (row) {
+            row.desktop_status = status;
+            row.status = status;
+        }
+
+        renderStats();
+        render();
+        setupStickyHorizontalScrollbar();
+        setTimeout(syncStickyHorizontalScrollbar, 0);
+
+    } catch (error) {
+        await window.AlbatrosAI.notify(error.message, {tone:"warning",title:"Statusul nu a fost schimbat"});
+    }
+}
+
+function requestId(row, index) {
+    return value(row, "id", "request_id", "req_id") || (index + 1);
+}
+
+function allText(row) {
+    return Object.values(row || {})
+        .map(v => String(v ?? ""))
+        .join(" ")
+        .toLowerCase();
+}
+
+function setStatusFilter(status) {
+    finalizedOnly = false;
+    activeStatusFilter = (activeStatusFilter === status && status !== "") ? "" : status;
+
+    document.querySelectorAll(".status-filter").forEach(btn => {
+        btn.classList.toggle(
+            "active",
+            (btn.dataset.statusFilter || "") === activeStatusFilter
+        );
+    });
+
+    render();
+}
+
+function showAllRequests() {
+    activeStatusFilter = "";
+    finalizedOnly = false;
+    document.getElementById("search").value = "";
+    document.getElementById("priorityFilter").value = "";
+    document.querySelectorAll(".status-filter").forEach(btn => btn.classList.remove("active"));
+    render();
+}
+
+function setFinalizedFilter() {
+    activeStatusFilter = "";
+    finalizedOnly = !finalizedOnly;
+
+    document.querySelectorAll(".status-filter").forEach(btn => {
+        btn.classList.remove("active");
+    });
+
+    render();
+}
+
+function getFiltered() {
+    const query = document.getElementById("search").value.trim().toLowerCase();
+    const priority = document.getElementById("priorityFilter").value;
+    const month = document.getElementById("monthFilter").value;
+
+    return requests.filter(row => {
+        if (query && !allText(row).includes(query)) {
+            return false;
+        }
+
+        if (priority === "urgent" && !normalizePriority(row).includes("urgent")) {
+            return false;
+        }
+
+        if (priority === "normal" && normalizePriority(row).includes("urgent")) {
+            return false;
+        }
+
+        if (activeStatusFilter && rowStatus(row) !== activeStatusFilter) {
+            return false;
+        }
+
+        if (finalizedOnly && !["programat", "rezolvat"].includes(rowStatus(row))) {
+            return false;
+        }
+
+        if (month && requestMonth(row) !== month) {
+            return false;
+        }
+
+        return true;
+    });
+}
+
+function renderStats() {
+    document.getElementById("navRequestCount").textContent = requests.length;
+    document.querySelectorAll('[data-count]').forEach(el=>{el.textContent=el.dataset.count==='all'?requests.length:requests.filter(row=>rowStatus(row)===el.dataset.count).length;});
+    document.getElementById("totalCount").textContent = requests.length;
+    document.getElementById("newCount").textContent =
+        requests.filter(r => rowStatus(r) === "nou").length;
+    document.getElementById("urgentCount").textContent =
+        requests.filter(r => rowStatus(r) === "urgent").length;
+    document.getElementById("offeredCount").textContent =
+        requests.filter(r => rowStatus(r) === "ofertat").length;
+    document.getElementById("acceptedCount").textContent =
+        requests.filter(r => rowStatus(r) === "acceptat").length;
+}
+
+function yardSearchText(text) {
+    return String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function clearYardSearch() {
+    document.getElementById("yardSearch").value = "";
+    renderYardOrders();
+    document.getElementById("yardSearch").focus();
+}
+
+function renderYardOrders() {
+    const box = document.getElementById("yardOrders");
+    const empty = document.getElementById("yardEmpty");
+    const terms = yardSearchText(document.getElementById("yardSearch").value).split(/\s+/).filter(Boolean);
+    const filtered = yardOrders.filter(row => {
+        const fields = [row.registration, row.customer_name, row.vehicle, row.job_number, row.operations];
+        const text = fields.map(yardSearchText).join(" ") + " " +
+            [row.registration, row.job_number].map(v => yardSearchText(v).replace(/\s/g, "")).join(" ");
+        return terms.every(term => text.includes(term));
+    });
+    document.getElementById("yardCount").textContent = yardOrders.length;
+    document.getElementById("yardSearchResults").textContent = `${filtered.length} din ${yardOrders.length} ${yardOrders.length === 1 ? "mașină" : "mașini"} · Cele mai vechi comenzi primele`;
+    empty.style.display = filtered.length ? "none" : "block";
+    empty.textContent = yardOrders.length ? "Nicio mașină nu corespunde căutării." : "Nu există acum mașini fără programare sincronizate din DSM.";
+    box.innerHTML = filtered.map(row => {
+        const linked = Boolean(row.service_request_id);
+        return `<article class="yard-card ${linked ? "in-offering" : ""}">
+          <div class="yard-card-title"><span>${esc(row.registration || "Fără număr")}</span><span>${esc(row.job_number)}</span></div>
+          <div class="yard-card-meta"><b>${esc(row.vehicle || "Mașină neidentificată")}</b><br>${esc(row.operations || "Constatare")}</div>
+          <div class="yard-card-actions">${linked
+            ? `<a class="link-button" href="/oferta/${encodeURIComponent(row.service_request_id)}">Continuă oferta #${esc(row.service_request_id)}</a>`
+            : `<button class="primary-action" onclick="createYardRequest(${Number(row.id)},this)">Deschide cererea de ofertare</button>`}
+            <button class="yard-delete" onclick="deleteYardOrder(${Number(row.id)},this)">Șterge</button>
+          </div>
+        </article>`;
+    }).join("");
+}
+
+let yardTrigger=null;
+function openYardModal() {
+    yardTrigger=document.activeElement;document.body.style.overflow="hidden";
+    document.getElementById("yardModal").classList.remove("hidden");
+    document.getElementById("yardSearch").focus();
+}
+
+function closeYardModal(event) {
+    if (event && event.target !== document.getElementById("yardModal")) return;
+    document.getElementById("yardModal").classList.add("hidden");
+    document.body.style.overflow="";yardTrigger?.focus();
+}
+
+async function deleteYardOrder(id, button) {
+    if (!confirm("Scoți această mașină din lista locală «Mașini în curte»? Comanda din DSM rămâne neschimbată.")) return;
+    button.disabled = true; button.textContent = "Se șterge…";
+    try {
+        const response = await fetch(`/api/dashboard/yard-orders/${id}`, {
+            method:"DELETE", headers:{"X-Human-Action":"delete-yard-order"}
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.detail || "Înregistrarea nu a putut fi ștearsă.");
+        await loadRequests();
+    } catch (error) {
+        button.disabled = false; button.textContent = "Șterge";
+        await window.AlbatrosAI.notify(error.message);
+    }
+}
+
+async function createYardRequest(id, button) {
+    button.disabled = true; button.textContent = "Se creează…";
+    try {
+        const response = await fetch(`/api/dashboard/yard-orders/${id}/create-request`, {
+            method:"POST", headers:{"X-Human-Action":"create-yard-request"}
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.detail || "Cererea nu a putut fi creată.");
+        await loadRequests();
+        window.location.href = data.offer_url;
+    } catch (error) {
+        button.disabled = false; button.textContent = "Deschide cererea de ofertare";
+        await window.AlbatrosAI.notify(error.message);
+    }
+}
+
+async function importYardOrders() {
+    const button = document.getElementById("importYardButton");
+    button.disabled = true; button.textContent = "Se citește DSM…";
+    try {
+        const response = await fetch("/api/dashboard/dsm-open-orders/import", {method:"POST"});
+        const result = await response.json();
+        if (!response.ok || result.ok === false) throw new Error(result.detail || "Importul DSM a eșuat.");
+        await loadRequests();
+        await window.AlbatrosAI.notify(`DSM actualizat: ${result.created} adăugate, ${result.updated} actualizate, ${result.closed} închise și retrase, ${result.skipped_scheduled} deja programate și excluse.`, {tone:"success",title:"DSM actualizat"});
+    } catch (error) {
+        await window.AlbatrosAI.notify(error.message);
+    } finally {
+        button.disabled = false; button.textContent = "Actualizează din DSM";
+    }
+}
+
+function detailHtml(row) {
+    const fields = [
+        ["VIN", value(row, "vin")],
+        ["Martori bord", value(row, "warning_lights")],
+        ["Deplasabilă", value(row, "drivable")],
+        ["Lucrări recente", value(row, "recent_work")],
+        ["Timp tehnic", value(row, "technical_labour_time")],
+        ["Timp Albatros", value(row, "albatros_expected_time")],
+        ["Timp programare", value(row, "booking_time")],
+        ["Sursă manoperă", value(row, "labour_source")],
+        ["Operație manoperă", value(row, "labour_operation")],
+        ["Sesiune / caz", value(row, "session_id")],
+        [row.source === 'dsm_accepted_offer' ? "Acceptată la" : "Creat la", row.source === 'dsm_accepted_offer' ? formatRequestDate(row) : value(row, "created_at", "created", "timestamp")],
+        ["Importată în Dashboard la", row.source === 'dsm_accepted_offer' ? value(row, "created_at") : ""],
+    ].filter(item => item[1] !== "");
+
+    if (!fields.length) {
+        return '<div class="muted">Nu există alte detalii salvate.</div>';
+    }
+
+    return `
+        <div class="detail-grid">
+            ${fields.map(([label, val]) => `
+                <div class="detail-item">
+                    <strong>${esc(label)}</strong>
+                    <span>${esc(val)}</span>
+                </div>
+            `).join("")}
+        </div>
+    `;
+}
+
+function toggleDetail(id) {
+    const row = document.getElementById("detail-" + id);
+    if (row) row.classList.toggle("open");
+}
+
+async function archiveDashboardRequest(id,button){
+    if(!confirm(`Arhivezi cererea #${id}? O poți restaura din Arhivă.`))return;
+    button.disabled=true;button.textContent='Se arhivează…';
+    try{
+        const response=await fetch(`/api/dashboard/archive/${encodeURIComponent(id)}/archive`,{method:'POST',headers:{'X-Human-Action':'archive-requests'}});
+        const data=await response.json();
+        if(!response.ok)throw Error(data.detail||'Arhivarea a eșuat.');
+        requests=requests.filter(r=>String(value(r,'id','request_id','req_id'))!==String(id));
+        renderStats();render();setupStickyHorizontalScrollbar();
+    }catch(error){button.disabled=false;button.textContent='Arhivează';await window.AlbatrosAI.notify(error.message)}
+}
+
+
+function compactStatus(row) {
+    if(row.dsm_requires_review) return 'De verificat';
+    return ({nou:'Nouă',urgent:'Urgentă',asteptare:'În așteptare',ofertat:'Ofertată',acceptat:'De programat',programat:'Programată',rezolvat:'Rezolvată'})[rowStatus(row)] || statusLabel(rowStatus(row));
+}
+function offerState(row) {
+    const state=String(row.offer_status||'').toLowerCase();
+    if(row.dsm_requires_review) return {text:'Accept de verificat',tone:'review',icon:'clock'};
+    if(row.source==='dsm_accepted_offer') {
+        if(!row.dsm_has_open_order&&row.offer_validity==='expired') return {text:'Termen depășit',tone:'partial',icon:'alert'};
+        if(!row.dsm_has_open_order&&row.offer_validity==='unknown') return {text:'Dată de verificat',tone:'review',icon:'clock'};
+        if(row.dsm_signature_confirmed) return {text:'Semnată în DSM',tone:'ready',icon:'check'};
+        return {text:'Document DSM',tone:'',icon:'file'};
+    }
+    if(state==='partial') return {text:'Prețuri parțiale',tone:'partial',icon:'clock'};
+    if(state==='ready') return {text:'Rezultate disponibile',tone:'ready',icon:'check'};
+    if(['running','queued','identifying','identifying_parallel'].includes(state)) return {text:'În pregătire',tone:'running',icon:'clock'};
+    if(state==='error') return {text:'Necesită verificare',tone:'partial',icon:'alert'};
+    if(row.offer_draft_saved) return {text:'Ciornă salvată',tone:'',icon:'file'};
+    return {text:'Neîncepută',tone:'',icon:'file'};
+}
+const dashboardIcons={"file": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5\"/>", "check": "<path d=\"m5 12 4 4L19 6\"/>", "clock": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/>", "alert": "<path d=\"M12 8v5M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z\"/>", "more": "<circle cx=\"5\" cy=\"12\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/>"};
+function smallIcon(name){return '<svg viewBox="0 0 24 24" aria-hidden="true">'+(dashboardIcons[name]||'')+'</svg>';}
+function syncFilterUI(){
+    document.querySelectorAll('.status-filter').forEach(button=>{
+        const selected=(button.dataset.statusFilter||'')===activeStatusFilter;
+        button.classList.toggle('active',selected); button.setAttribute('aria-pressed',String(selected));
+    });
+    document.querySelectorAll('[data-summary]').forEach(button=>button.classList.toggle('active',button.dataset.summary===activeStatusFilter));
+    document.getElementById('requestsHeading').textContent=activeStatusFilter ? ({nou:'Cereri noi',urgent:'Cereri urgente',ofertat:'Oferte trimise',acceptat:'Cereri de programat',programat:'Cereri programate'})[activeStatusFilter]||statusLabel(activeStatusFilter) : 'Toate cererile';
+}
+function dateParts(row){
+    const raw=requestDateRaw(row).trim();
+    if(!raw) return {date:'—',time:row.source==='dsm_accepted_offer'?'Accept necunoscut':''};
+    const d=new Date(raw);
+    if(Number.isNaN(d.getTime())) return {date:'—',time:''};
+    return {date:d.toLocaleDateString('ro-RO',{day:'2-digit',month:'2-digit',year:'2-digit'}),time:/^\d{4}-\d{2}-\d{2}$/.test(raw)?'':d.toLocaleTimeString('ro-RO',{hour:'2-digit',minute:'2-digit'})};
+}
+function render() {
+    const body=document.getElementById('rows'),empty=document.getElementById('emptyState');
+    const filtered=getFiltered();
+    syncFilterUI();
+    empty.hidden=filtered.length>0;
+    document.getElementById('visibleCount').textContent=`${filtered.length} din ${requests.length} cereri`;
+    const fragment=document.createDocumentFragment();
+    filtered.forEach((row,index)=>{
+        const id=requestId(row,index),status=rowStatus(row),tr=document.createElement('tr');
+        const registration=value(row,'registration','plate','numar_inmatriculare');
+        const vehicle=value(row,'vehicle','car','masina'),customer=value(row,'customer_name','name','client');
+        const symptom=value(row,'symptom','request','solicitare','problem'),category=value(row,'category','categorie');
+        const created=new Date(requestDateRaw(row)),closed=['ofertat','asteptare','acceptat','programat','rezolvat','finalizat','arhivat'].includes(status);
+        const overdue=!closed&&!Number.isNaN(created.getTime())&&Date.now()-created.getTime()>86400000;
+        const urgent=!closed&&(status==='urgent'||normalizePriority(row).includes('urgent'));
+        tr.className='request-clickable-row'+(urgent?' request-urgent-pulse':overdue?' request-overdue':'');
+        tr.dataset.requestId=String(id); tr.tabIndex=0;
+        tr.setAttribute('aria-label',`Deschide cererea #${id}, ${registration||vehicle||'vehicul'}, ${compactStatus(row)}`);
+        const url='/oferta/'+encodeURIComponent(id);
+        tr.addEventListener('click',event=>{if(!event.target.closest('button,a,select,input')) window.location.href=url;});
+        tr.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&event.target===tr){event.preventDefault();window.location.href=url;}});
+        const offer=offerState(row),date=dateParts(row);
+        const metadata=row.dsm_offer_code?`DSM · ${row.dsm_offer_code}`:category||'Service';
+        const flag=urgent?'<span class="request-flag urgent">Urgentă</span>':overdue?'<span class="request-flag">Peste 24 h</span>':'';
+        tr.innerHTML=`
+            <td class="request-id">#${esc(id)}</td>
+            <td class="vehicle-cell"><div class="vehicle-title"><span class="plate">${esc(registration||'Fără număr')}</span><span class="vehicle-name" title="${esc(vehicle)}">${esc(vehicle)}</span></div><span class="request-subline" title="${esc(customer)}">${esc(customer||'Client nespecificat')}</span></td>
+            <td class="work-cell"><div class="work-title" title="${esc(symptom)}">${esc(symptom||'Lucrare de completat')}</div><div class="work-meta"><span>${esc(metadata)}</span>${flag}${row.replaces_request_id?`<span>Completare #${esc(row.replaces_request_id)}</span>`:''}${row.replacement_request_id?`<span>Înlocuită de #${esc(row.replacement_request_id)}</span>`:''}</div></td>
+            <td class="status-cell"><span class="status-badge ${row.dsm_requires_review?'status-waiting':statusClass(status)}" title="${esc(row.dsm_lifecycle_label||statusLabel(status))}">${esc(compactStatus(row))}</span></td>
+            <td class="offer-cell"><span class="offer-state ${offer.tone}" title="${esc(row.offer_validity_message||offer.text)}">${smallIcon(offer.icon)}${esc(offer.text)}</span></td>
+            <td class="date-cell">${esc(date.date)}<span class="request-subline">${esc(date.time)}</span></td>
+            <td class="actions-cell"><div class="action-cell"><button class="menu-opener" title="Acțiuni cerere #${esc(id)}" aria-label="Acțiuni cerere #${esc(id)}" aria-expanded="false">${smallIcon('more')}</button></div></td>`;
+        tr.querySelector('.menu-opener').addEventListener('click',event=>{event.stopPropagation();openRequestMenu(id,event.currentTarget);});
+        fragment.appendChild(tr);
+    });
+    body.replaceChildren(fragment);
+    if(menuRequestId!==null&&!requests.some(row=>String(requestId(row))===String(menuRequestId))) closeRequestMenu();
+}
+let menuRequestId=null, menuTrigger=null;
+function closeRequestMenu(){document.getElementById('requestMenu').hidden=true;menuTrigger?.setAttribute('aria-expanded','false');menuRequestId=null;}
+function openRequestMenu(id,button){
+    const menu=document.getElementById('requestMenu');
+    if(menuRequestId===id&&!menu.hidden){closeRequestMenu();return;}
+    closeRequestMenu(); menuRequestId=id;menuTrigger=button;button.setAttribute('aria-expanded','true');
+    const row=requests.find(row=>String(requestId(row))===String(id));if(!row)return;
+    document.getElementById('menuTitle').textContent=`Cererea #${id} · ${value(row,'registration')}`;
+    document.getElementById('menuOfferLink').href='/oferta/'+encodeURIComponent(id);
+    const status=document.getElementById('menuStatus');
+    status.replaceChildren(...['nou','urgent','asteptare','ofertat','acceptat','programat','rezolvat'].map(value=>{const option=document.createElement('option');option.value=value;option.textContent=statusLabel(value);option.selected=value===rowStatus(row);return option;}));
+    status.onchange=async()=>{await updateStatus(id,status.value);closeRequestMenu();};
+    const archive=document.getElementById('menuArchive');archive.disabled=false;archive.textContent='Arhivează cererea';
+    archive.onclick=async()=>{await archiveDashboardRequest(id,archive);closeRequestMenu();};
+    menu.hidden=false;
+    const rect=button.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';
+    menu.style.top=Math.max(8,Math.min(innerHeight-menu.offsetHeight-12,rect.bottom+6))+'px';
+    document.getElementById('menuOfferLink').focus();
+}
+document.addEventListener('click',event=>{if(!event.target.closest('#requestMenu,.menu-opener'))closeRequestMenu();});
+document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){
+        if(!document.getElementById('requestMenu').hidden){closeRequestMenu();menuTrigger?.focus();}
+        else if(document.getElementById('newRequestPanel').classList.contains('open'))toggleNewRequest();
+        else if(!document.getElementById('yardModal').classList.contains('hidden'))closeYardModal();
+    }
+    const modal=document.getElementById('newRequestPanel').classList.contains('open')?document.getElementById('newRequestPanel'):!document.getElementById('yardModal').classList.contains('hidden')?document.getElementById('yardModal'):null;
+    if(event.key==='Tab'&&modal){const controls=[...modal.querySelectorAll('button,a[href],input,select,textarea')].filter(el=>!el.disabled&&el.offsetParent!==null);const first=controls[0],last=controls.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
+});
+window.addEventListener('resize',closeRequestMenu);
+window.addEventListener('scroll',closeRequestMenu,{passive:true});
+
+
+function syncStickyHorizontalScrollbar() {}
+function setupStickyHorizontalScrollbar() {}
+
+let lastDashboardSnapshot = '',dashboardReadSequence=0;
+async function loadRequests(signal) {
+    if (!(signal instanceof AbortSignal)) signal = undefined;
+    const sequence=++dashboardReadSequence;
+    const errorBox = document.getElementById("errorBox");
+    errorBox.style.display = "none";
+
+    try {
+        const [response, yardResponse] = await Promise.all([
+            fetch("/api/requests", {cache:"no-store",signal}),
+            fetch("/api/dashboard/yard-orders", {cache:"no-store",signal})
+        ]);
+
+        if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+        }
+
+        const data = await response.json();
+        if (!yardResponse.ok) throw new Error("HTTP " + yardResponse.status);
+        const yardData = await yardResponse.json();
+        if (sequence!==dashboardReadSequence) return;
+        yardOrders = Array.isArray(yardData.orders) ? yardData.orders : [];
+
+        if (Array.isArray(data)) {
+            requests = data;
+        } else if (Array.isArray(data.requests)) {
+            requests = data.requests;
+        } else {
+            requests = [];
+        }
+
+        if (JSON.stringify([requests,yardOrders]) !== lastDashboardSnapshot) {
+            lastDashboardSnapshot = JSON.stringify([requests,yardOrders]);
+            renderStats();
+            renderYardOrders();
+            render();
+        }
+
+    } catch (error) {
+        errorBox.textContent =
+            "Nu am putut încărca cererile: " + error.message;
+        errorBox.style.display = "block";
+        if (signal) throw error;
+    }
+}
+
+const dashboardLive=AlbatrosLive.start({refresh:loadRequests});
+
+
+
+document.getElementById('dashboardDate').textContent=new Intl.DateTimeFormat('ro-RO',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Bucharest'}).format(new Date());
+async function updateFindingCount(){try{const r=await fetch('/api/dashboard/mechanic-findings/count',{cache:'no-store'});if(r.ok){const d=await r.json();const count=document.getElementById('findingCount');count.textContent=d.pending||'';count.hidden=!d.pending;}}catch(_){}}
+updateFindingCount();setInterval(()=>{if(!document.hidden)updateFindingCount();},30000);
+</script>
+</body></html>

@@ -38,7 +38,8 @@ class CloudAccessTests(unittest.TestCase):
                 dict(id=19,notification_status='sent',delivery_status='failed')]
         with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL':'false','RECEPTION_BRIDGE_URL':''}), \
              patch('vehicle_ready.listing',return_value=rows) as read:
-            client = TestClient(app,base_url='https://app.servicealbatros.ro')
+            # Keep this fixture's login separate from the shared tests' rate limit.
+            client = TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.77',50000))
             self.assertEqual(client.get('/api/dashboard/vehicle-ready').status_code,401)
             read.assert_not_called()
             client.post('/receptie/login',data={'username':'test-user','password':'test-password'},follow_redirects=False)

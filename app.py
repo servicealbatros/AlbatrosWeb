@@ -471,6 +471,39 @@ async def dsm_reception_review_status(request: Request):
     return JSONResponse(start(DATA_DIR), headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/cereri/masini-gata', response_class=HTMLResponse)
+def vehicle_ready_page(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    return HTMLResponse((BASE / 'static/vehicle_ready.html').read_text(encoding='utf-8'))
+
+
+@app.get('/api/dashboard/vehicle-ready')
+def vehicle_ready_list(request: Request):
+    if not getattr(request.state, 'dashboard_user', None):
+        raise HTTPException(401, 'Autentificare necesară.')
+    from vehicle_ready import listing
+    return JSONResponse({'rows': listing(DB_PATH)}, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/dashboard/vehicle-ready/{appointment_id}/send')
+async def vehicle_ready_send(appointment_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'send-vehicle-ready')
+    from vehicle_ready import send
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    try:
+        return await send(DB_PATH, appointment_id, data, request.state.dashboard_user,
+                          send_whatsapp_notification, _normalize_whatsapp_phone)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502, 'Trimiterea nu a putut fi confirmată. Verifică WhatsApp înainte de a retrimite.') from None
+
+
 @app.get('/static/dsm_reception_review.js')
 def dsm_reception_review_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_review.js',
@@ -9301,6 +9334,7 @@ def requests_dashboard():
         <strong id="dsm-reception-card-count" style="font-size:26px">—</strong><span aria-hidden="true">→</span>
     </a>
     <script src="/static/dsm_reception_card.js" defer></script>
+    <a href="/cereri/masini-gata" style="display:block;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #378465;border-radius:14px;text-decoration:none;color:#24374d"><strong>Mașini gata — Anunță clientul →</strong><small style="display:block;margin-top:4px">Verificare și confirmare de către consilier înainte de trimitere</small></a>
 
     <div style="
         display:flex;

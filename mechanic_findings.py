@@ -91,6 +91,10 @@ def listing(db):
             FROM mechanic_findings f LEFT JOIN scheduler_technicians t ON t.id=f.technician_id
             LEFT JOIN scheduler_appointments a ON a.id=f.appointment_id ORDER BY f.id DESC''')]
         for r in rows:
+            quote=None
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='mechanic_finding_quote_requests'").fetchone():
+                quote=conn.execute('SELECT request_id FROM mechanic_finding_quote_requests WHERE finding_id=?',(r['id'],)).fetchone()
+            r['quote_request_id']=quote[0] if quote else None
             r.pop('sender',None)
             appointment_phone = r.pop('appointment_phone')
             r['phone'] = r['recipient_phone'] or appointment_phone or ''
@@ -164,9 +168,11 @@ async def send(db, ident, data, actor, sender, normalize_phone):
         meta_id = str(((result.get('messages') or [{}])[0]).get('id') or '')
         if not meta_id:
             raise RuntimeError('Trimiterea nu a fost confirmată de WhatsApp.')
-    except Exception:
+    except Exception as error:
         with connection(db) as conn:
-            conn.execute("UPDATE mechanic_findings SET status='needs_review' WHERE id=?",(ident,))
+            # HTTP 409 is a preflight refusal, before any message is submitted.
+            state='pending_review' if getattr(error,'status_code',None)==409 else 'needs_review'
+            conn.execute('UPDATE mechanic_findings SET status=? WHERE id=?',(state,ident))
         raise
     delivery = result.get('delivery_status') or 'accepted_by_meta'
     with connection(db) as conn:

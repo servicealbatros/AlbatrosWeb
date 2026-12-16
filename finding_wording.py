@@ -21,13 +21,15 @@ PARTS = {
     'discuri spate': ('discurile de frână spate', 'necesare'),
 }
 
+ADVISOR_NOTE = 'Pentru ofertă, răspundeți la acest mesaj cu „Doresc ofertă”. Cererea va fi preluată de consilierul de service.'
+
 
 def wording(registration, text):
     content = str(text or '').strip()
     normalized = unicodedata.normalize('NFKD',content).encode('ascii','ignore').decode().casefold().strip(' .')
     names = re.split(r'\s*(?:[,;+]|\bsi\b)\s*', normalized)
     parts = [PARTS.get(name) for name in names]
-    lead = f'În urma verificării autovehiculului dumneavoastră, cu numărul de înmatriculare {registration}, '
+    lead = f'În urma verificării mașinii dumneavoastră ({registration}), '
     if parts and all(parts):
         labels = [p[0] for p in parts]
         joined = ' și '.join(labels) if len(labels)<3 else ', '.join(labels[:-1])+' și '+labels[-1]
@@ -37,9 +39,14 @@ def wording(registration, text):
         # Preserve uncertainty, negations, and any technical explanation verbatim.
         content = re.sub(r'\b(abs|esp|egr|dpf|ecu)\b',lambda m:m[0].upper(),content,flags=re.I)
         body = lead+'vă comunicăm următoarele constatări:\n\n'+content
-    return 'Bună ziua!\n\n'+body+'\n\nService Albatros.'
+    return 'Bună ziua!\n\n'+body+'\n\n'+ADVISOR_NOTE+'\n\nEchipa Service Albatros.'
 
 
 def template_body(text):
     body = re.sub(r'^\s*Bun[ăa] ziua!\s*','',str(text),flags=re.I)
-    return re.sub(r'\s*\n\s*Service Albatros\.?\s*$','',body,flags=re.I).strip()
+    body = re.sub(r'\s*(?:Echipa\s+)?Service Albatros\.?\s*$','',body,flags=re.I).strip()
+    if body.endswith(ADVISOR_NOTE):
+        body = body[:-len(ADVISOR_NOTE)].rstrip()
+    previous_note='Pentru ofertă și detalii privind reparația, vă rugăm să contactați consilierul de service.'
+    if body.endswith(previous_note):body=body[:-len(previous_note)].rstrip()
+    return body

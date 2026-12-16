@@ -504,6 +504,19 @@ async def vehicle_ready_send(appointment_id: int, request: Request):
         raise HTTPException(502, 'Trimiterea nu a putut fi confirmată. Verifică WhatsApp înainte de a retrimite.') from None
 
 
+@app.post('/api/dashboard/vehicle-ready/{appointment_id}/verify')
+async def vehicle_ready_verify(appointment_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'verify-ready-vehicle')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    from vehicle_ready import verify
+    try:
+        return verify(DB_PATH, appointment_id, data, request.state.dashboard_user)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.get('/static/dsm_reception_review.js')
 def dsm_reception_review_script():
     return FileResponse(BASE / 'static' / 'dsm_reception_review.js',
@@ -9334,7 +9347,7 @@ def requests_dashboard():
         <strong id="dsm-reception-card-count" style="font-size:26px">—</strong><span aria-hidden="true">→</span>
     </a>
     <script src="/static/dsm_reception_card.js" defer></script>
-    <a href="/cereri/masini-gata" style="display:block;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #378465;border-radius:14px;text-decoration:none;color:#24374d"><strong>Mașini gata — Anunță clientul →</strong><small style="display:block;margin-top:4px">Verificare și confirmare de către consilier înainte de trimitere</small></a>
+    <a href="/cereri/masini-gata" style="display:block;padding:20px 24px;margin:0 0 20px;background:#fff;border:1px solid #d5dfeb;border-left:4px solid #378465;border-radius:14px;text-decoration:none;color:#24374d"><strong>Mașini gata — Anunță clientul →</strong><small style="display:block;margin-top:4px">Inginerul verifică mașina · Consilierul trimite mesajul</small></a>
 
     <div style="
         display:flex;

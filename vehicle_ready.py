@@ -3,6 +3,8 @@ import sqlite3
 import hashlib
 import json
 from contextlib import contextmanager
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 
 @contextmanager
@@ -35,16 +37,28 @@ def inspected(row):
     return bool(row['inspection_verified'] and row['inspection_fingerprint'] == fingerprint(row))
 
 
+def today_window(now=None):
+    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo('Europe/Bucharest'))
+    start = datetime.combine(local.date(), time.min, tzinfo=local.tzinfo)
+    end = datetime.combine(local.date()+timedelta(days=1), time.min, tzinfo=local.tzinfo)
+    return (local.date().isoformat(), start.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            end.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
+
+
 def candidates(conn):
+    today, start, end = today_window()
     return conn.execute('''SELECT a.*,m.status AS notification_status,m.delivery_status,m.recipient_phone,
         i.verified AS inspection_verified,i.fingerprint AS inspection_fingerprint,
         i.engineer_name,i.verified_at AS inspection_at
         FROM scheduler_appointments a LEFT JOIN vehicle_ready_messages m ON m.appointment_id=a.id
         LEFT JOIN vehicle_ready_inspections i ON i.appointment_id=a.id
+        LEFT JOIN (SELECT appointment_id,MAX(datetime(created_at)) AS completed_at,COUNT(*) AS events
+                   FROM scheduler_mechanic_messages WHERE action='completed' GROUP BY appointment_id) f
+                   ON f.appointment_id=a.id
         WHERE a.status='finalizat' AND COALESCE(a.source,'')!='yard_capacity_exercise'
-        AND (TRIM(COALESCE(a.completion_note,''))!='' OR EXISTS (
-            SELECT 1 FROM scheduler_mechanic_messages s WHERE s.appointment_id=a.id AND s.action='completed'))
-        ORDER BY a.end_at DESC,a.id DESC LIMIT 100''').fetchall()
+        AND ((f.completed_at>=? AND f.completed_at<?)
+             OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!='' AND date(a.end_at)=?))
+        ORDER BY a.end_at DESC,a.id DESC LIMIT 100''', (start,end,today)).fetchall()
 
 
 def listing(db):

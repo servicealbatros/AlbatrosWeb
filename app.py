@@ -482,8 +482,8 @@ def vehicle_ready_page(request: Request):
 def vehicle_ready_list(request: Request):
     if not getattr(request.state, 'dashboard_user', None):
         raise HTTPException(401, 'Autentificare necesară.')
-    from vehicle_ready import listing
-    return JSONResponse({'rows': listing(DB_PATH)}, headers={'Cache-Control': 'no-store'})
+    from vehicle_ready import listing, today_window
+    return JSONResponse({'rows': listing(DB_PATH), 'date': today_window()[0]}, headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/send')

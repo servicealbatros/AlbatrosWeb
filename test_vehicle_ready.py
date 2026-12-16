@@ -1,15 +1,19 @@
 import sqlite3
 import gc
+from datetime import datetime, timezone
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from scheduler import init_scheduler_db
-from vehicle_ready import listing, send, connection, verify, dsm_contact
+from vehicle_ready import listing, send, connection, verify, dsm_contact, today_window
 
 
 class ReadyTests(IsolatedAsyncioTestCase):
     def setUp(self):
+        clock = patch('vehicle_ready.today_window', return_value=('2026-12-16','2026-12-15 22:00:00','2026-12-16 22:00:00'))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(gc.collect)
@@ -118,3 +122,25 @@ class ReadyTests(IsolatedAsyncioTestCase):
         with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=appointment)), patch('dsm_open_orders_readonly._evaluate', AsyncMock(return_value=[{'detail': {**detail, 'dsm_car_id': '999'}}])):
             with self.assertRaises(ValueError):
                 await dsm_contact(self.db, 1)
+
+    async def test_old_vehicles_stay_hidden_even_if_synced_or_checked_today(self):
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET end_at='2026-10-10T09:30',updated_at='2026-12-16 10:00:00' WHERE id=1")
+        self.assertEqual(listing(self.db), [])
+        with connection(self.db) as c:
+            c.execute("INSERT INTO scheduler_mechanic_messages(technician_id,appointment_id,sender,message,action,created_at) VALUES(1,1,'test','GATA','completed','2026-12-16 08:00:00')")
+        self.assertEqual([r['id'] for r in listing(self.db)], [1])
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_mechanic_messages SET created_at='2026-12-15 08:00:00'")
+            c.execute("UPDATE scheduler_appointments SET end_at='2026-12-16T09:30' WHERE id=1")
+        self.assertEqual(listing(self.db), [])
+
+    async def test_today_uses_bucharest_day_including_local_midnight(self):
+        self.assertEqual(today_window(datetime(2026,12,15,22,30,tzinfo=timezone.utc)),
+                         ('2026-12-16','2026-12-15 22:00:00','2026-12-16 22:00:00'))
+        with connection(self.db) as c:
+            c.execute("INSERT INTO scheduler_mechanic_messages(technician_id,appointment_id,sender,message,action,created_at) VALUES(1,1,'test','GATA','completed','2026-12-15 22:30:00')")
+        self.assertEqual([r['id'] for r in listing(self.db)], [1])
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_mechanic_messages SET created_at='2026-12-16 22:00:00'")
+        self.assertEqual(listing(self.db), [])

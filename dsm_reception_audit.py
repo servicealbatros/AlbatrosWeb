@@ -44,18 +44,25 @@ async def audit(include_thumbnails=False):
               if(!r.ok||r.url.includes('/login'))throw Error('DSM authentication/read failure');
               const p=await r.json(), h=p.transaction;
               if(String(h?.transaction_head__id)!==id)throw Error('DSM identity mismatch');
-              let itp={known:false};
+              let itp={known:false,read_status:'car_id_unavailable'};
               if(/^\d+$/.test(String(h.car_id||''))&&Number(h.car_id)>1){
                 try{
                   const c=await fetch('/special/car/get_car',{method:'POST',credentials:'same-origin',
                     headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded',
                       'X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]')?.content||''},
                     body:new URLSearchParams({car_id:String(h.car_id)}),signal:AbortSignal.timeout(12000)});
-                  if(!c.ok||c.url.includes('/login'))throw Error('Car unavailable');
+                  if(!c.ok||c.url.includes('/login'))throw Error('car_read_unavailable');
                   const car=await c.json();
-                  if(!h.car_body_series||String(car.car_body_series||'').trim().toUpperCase()!==String(h.car_body_series).trim().toUpperCase())throw Error('Car mismatch');
-                  itp={known:true,value:car.car_itp_expires_date??null};
-                }catch(_){itp={known:false};}
+                  const vin=v=>String(v||'').trim().toUpperCase(),plate=v=>vin(v).replace(/[^A-Z0-9]/g,''),
+                    sourceVin=vin(h.car_body_series),savedVin=vin(car.car_body_series),
+                    returnedId=String(car.car_id??car.id??''),sameId=returnedId===String(h.car_id),
+                    samePlate=Boolean(plate(h.car_auto_number)&&plate(car.car_auto_number)===plate(h.car_auto_number)),
+                    sameVin=Boolean(sourceVin&&savedVin===sourceVin);
+                  const identity={id_present:Boolean(returnedId),source_vin_present:Boolean(sourceVin),saved_vin_present:Boolean(savedVin),id_matches:sameId,plate_matches:samePlate,vin_matches:sameVin};
+                  if((returnedId&&!sameId)||(sourceVin&&savedVin&&sourceVin!==savedVin)||(!sameVin&&!(sameId&&samePlate))){
+                    itp={known:false,read_status:'car_identity_unconfirmed',identity};
+                  }else itp={known:true,value:car.car_itp_expires_date??null,read_status:'verified'};
+                }catch(_){itp={known:false,read_status:'car_read_unavailable'};}
               }
               if(__THUMBNAILS__ && Array.isArray(p.pictures)){
                 for(const picture of p.pictures){

@@ -14,7 +14,7 @@ TASKS = {}
 ERRORS = {}
 ATTEMPTS = {}
 TTL = 300
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
     'handover': ('Proces-verbal predare-primire', ('minutes_of_handing_over_and_receipt_car', 'vehicle_handover', 'handover_protocol', 'delivery_reception', 'proces verbal de predare primire autovehicul')),

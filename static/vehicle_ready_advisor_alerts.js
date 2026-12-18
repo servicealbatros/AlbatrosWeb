@@ -18,6 +18,7 @@
     .adv-ready-controls{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:0 0 6px;min-height:23px}
     .adv-ready-sound{display:inline-flex;align-items:center;gap:5px;border:1px solid #e0e7e2;border-radius:6px;padding:4px 8px;background:#fff;color:#718278;font:10px/1.4 "Segoe UI",system-ui,sans-serif;cursor:pointer}
     .adv-ready-sound[aria-pressed=true]{color:#26704f;border-color:#bcd9c6;background:#f2faf4}
+    .adv-ready-sound-help{font-size:10px;color:#526b5b;line-height:1.4}
     .adv-ready-sound svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.6}
     .adv-ready-error{font-size:10px;color:#987b43}
     .adv-ready-panel{display:flex;align-items:center;justify-content:space-between;gap:15px;border:1px solid #c8dfcf;border-left:3px solid #45876a;border-radius:9px;padding:13px 15px;background:#f2f9f4}
@@ -57,7 +58,11 @@
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Mașini verificate de inginer, cu clientul de anunțat');
   controls.append(error, sound);
-  host.append(controls, panel);
+  const controlsTarget = document.getElementById(host.dataset.readySoundTarget || '');
+  const soundHelp = el('span', 'Semnal când inginerul confirmă o mașină, cât pagina este deschisă.', 'adv-ready-sound-help');
+  controls.append(soundHelp);
+  if (controlsTarget) { controlsTarget.append(controls); host.hidden = true; host.append(panel); }
+  else host.append(controls, panel);
   const pending = row => row.notification_status !== 'cancelled' && (row.notification_status !== 'sent' || row.delivery_status === 'failed');
   const actionable = row => row.inspected === true && !row.notification_status && /^[1-9]\d*$/.test(String(row.id));
   const vehicleUrl = row => '/cereri/masini-gata?appointment_id=' + encodeURIComponent(row.id);
@@ -65,7 +70,7 @@
   const eventKey = row => String(row.id) + ':' + String(row.inspection_at || 'verified');
 
   function soundLabel() {
-    sound.textContent = soundEnabled ? '♪ Sunet activ' : '♪ Activează sunetul';
+    sound.textContent = soundEnabled ? 'Alerte sonore: pornite' : 'Alerte sonore: oprite';
     sound.setAttribute('aria-pressed', String(soundEnabled));
     sound.title = 'Un semnal scurt pentru o verificare nouă a inginerului, când această pagină este deschisă.';
   }
@@ -133,6 +138,7 @@
   }
   async function render(data) {
     const rows = data.rows.filter(actionable);
+    if (controlsTarget) host.hidden = rows.length === 0;
     const count = document.getElementById('readyVehicleCount'), tile = document.getElementById('readyVehiclesTile');
     if (count) count.textContent = Number.isInteger(data.pending_count) && data.pending_count >= 0 ? data.pending_count : data.rows.filter(pending).length;
     if (tile) {

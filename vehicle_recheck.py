@@ -38,6 +38,92 @@ def review_interval(row, moment, technician=None):
     return moved.isoformat(timespec='minutes'),(moved+(end-start)).isoformat(timespec='minutes')
 
 
+def free_gaps(conn, technician, cursor, *, exclude=(), days=32):
+    """Read gaps in this mechanic's calendar; never move other appointments."""
+    cursor=local_time(cursor).replace(tzinfo=None,second=0,microsecond=0)
+    cursor+=timedelta(minutes=(-cursor.minute)%5)
+    busy=[]
+    for row in conn.execute("SELECT id,start_at,end_at FROM scheduler_appointments WHERE technician_id=? AND status!='anulat'",
+                            (technician['id'],)):
+        if row['id'] in exclude:continue
+        start=local_time(datetime.fromisoformat(row['start_at'])).replace(tzinfo=None)
+        end=local_time(datetime.fromisoformat(row['end_at'])).replace(tzinfo=None)
+        if end<=start:raise ValueError('Programatorul conține un interval invalid.')
+        busy.append((start,end))
+    busy.sort()
+    for offset in range(days):
+        day=cursor.date()+timedelta(days=offset)
+        if day.weekday()>=5:continue
+        opening=datetime.combine(day,datetime.strptime(technician.get('work_start') or '08:30','%H:%M').time())
+        closing=datetime.combine(day,datetime.strptime(technician.get('work_end') or '17:00','%H:%M').time())
+        position=max(cursor,opening)
+        for start,end in busy:
+            if end<=position or start>=closing:continue
+            if start>position:yield position,min(start,closing)
+            position=max(position,end)
+            if position>=closing:break
+        if position<closing:yield position,closing
+
+
+def free_slot(conn, technician, cursor, *, exclude=(), minutes=30):
+    for start,end in free_gaps(conn,technician,cursor,exclude=exclude):
+        if end-start>=timedelta(minutes=minutes):
+            return start,start+timedelta(minutes=minutes)
+    raise ValueError('Mecanicul nu are un interval liber suficient în următoarele 32 de zile. Programările existente au fost păstrate.')
+
+
+def has_repair_estimate(conn, check):
+    return conn.execute('''WITH RECURSIVE family(id) AS (
+        SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+        SELECT 1 FROM scheduler_mechanic_messages m JOIN family f ON f.id=m.appointment_id
+        WHERE m.action IN ('delay','delay_duration') AND m.status='processed' AND m.id>COALESCE((
+            SELECT MAX(h.id) FROM scheduler_mechanic_messages h WHERE h.appointment_id=? AND h.action='engineer_recheck'),0)
+        LIMIT 1''',(check['appointment_id'],check['appointment_id'])).fetchone() is not None
+
+
+def continue_in_gaps(conn, appointment, remaining, note):
+    """Place an estimated repair in free periods, without cascading other jobs."""
+    check=latest_open(conn,appointment['id'])
+    moment=local_time(review_time()).replace(tzinfo=None)
+    cursor=max(moment,local_time(datetime.fromisoformat(appointment['end_at'])).replace(tzinfo=None))
+    replace=[r['id'] for r in conn.execute('''WITH RECURSIVE family(id) AS (
+        SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+        SELECT a.id FROM scheduler_appointments a JOIN family f ON a.id=f.id
+        WHERE a.source='recheck_gap_continuation' AND a.status='programat' AND a.start_at>=?''',
+        (appointment['id'],cursor.isoformat(timespec='minutes')))]
+    tech=dict(id=appointment['technician_id'],work_start=appointment.get('work_start'),work_end=appointment.get('work_end'))
+    segments=[];left=timedelta(hours=remaining)
+    for start,end in free_gaps(conn,tech,cursor,exclude=replace):
+        duration=timedelta(minutes=int(min(end-start,left).total_seconds()//1800)*30)
+        if duration<timedelta(minutes=30):continue
+        segments.append((start,start+duration));left-=duration
+        if left<=timedelta(0):break
+    if left>timedelta(0):
+        raise ValueError('Nu există suficient timp liber pentru remediere în următoarele 32 de zile. Programările existente au fost păstrate.')
+    for ident in replace:
+        conn.execute("UPDATE scheduler_appointments SET status='anulat',updated_at=CURRENT_TIMESTAMP WHERE id=?",(ident,))
+    conn.execute("UPDATE scheduler_appointments SET status='neterminat',completion_note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                 (str(note or '').strip(),appointment['id']))
+    ids=[]
+    for start,end in segments:
+        cur=conn.execute('''INSERT INTO scheduler_appointments
+            (request_id,technician_id,start_at,end_at,status,customer_name,phone,registration,vehicle,
+             job_number,continued_from_id,operations,estimated_hours,notes,source,department)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (appointment.get('request_id'),appointment['technician_id'],start.isoformat(timespec='minutes'),
+             end.isoformat(timespec='minutes'),'programat',appointment.get('customer_name'),appointment.get('phone'),
+             appointment.get('registration'),appointment.get('vehicle'),appointment.get('job_number'),appointment['id'],
+             f"{appointment.get('operations') or 'Reverificare'} — continuare",
+             (end-start).total_seconds()/3600,f'Continuare în interval liber. Motiv: {note}',
+             'recheck_gap_continuation',appointment.get('department') or 'mecanica'))
+        ids.append(cur.lastrowid)
+    conn.execute('UPDATE vehicle_rechecks SET scheduled_start_at=?,scheduled_end_at=? WHERE id=?',
+                 (segments[0][0].isoformat(timespec='minutes'),segments[0][1].isoformat(timespec='minutes'),check['id']))
+    return dict(status='continued',appointment_id=appointment['id'],continuation_ids=ids,
+                shifted_count=0,notifications=[],recheck_slots=True,
+                start_at=segments[0][0].isoformat(timespec='minutes'),end_at=segments[-1][1].isoformat(timespec='minutes'))
+
+
 def schema(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS vehicle_rechecks (
         id INTEGER PRIMARY KEY AUTOINCREMENT, appointment_id INTEGER NOT NULL,
@@ -86,25 +172,32 @@ def rollover(db, now=None, *, dry_run=False):
                 reviewed=local_time(reviewed)
                 late_review=reviewed.date()==moment.date() and (reviewed.hour,reviewed.minute)>=(16,0)
                 current=dict(past[0]);day=working_day(moment,current,late_review=late_review)
+                estimated=has_repair_estimate(conn,check)
                 existing=next((r for r in family if str(r['start_at'])[:10]==day.isoformat()),None)
                 if existing:
-                    result['covered'].append(dict(recheck_id=check['id'],appointment_id=existing['id'],date=day.isoformat()))
-                    continue
-                if datetime.fromisoformat(current['start_at']).date()>=day:continue
-                start=datetime.combine(day,datetime.strptime(current.get('work_start') or '08:30','%H:%M').time())
-                duration=datetime.fromisoformat(current['end_at'])-datetime.fromisoformat(current['start_at'])
-                if duration<=timedelta(0):raise ValueError('invalid_interval')
-                end=start+duration
-                target=dict(recheck_id=check['id'],appointment_id=current['id'],date=day.isoformat(),
+                    duration=datetime.fromisoformat(existing['end_at'])-datetime.fromisoformat(existing['start_at'])
+                    # Preserve a mechanic's actual repair estimate and work already underway.
+                    if estimated or duration<=timedelta(minutes=30) or day==moment.date():
+                        result['covered'].append(dict(recheck_id=check['id'],appointment_id=existing['id'],date=day.isoformat()))
+                        continue
+                    current=dict(existing)
+                elif datetime.fromisoformat(current['start_at']).date()>=day:continue
+                cursor=datetime.combine(day,datetime.strptime(current.get('work_start') or '08:30','%H:%M').time())
+                if day==moment.date():cursor=max(cursor,moment.replace(tzinfo=None))
+                minutes=(datetime.fromisoformat(current['end_at'])-datetime.fromisoformat(current['start_at'])).total_seconds()/60 if estimated else 30
+                if minutes<=0:raise ValueError('invalid_interval')
+                tech=dict(id=current['technician_id'],work_start=current['work_start'],work_end=current['work_end'])
+                start,end=free_slot(conn,tech,cursor,exclude=(current['id'],),minutes=minutes)
+                target=dict(recheck_id=check['id'],appointment_id=current['id'],date=start.date().isoformat(),
                             start_at=start.isoformat(timespec='minutes'),end_at=end.isoformat(timespec='minutes'))
                 if not dry_run:
                     conn.execute('''INSERT OR IGNORE INTO vehicle_recheck_rollovers
                         (recheck_id,appointment_id,previous_start_at,previous_end_at,start_at,end_at,target_date)
                         VALUES(?,?,?,?,?,?,?)''',(check['id'],current['id'],current['start_at'],current['end_at'],
                                                target['start_at'],target['end_at'],target['date']))
-                    conn.execute('''UPDATE scheduler_appointments SET start_at=?,end_at=?,
+                    conn.execute('''UPDATE scheduler_appointments SET start_at=?,end_at=?,estimated_hours=?,
                         updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
-                        (target['start_at'],target['end_at'],current['id']))
+                        (target['start_at'],target['end_at'],minutes/60,current['id']))
                     conn.execute('UPDATE vehicle_rechecks SET scheduled_start_at=?,scheduled_end_at=? WHERE id=?',
                                  (target['start_at'],target['end_at'],check['id']))
                 result['moved'].append(target)
@@ -251,19 +344,25 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
             raise ValueError('O trimitere către client este încă neconfirmată. Verifică WhatsApp înainte de revenire.')
         moment=local_time(review_time())
         technician = conn.execute('SELECT * FROM scheduler_technicians WHERE id=?', (row['technician_id'],)).fetchone()
-        start_at,end_at=review_interval(row,moment,dict(technician) if technician else None)
-        calendar_start,calendar_end=start_at,end_at
-        if start_at!=row['start_at']:
-            # Reuse an exact linked continuation; a matching plate alone is insufficient.
-            existing=conn.execute('''WITH RECURSIVE family(id) AS (
-                SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
-                SELECT a.* FROM scheduler_appointments a JOIN family f ON f.id=a.id
-                WHERE a.id!=? AND a.technician_id=? AND a.status NOT IN ('anulat','finalizat')
-                AND substr(a.start_at,1,10)=? ORDER BY a.start_at,a.id LIMIT 1''',
-                (ident,ident,row['technician_id'],start_at[:10])).fetchone()
-            if existing:
-                start_at,end_at=existing['start_at'],existing['end_at']
-                calendar_start,calendar_end=row['start_at'],row['end_at']
+        if not technician:
+            raise ValueError('Repartizează mașina unui mecanic înainte de reverificare.')
+        target,_=review_interval(row,moment,dict(technician))
+        day=datetime.fromisoformat(target).date()
+        cursor=datetime.combine(day,datetime.strptime(technician['work_start'] or '08:30','%H:%M').time())
+        if day==moment.date():cursor=max(cursor,moment.replace(tzinfo=None))
+        # Reuse an exact linked continuation; a matching plate alone is insufficient.
+        existing=conn.execute('''WITH RECURSIVE family(id) AS (
+            SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+            SELECT a.* FROM scheduler_appointments a JOIN family f ON f.id=a.id
+            WHERE a.id!=? AND a.technician_id=? AND a.status NOT IN ('anulat','finalizat')
+            AND substr(a.start_at,1,10)=? ORDER BY a.start_at,a.id LIMIT 1''',
+            (ident,ident,row['technician_id'],day.isoformat())).fetchone()
+        slot_id=existing['id'] if existing else ident
+        booked_start=local_time(datetime.fromisoformat((existing or row)['start_at'])).replace(tzinfo=None)
+        if booked_start.date()==day:cursor=max(cursor,booked_start)
+        start,end=free_slot(conn,dict(technician),cursor,exclude=(ident,slot_id))
+        start_at,end_at=start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes')
+        calendar_start,calendar_end=(row['start_at'],row['end_at']) if existing else (start_at,end_at)
         phone = ''
         if technician and technician['active'] and technician['phone']:
             try:
@@ -274,7 +373,9 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
         command=re.search(r'\bAPP-\d+\b',str(row['job_number'] or ''),re.I)
         command=command[0] if command else row['registration'] or row['job_number']
         message = (f'ALBATROS AI · REVERIFICARE\n{label}\n'
-                   f'Mașina revine la tine pentru reverificare și este ÎN LUCRU în programul din {datetime.fromisoformat(start_at).strftime("%d.%m.%Y")}.\n'
+                   f'Mașina revine la tine pentru reverificare în {start.strftime("%d.%m.%Y")}, '
+                   f'în intervalul liber {start.strftime("%H:%M")}–{end.strftime("%H:%M")}. '
+                   f'Sunt rezervate inițial 30 de minute pentru verificare.\n'
                    f'Motiv: {reason}\nInginer service: {name}\n'
                    f'Verifică mașina și anunță întârzierea în funcție de ce găsești și de timpul suplimentar necesar.\n'
                    f'De exemplu: {command} ÎNTÂRZIERE 1h (înlocuiește 1h cu estimarea ta).\n'
@@ -295,8 +396,12 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
         conn.execute('DELETE FROM vehicle_ready_messages WHERE appointment_id=?', (ident,))
         conn.execute('UPDATE vehicle_ready_inspections SET verified=0 WHERE appointment_id=?', (ident,))
         conn.execute('''UPDATE scheduler_appointments SET status='in_lucru',completion_note=?,start_at=?,end_at=?,
-                        updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
-                     (f'Reverificare cerută de {name}: {reason}',calendar_start,calendar_end,ident))
+                        estimated_hours=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
+                     (f'Reverificare cerută de {name}: {reason}',calendar_start,calendar_end,
+                      row['estimated_hours'] if existing else 0.5,ident))
+        if existing:
+            conn.execute('''UPDATE scheduler_appointments SET start_at=?,end_at=?,estimated_hours=0.5,
+                status='in_lucru',updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',(start_at,end_at,slot_id))
         if technician:
             conn.execute('''INSERT INTO scheduler_mechanic_messages
                 (technician_id,appointment_id,sender,message,action,status)

@@ -10011,6 +10011,10 @@ async def _route_mechanic_message(sender: str, body: str, reply_to: str | None =
             conn.commit()
         result = scheduler_mark_incomplete(DB_PATH, appointment_id, duration, reason)
         _record_mechanic_message(int(technician["id"]), sender, body, appointment_id, "delay_duration", "processed")
+        if result.get('recheck_slots'):
+            start=datetime.fromisoformat(result['start_at'])
+            await send_whatsapp_text(sender,f"Am înregistrat {duration:g} ore pentru remediere. Continuarea începe în {start:%d.%m.%Y la %H:%M}, în intervalele tale libere. Celelalte programări rămân la orele stabilite.")
+            return True
         await send_whatsapp_text(
             sender,
             f"Am înregistrat întârzierea de {duration:g} ore pentru {pending.get('job_number') or '#deviz'}. "
@@ -10056,6 +10060,10 @@ async def _route_mechanic_message(sender: str, body: str, reply_to: str | None =
             return True
         result = scheduler_mark_incomplete(DB_PATH, appointment_id, duration, reason)
         _record_mechanic_message(int(technician["id"]), sender, body, appointment_id, "delay", "processed")
+        if result.get('recheck_slots'):
+            start=datetime.fromisoformat(result['start_at'])
+            await send_whatsapp_text(sender,f"Am înregistrat {duration:g} ore pentru {label}. Continuarea începe în {start:%d.%m.%Y la %H:%M}, în intervalele tale libere. Celelalte programări rămân la orele stabilite.")
+            return True
         await send_whatsapp_text(
             sender,
             f"Am înregistrat întârzierea de {duration:g} ore pentru {label}. "

@@ -1686,6 +1686,7 @@ def mark_appointment_incomplete(db_path: Path, appointment_id: int, remaining_ho
     remaining = max(0.5, math.ceil(float(remaining_hours or 0) * 2) / 2)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE')
         appointment = conn.execute("""
             SELECT a.*,t.name technician_name,t.work_start,t.work_end
             FROM scheduler_appointments a
@@ -1696,6 +1697,9 @@ def mark_appointment_incomplete(db_path: Path, appointment_id: int, remaining_ho
         appointment = dict(appointment)
         if not appointment.get("technician_id"):
             raise ValueError("Lucrarea trebuie repartizată unui mecanic înainte de continuare.")
+        from vehicle_recheck import active,continue_in_gaps
+        if active(conn,appointment_id):
+            return continue_in_gaps(conn,appointment,remaining,note)
         start_text = appointment.get("work_start") or "08:30"
         end_text = appointment.get("work_end") or "17:00"
         daily_capacity = (datetime.strptime(end_text, "%H:%M") -

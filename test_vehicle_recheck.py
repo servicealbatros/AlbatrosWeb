@@ -35,8 +35,8 @@ class RecheckTests(IsolatedAsyncioTestCase):
         verify(self.db,1,dict(verified=True,engineer_name='Inginer test',updated_at=self.row['updated_at']),'engineer')
         before=self.appointment();result=await self.perform();after=self.appointment()
         self.assertEqual(after['status'],'in_lucru');self.assertEqual(result['notification_status'],'sent')
-        for key in ['technician_id','registration','job_number','request_id','estimated_hours']:self.assertEqual(before[key],after[key])
-        self.assertEqual(after['start_at'],'2026-12-18T08:30');self.assertEqual(after['end_at'],'2026-12-18T09:30')
+        for key in ['technician_id','registration','job_number','request_id']:self.assertEqual(before[key],after[key])
+        self.assertEqual(after['start_at'],'2026-12-18T12:00');self.assertEqual(after['end_at'],'2026-12-18T12:30');self.assertEqual(after['estimated_hours'],0.5)
         self.assertEqual(result['review_date'],'2026-12-18')
         self.assertIn(self.data['reason'],after['completion_note']);self.assertEqual(listing(self.db,1),[])
         self.sender.assert_awaited_once();self.assertEqual(self.sender.await_args.args[0],'0700000001')
@@ -116,7 +116,7 @@ class RecheckTests(IsolatedAsyncioTestCase):
         await self.perform()
         check=request_check(self.db,1,77,'mechanic','B01TST GATA')
         sync.sync_local_schedule(self.db,[{**native,'start_at':'2026-12-16T10:00','end_at':'2026-12-16T11:00'}])
-        after=self.appointment();self.assertEqual(after['status'],'in_lucru');self.assertEqual(after['start_at'],'2026-12-18T08:30')
+        after=self.appointment();self.assertEqual(after['status'],'in_lucru');self.assertEqual(after['start_at'],'2026-12-18T12:00')
         with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET status='finalizat' WHERE request_id=?"+completion_guard(c),(5,))
         self.assertEqual(self.appointment()['status'],'in_lucru')
         # A passive DSM refresh must not invalidate the new mechanic question.
@@ -166,13 +166,13 @@ class RecheckTests(IsolatedAsyncioTestCase):
         from vehicle_recheck import rollover
         with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,13,50,tzinfo=timezone.utc)):
             await self.perform()
-        self.assertEqual(self.appointment()['start_at'],'2026-12-18T08:30')
+        self.assertEqual(self.appointment()['start_at'],'2026-12-18T15:50')
         before_close=rollover(self.db,datetime(2026,12,18,14,59,tzinfo=timezone.utc))
         self.assertEqual(before_close['moved'],[])
         at_close=datetime(2026,12,18,15,0,tzinfo=timezone.utc)
         preview=rollover(self.db,at_close,dry_run=True)
         self.assertEqual(preview['moved'][0]['date'],'2026-12-21')
-        self.assertEqual(self.appointment()['start_at'],'2026-12-18T08:30')
+        self.assertEqual(self.appointment()['start_at'],'2026-12-18T15:50')
         result=rollover(self.db,at_close)
         self.assertEqual(result['moved'][0]['appointment_id'],1)
         self.assertEqual(self.appointment()['start_at'],'2026-12-21T08:30')
@@ -253,8 +253,8 @@ class RecheckTests(IsolatedAsyncioTestCase):
                 'programat','B01TST','Continuare',8.5,1)''')
         before=self.appointment()
         result=rollover(self.db,datetime(2026,12,18,16,0,tzinfo=timezone.utc))
-        self.assertEqual(result['moved'],[]);self.assertEqual(result['covered'][0]['appointment_id'],2)
-        self.assertEqual(result['covered'][0]['date'],'2026-12-21');self.assertEqual(self.appointment(),before)
+        self.assertEqual(result['moved'][0]['appointment_id'],2);self.assertEqual(result['moved'][0]['end_at'],'2026-12-21T09:00')
+        self.assertEqual(result['moved'][0]['date'],'2026-12-21');self.assertEqual(self.appointment(),before)
 
     async def test_closed_recheck_is_not_carried_forward(self):
         from vehicle_recheck import rollover,finish
@@ -311,6 +311,138 @@ class RecheckTests(IsolatedAsyncioTestCase):
         await self.perform()
         self.assertEqual(self.appointment()['start_at'],'2026-12-21T13:00')
 
+    def busy(self, start, end, *, ident=20, technician=77):
+        with connection(self.db) as c:
+            c.execute('''INSERT INTO scheduler_appointments(id,technician_id,start_at,end_at,status,registration,
+                operations,estimated_hours) VALUES(?,?,?,?,'programat','ALT99','Lucrare existentă',1)''',
+                (ident,technician,start,end))
+
+    def other_bookings(self):
+        with connection(self.db) as c:
+            return c.execute("SELECT * FROM scheduler_appointments WHERE registration='ALT99' ORDER BY id").fetchall()
+
+    async def test_recheck_uses_half_hour_gap_not_old_full_day_or_another_mechanic(self):
+        self.busy('2026-12-18T08:30','2026-12-18T13:00')
+        self.busy('2026-12-18T13:30','2026-12-18T17:00',ident=21)
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET end_at='2026-12-16T17:00',estimated_hours=8.5 WHERE id=1")
+        before=self.other_bookings()
+        result=await self.perform()
+        self.assertEqual((result['scheduled_start_at'],result['scheduled_end_at']),('2026-12-18T13:00','2026-12-18T13:30'))
+        self.assertEqual(self.other_bookings(),before)
+        self.assertEqual(self.appointment()['estimated_hours'],0.5)
+        self.assertEqual(self.appointment()['technician_id'],77)
+        self.assertIn('13:00–13:30',self.sender.await_args.args[1])
+
+    async def test_late_return_uses_monday_gap_and_skips_too_short_gap(self):
+        self.busy('2026-12-21T08:30','2026-12-21T10:00')
+        self.busy('2026-12-21T10:20','2026-12-21T11:00',ident=21)
+        self.busy('2026-12-21T11:45','2026-12-21T17:00',ident=22)
+        before=self.other_bookings()
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,14,50,tzinfo=timezone.utc)):
+            result=await self.perform()
+        self.assertEqual((result['scheduled_start_at'],result['scheduled_end_at']),('2026-12-21T11:00','2026-12-21T11:30'))
+        self.assertEqual(self.other_bookings(),before)
+
+    async def test_full_monday_falls_back_to_first_free_workday_without_overlap(self):
+        self.busy('2026-12-21T08:30','2026-12-21T17:00')
+        before=self.other_bookings()
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,14,50,tzinfo=timezone.utc)):
+            result=await self.perform()
+        self.assertEqual(result['scheduled_start_at'],'2026-12-22T08:30')
+        self.assertIn('22.12.2026',self.sender.await_args.args[1])
+        self.assertEqual(self.other_bookings(),before)
+
+    async def test_no_free_gap_rolls_back_return_and_does_not_notify(self):
+        self.busy('2026-12-01T08:30','2027-02-01T17:00')
+        before=self.appointment()
+        with self.assertRaisesRegex(ValueError,'interval liber'):
+            await self.perform()
+        self.assertEqual(self.appointment(),before)
+        self.sender.assert_not_awaited()
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM vehicle_rechecks').fetchone()[0],0)
+
+    async def test_rollover_fits_free_gap_and_never_resizes_other_jobs(self):
+        from vehicle_recheck import rollover
+        await self.perform()
+        self.busy('2026-12-21T08:30','2026-12-21T14:00')
+        self.busy('2026-12-21T14:30','2026-12-21T17:00',ident=21)
+        before=self.other_bookings()
+        result=rollover(self.db,datetime(2026,12,18,15,0,tzinfo=timezone.utc))
+        self.assertEqual(result['moved'][0]['start_at'],'2026-12-21T14:00')
+        self.assertEqual(result['moved'][0]['end_at'],'2026-12-21T14:30')
+        self.assertEqual(self.other_bookings(),before)
+        self.assertEqual(rollover(self.db,datetime(2026,12,18,15,1,tzinfo=timezone.utc))['moved'],[])
+        self.sender.assert_awaited_once()
+
+    async def test_mechanic_repair_estimate_uses_several_gaps_without_cascade(self):
+        from scheduler import mark_appointment_incomplete
+        await self.perform()
+        self.busy('2026-12-18T13:00','2026-12-18T14:00')
+        self.busy('2026-12-18T15:00','2026-12-18T16:30',ident=21)
+        before=self.other_bookings()
+        result=mark_appointment_incomplete(self.db,1,2,'Necesită încă două ore')
+        self.assertEqual(result['shifted_count'],0);self.assertEqual(result['notifications'],[])
+        self.assertEqual(self.other_bookings(),before)
+        with connection(self.db) as c:
+            children=c.execute("SELECT start_at,end_at,estimated_hours FROM scheduler_appointments WHERE continued_from_id=1 AND status!='anulat' ORDER BY start_at").fetchall()
+        self.assertEqual(children,[('2026-12-18T12:30','2026-12-18T13:00',0.5),('2026-12-18T14:00','2026-12-18T15:00',1),('2026-12-18T16:30','2026-12-18T17:00',0.5)])
+
+    async def test_no_room_for_estimate_preserves_calendar_and_current_recheck(self):
+        from scheduler import mark_appointment_incomplete
+        await self.perform()
+        self.busy('2026-12-18T12:30','2027-02-01T17:00')
+        before=self.appointment();others=self.other_bookings()
+        with self.assertRaisesRegex(ValueError,'suficient timp liber'):
+            mark_appointment_incomplete(self.db,1,2,'Necesită remediere')
+        self.assertEqual(self.appointment(),before);self.assertEqual(self.other_bookings(),others)
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM scheduler_appointments WHERE continued_from_id=1').fetchone()[0],0)
+
+    async def test_repair_uses_half_hour_chunks_in_irregular_gaps(self):
+        from scheduler import mark_appointment_incomplete
+        await self.perform()
+        self.busy('2026-12-18T13:15','2026-12-18T14:00')
+        self.busy('2026-12-18T14:30','2026-12-18T17:00',ident=21)
+        result=mark_appointment_incomplete(self.db,1,1,'Remediere')
+        self.assertEqual(len(result['continuation_ids']),2)
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT SUM(estimated_hours) FROM scheduler_appointments WHERE continued_from_id=1').fetchone()[0],1)
+
+    async def test_existing_repair_estimate_is_not_silently_shortened_by_rollover(self):
+        from vehicle_recheck import rollover
+        await self.perform()
+        with connection(self.db) as c:
+            c.execute('''INSERT INTO scheduler_appointments(id,technician_id,start_at,end_at,status,registration,
+                operations,estimated_hours,continued_from_id) VALUES(2,77,'2026-12-21T08:30','2026-12-21T17:00',
+                'programat','B01TST','Remediere estimată',8.5,1)''')
+            c.execute("INSERT INTO scheduler_mechanic_messages(technician_id,appointment_id,sender,message,action,status) VALUES(77,1,'mechanic','Întârziere 2 zile','delay','processed')")
+        result=rollover(self.db,datetime(2026,12,18,15,0,tzinfo=timezone.utc))
+        self.assertEqual(result['moved'],[]);self.assertEqual(result['covered'][0]['appointment_id'],2)
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT end_at,estimated_hours FROM scheduler_appointments WHERE id=2').fetchone(),('2026-12-21T17:00',8.5))
+
+    async def test_regular_delay_without_engineer_recheck_keeps_existing_behavior(self):
+        from scheduler import mark_appointment_incomplete
+        self.busy('2026-12-17T10:00','2026-12-17T11:00')
+        result=mark_appointment_incomplete(self.db,1,2,'Întârziere obișnuită')
+        self.assertEqual(result['shifted_count'],1)
+        self.assertNotIn('recheck_slots',result)
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT start_at,end_at FROM scheduler_appointments WHERE id=20').fetchone(),('2026-12-17T10:30','2026-12-17T11:30'))
+
+    async def test_two_returns_book_distinct_free_slots_with_same_mechanic(self):
+        import asyncio
+        with connection(self.db) as c:
+            c.execute('''INSERT INTO scheduler_appointments(id,technician_id,start_at,end_at,status,registration,operations,estimated_hours,completion_note)
+                VALUES(2,77,'2026-12-16T10:00','2026-12-16T11:00','finalizat','ALT02','Lucrare',1,'GATA')''')
+        second=listing(self.db,2)[0]
+        data={**self.data,'request_key':'b'*32,'updated_at':second['updated_at']}
+        first,other=await asyncio.gather(self.perform(),return_to_work(self.db,2,data,'engineer',self.sender,str))
+        self.assertEqual(first['scheduled_start_at'],'2026-12-18T12:00')
+        self.assertEqual(other['scheduled_start_at'],'2026-12-18T12:30')
+
     async def test_mechanic_delay_targets_todays_return_instead_of_future_same_job(self):
         import app
         from scheduler import list_appointments
@@ -331,11 +463,11 @@ class RecheckTests(IsolatedAsyncioTestCase):
         with connection(self.db) as c:
             self.assertEqual(c.execute('SELECT SUM(estimated_hours) FROM scheduler_appointments WHERE continued_from_id=1').fetchone()[0],2)
             child=c.execute('SELECT id,start_at FROM scheduler_appointments WHERE continued_from_id=1').fetchone()
-            self.assertTrue(child[1].startswith('2026-12-21'))
+            self.assertTrue(child[1].startswith('2026-12-18'))
             self.assertTrue(active(c,child[0]))
             c.execute("UPDATE scheduler_appointments SET status='finalizat' WHERE request_id IS NULL"+completion_guard(c))
             self.assertEqual(c.execute('SELECT status FROM scheduler_appointments WHERE id=?',(child[0],)).fetchone()[0],'programat')
-        continuation=next(a for a in list_appointments(self.db,'2026-12-21T00:00','2026-12-22T00:00') if a['id']==child[0])
+        continuation=next(a for a in list_appointments(self.db,'2026-12-18T00:00','2026-12-19T00:00') if a['id']==child[0])
         self.assertTrue(continuation['recheck_open']);self.assertFalse(continuation['recheck_awaiting_estimate'])
         new=request_check(self.db,child[0],77,'mechanic','APP-4321 GATA')
         confirm_check(self.db,new['check']['id'],'mechanic',f"CONFIRM V{new['check']['id']}",77)

@@ -276,6 +276,8 @@ function statusLabel(status) {
         "acceptat": "Acceptate — în așteptarea programării",
         "programat": "Programat",
         "rezolvat": "Rezolvat",
+        "anulat": "Anulată",
+        "finalizat": "Rezolvat",
     };
     return labels[status] || status;
 }
@@ -568,6 +570,8 @@ async function archiveDashboardRequest(id,button){
 
 
 function compactStatus(row) {
+    const state=rowStatus(row);
+    if(['anulat','programat','rezolvat','finalizat'].includes(state))return statusLabel(state);
     if(row.dsm_requires_review) return 'De verificat';
     return ({nou:'Nouă',urgent:'Urgentă',asteptare:'În așteptare',ofertat:'Ofertată',acceptat:'De programat',programat:'Programată',rezolvat:'Rezolvată'})[rowStatus(row)] || statusLabel(rowStatus(row));
 }

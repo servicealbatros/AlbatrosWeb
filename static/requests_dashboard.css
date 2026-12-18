@@ -14,3 +14,5 @@ td{height:60px;padding-top:10px;padding-bottom:10px}
 @media(max-width:760px){.stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:14px}.stat:nth-child(3){border-right:0}}
 
 .accepted-offers-stat .stat-icon{background:#edf3ff;color:#507cc5}.accepted-offers-stat.active{background:#f2f6ff}.accepted-offers-stat .label{white-space:normal;line-height:1.35}
+
+body[data-request-view="active"] [data-status-filter="programat"]{display:none}

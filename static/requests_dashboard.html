@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cereri service · Albatros</title><style id="albatros-navigation-style">/* DASHBOARD_STYLES */</style></head>
-<body>
+<body data-request-view="active">
 <a class="sr-only" href="#requestsHeading">Sari la cereri</a>
 <aside class="sidebar" aria-label="Navigație principală">
   <a class="brand" href="/cereri" aria-label="Albatros Service — Cereri"><span class="brand-mark" aria-hidden="true">A</span><span class="brand-name">ALBATROS<small>SERVICE</small></span></a>
@@ -138,7 +138,8 @@
 <script src="/static/dsm_reception_card.js" defer></script>
 <script src="/static/live_refresh.js"></script>
 <script src="/static/vehicle_ready_advisor_alerts.js"></script>
-<script>let requests = [];
+<script>const isArchiveView = document.body.dataset.requestView === "archive";
+let requests = [];
 let yardOrders = [];
 let activeStatusFilter = "";
 let finalizedOnly = false;
@@ -275,6 +276,8 @@ function statusLabel(status) {
         "acceptat": "Acceptate — în așteptarea programării",
         "programat": "Programat",
         "rezolvat": "Rezolvat",
+        "anulat": "Anulată",
+        "finalizat": "Rezolvat",
     };
     return labels[status] || status;
 }
@@ -567,6 +570,8 @@ async function archiveDashboardRequest(id,button){
 
 
 function compactStatus(row) {
+    const state=rowStatus(row);
+    if(['anulat','programat','rezolvat','finalizat'].includes(state))return statusLabel(state);
     if(row.dsm_requires_review) return 'De verificat';
     return ({nou:'Nouă',urgent:'Urgentă',asteptare:'În așteptare',ofertat:'Ofertată',acceptat:'De programat',programat:'Programată',rezolvat:'Rezolvată'})[rowStatus(row)] || statusLabel(rowStatus(row));
 }
@@ -594,7 +599,7 @@ function syncFilterUI(){
         button.classList.toggle('active',selected); button.setAttribute('aria-pressed',String(selected));
     });
     document.querySelectorAll('[data-summary]').forEach(button=>{const selected=button.dataset.summary===activeStatusFilter;button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));});
-    document.getElementById('requestsHeading').textContent=activeStatusFilter ? ({nou:'Cereri noi',urgent:'Cereri urgente',ofertat:'Oferte trimise',acceptat:'Cereri de programat',oferte_acceptate:'Oferte acceptate · de programat',programat:'Cereri programate'})[activeStatusFilter]||statusLabel(activeStatusFilter) : 'Toate cererile';
+    document.getElementById('requestsHeading').textContent=activeStatusFilter ? ({nou:'Cereri noi',urgent:'Cereri urgente',ofertat:'Oferte trimise',acceptat:'Cereri de programat',oferte_acceptate:'Oferte acceptate · de programat',programat:'Cereri programate'})[activeStatusFilter]||statusLabel(activeStatusFilter) : (isArchiveView ? 'Cereri arhivate' : 'Toate cererile');
 }
 function dateParts(row){
     const raw=requestDateRaw(row).trim();
@@ -653,7 +658,7 @@ function openRequestMenu(id,button){
     const status=document.getElementById('menuStatus');
     status.replaceChildren(...['nou','urgent','asteptare','ofertat','acceptat','programat','rezolvat'].map(value=>{const option=document.createElement('option');option.value=value;option.textContent=statusLabel(value);option.selected=value===rowStatus(row);return option;}));
     status.onchange=async()=>{await updateStatus(id,status.value);closeRequestMenu();};
-    const archive=document.getElementById('menuArchive');archive.disabled=false;archive.textContent='Arhivează cererea';
+    const archive=document.getElementById('menuArchive');archive.disabled=false;archive.hidden=!isArchiveView&&!['anulat','programat','rezolvat','finalizat'].includes(rowStatus(row));archive.textContent=isArchiveView?'Restaurează cererea':'Arhivează cererea';
     archive.onclick=async()=>{await archiveDashboardRequest(id,archive);closeRequestMenu();};
     menu.hidden=false;
     const rect=button.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';

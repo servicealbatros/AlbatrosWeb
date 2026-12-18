@@ -203,10 +203,16 @@ def create_request(data):
     print(f"ALBATROS MANUAL MODE - CERERE SALVATA #{request_id}; robotul NU a pornit automat.")
     return request_id
 
-def list_requests(limit=50, include_dsm_accepted=False):
+def list_requests(limit=50, include_dsm_accepted=False, exclude_archived=False):
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory=sqlite3.Row
-        if include_dsm_accepted:
+        if exclude_archived:
+            archived="id NOT IN (SELECT request_id FROM request_archive)" if conn.execute("SELECT 1 FROM sqlite_master WHERE name='request_archive'").fetchone() else '1=1'
+            if include_dsm_accepted:
+                rows=conn.execute(f"SELECT * FROM service_requests WHERE {archived} AND (source='dsm_accepted_offer' OR id IN (SELECT id FROM service_requests WHERE {archived} ORDER BY id DESC LIMIT ?)) ORDER BY id DESC",(limit,)).fetchall()
+            else:
+                rows=conn.execute(f"SELECT * FROM service_requests WHERE {archived} ORDER BY id DESC LIMIT ?",(limit,)).fetchall()
+        elif include_dsm_accepted:
             rows = conn.execute("SELECT * FROM service_requests WHERE source='dsm_accepted_offer' OR id IN (SELECT id FROM service_requests ORDER BY id DESC LIMIT ?) ORDER BY id DESC", (limit,)).fetchall()
         else:
             rows = conn.execute("SELECT * FROM service_requests ORDER BY id DESC LIMIT ?", (limit,)).fetchall()

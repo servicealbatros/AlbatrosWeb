@@ -1079,6 +1079,20 @@ async def reconcile_dsm_request_lifecycle(request: Request):
         raise HTTPException(502,'Citirea stărilor DSM nu a fost completă. Cererile au fost păstrate.') from None
 
 
+@app.post('/api/dashboard/master/dsm-offer-queue')
+async def reconcile_dsm_offer_queue(request: Request):
+    _master_access(request)
+    body=await request.json()
+    if not isinstance(body,dict) or type(body.get('apply',False)) is not bool:raise HTTPException(422,'Date invalide.')
+    apply=body.get('apply',False)
+    if apply and (request.headers.get('X-Human-Action')!='reconcile-dsm-offer-queue' or not body.get('expected_plan_hash')):
+        raise HTTPException(403,'Confirmă verificarea ofertelor și devizelor.')
+    from dsm_offer_queue import reconcile
+    try:return await reconcile(DB_PATH,apply=apply,expected_plan_hash=body.get('expected_plan_hash'))
+    except ValueError as exc:raise HTTPException(409,str(exc)) from None
+    except Exception:raise HTTPException(502,'Ofertele și datele devizelor nu au putut fi verificate complet.') from None
+
+
 @app.post('/api/dashboard/master/restore-communicated-schedule')
 async def restore_communicated_schedule(request: Request):
     _master_access(request)
@@ -3961,6 +3975,10 @@ def requests():
     rows = [row for row in rows if int(row["id"]) not in archived_ids]
     from request_revisions import metadata as revision_metadata
     revision_links=revision_metadata(DB_PATH)
+    from dsm_offer_queue import projections,decorate
+    queue_progress=projections(DB_PATH)
+    locally_sent={int(r['request_id']) for r in _load_last_sent_offers().values()
+                  if str(r.get('request_id') or '').isdigit()}
 
     result = []
     status_map_changed = False
@@ -4012,6 +4030,8 @@ def requests():
         item["can_send_offer_whatsapp"] = bool(
             item["offer_identified"] and offer_draft and str(item.get("phone") or "").strip()
         )
+        item=decorate(item,imported_offer if item.get('source')=='dsm_accepted_offer' else None,queue_progress.get(int(req_id)),
+                      local_offer=int(req_id) in locally_sent or bool(offer_draft))
         result.append(item)
 
     if status_map_changed:

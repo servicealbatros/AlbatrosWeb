@@ -360,6 +360,8 @@ async def synchronize(db_path, root):
                 result['lifecycle']=await asyncio.to_thread(apply_native_snapshot,db_path,snapshot)
                 from request_archive_policy import synchronize as archive_finished
                 result['archive']=await asyncio.to_thread(archive_finished,db_path)
+                from dsm_offer_queue import reconcile as refresh_offer_queue
+                result['offer_queue']=await refresh_offer_queue(db_path,apply=True)
             info.update(status='success', last_success_day=now.date().isoformat(), last_finished=datetime.now(ROMANIA).isoformat(), result=result)
             info.pop('retry_after', None)
             info.pop('error', None)

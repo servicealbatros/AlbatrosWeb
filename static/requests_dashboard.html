@@ -278,6 +278,9 @@ function statusLabel(status) {
         "rezolvat": "Rezolvat",
         "anulat": "Anulată",
         "finalizat": "Rezolvat",
+        "deviz_deschis": "Deviz deschis",
+        "deviz_de_verificat": "Deviz de verificat",
+        "oferta_anterioara_devizului": "Ofertă anterioară devizului",
     };
     return labels[status] || status;
 }
@@ -571,12 +574,14 @@ async function archiveDashboardRequest(id,button){
 
 function compactStatus(row) {
     const state=rowStatus(row);
+    if(['deviz_deschis','deviz_de_verificat','oferta_anterioara_devizului'].includes(state))return statusLabel(state);
     if(['anulat','programat','rezolvat','finalizat'].includes(state))return statusLabel(state);
     if(row.dsm_requires_review) return 'De verificat';
     return ({nou:'Nouă',urgent:'Urgentă',asteptare:'În așteptare',ofertat:'Ofertată',acceptat:'De programat',programat:'Programată',rezolvat:'Rezolvată'})[rowStatus(row)] || statusLabel(rowStatus(row));
 }
 function offerState(row) {
     const state=String(row.offer_status||'').toLowerCase();
+    if(row.dsm_offer_queue_progress)return {text:'Deviz ulterior · '+row.dsm_offer_queue_progress.order_code,tone:'review',icon:'file'};
     if(row.dsm_requires_review) return {text:'Accept de verificat',tone:'review',icon:'clock'};
     if(row.source==='dsm_accepted_offer') {
         if(!row.dsm_has_open_order&&row.offer_validity==='expired') return {text:'Termen depășit',tone:'partial',icon:'alert'};
@@ -657,6 +662,7 @@ function openRequestMenu(id,button){
     document.getElementById('menuOfferLink').href='/oferta/'+encodeURIComponent(id);
     const status=document.getElementById('menuStatus');
     status.replaceChildren(...['nou','urgent','asteptare','ofertat','acceptat','programat','rezolvat'].map(value=>{const option=document.createElement('option');option.value=value;option.textContent=statusLabel(value);option.selected=value===rowStatus(row);return option;}));
+    if(['deviz_deschis','deviz_de_verificat','oferta_anterioara_devizului'].includes(rowStatus(row))){const current=document.createElement('option');current.value=rowStatus(row);current.textContent=statusLabel(current.value);current.disabled=true;current.selected=true;status.prepend(current);}
     status.onchange=async()=>{await updateStatus(id,status.value);closeRequestMenu();};
     const archive=document.getElementById('menuArchive');archive.disabled=false;archive.hidden=!isArchiveView&&!['anulat','programat','rezolvat','finalizat'].includes(rowStatus(row));archive.textContent=isArchiveView?'Restaurează cererea':'Arhivează cererea';
     archive.onclick=async()=>{await archiveDashboardRequest(id,archive);closeRequestMenu();};

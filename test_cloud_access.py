@@ -30,6 +30,16 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_offer_queue_requires_master_and_exact_preview_before_apply(self):
+        from unittest.mock import AsyncMock,patch
+        path='/api/dashboard/master/dsm-offer-queue';headers={'Authorization':'Bearer test-administrator-secret'}
+        with patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}),patch('dsm_offer_queue.reconcile',AsyncMock(return_value={'ok':True})) as reconcile:
+            client=TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.91',50000))
+            self.assertEqual(client.post(path,json={'apply':False}).status_code,401);reconcile.assert_not_awaited()
+            self.assertEqual(client.post(path,json={'apply':False},headers=headers).status_code,200)
+            self.assertEqual(client.post(path,json={'apply':True},headers=headers).status_code,403)
+            self.assertEqual(client.post(path,json={'apply':True,'expected_plan_hash':'hash'},headers={**headers,'X-Human-Action':'reconcile-dsm-offer-queue'}).status_code,200)
+
     def test_native_lifecycle_cleanup_requires_master_and_preview_confirmation(self):
         from unittest.mock import AsyncMock,patch
         path='/api/dashboard/master/dsm-request-lifecycle'

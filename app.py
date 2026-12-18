@@ -525,6 +525,34 @@ def vehicle_recheck_audit(request: Request, appointment_id: int | None = None):
     return JSONResponse(payload,headers={'Cache-Control':'no-store'})
 
 
+@app.post('/api/dashboard/master/vehicle-rechecks/{appointment_id}/fit-free-slot')
+async def master_recheck_fit_free_slot(appointment_id: int, request: Request):
+    _master_access(request)
+    data=await request.json()
+    if not isinstance(data,dict) or type(data.get('apply',False)) is not bool:
+        raise HTTPException(422,'Date invalide.')
+    if data.get('apply') and request.headers.get('X-Human-Action')!='fit-recheck-free-slot':
+        raise HTTPException(403,'Confirmă corecția intervalului de reverificare.')
+    try:
+        target=datetime.fromisoformat(data.get('date') or '').date()
+        if target.isoformat()!=data['date'] or target.weekday()>=5:
+            raise ValueError('Alege o zi lucrătoare exactă.')
+    except (ValueError,TypeError,KeyError):
+        raise HTTPException(422,'Alege o zi lucrătoare exactă.') from None
+    from dsm_schedule_sync import read_dsm_schedule
+    from recheck_slot_repair import fit
+    try:
+        native=await read_dsm_schedule(target)
+    except Exception:
+        raise HTTPException(502,'Nu pot verifica programările DSM curente. Calendarul a fost păstrat.') from None
+    try:
+        return fit(DB_PATH,appointment_id,data,native,getattr(request.state,'dashboard_user','master:admin'))
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    except TypeError:
+        raise HTTPException(409,'Datele calendarului sunt incomplete. Corecția nu a fost aplicată.') from None
+
+
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/cancel-notification')
 async def vehicle_ready_cancel_notification(appointment_id: int, request: Request):
     _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'cancel-vehicle-ready-notification')

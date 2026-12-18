@@ -30,6 +30,23 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_recheck_slot_repair_is_master_only_and_apply_requires_human_action(self):
+        from unittest.mock import AsyncMock,patch
+        path='/api/dashboard/master/vehicle-rechecks/17/fit-free-slot'
+        data={'date':'2026-12-21','apply':False}
+        headers={'Authorization':'Bearer test-administrator-secret'}
+        with patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}), \
+             patch('dsm_schedule_sync.read_dsm_schedule',AsyncMock(return_value=[])) as read, \
+             patch('recheck_slot_repair.fit',return_value={'ok':True}) as fit, \
+             patch('app.send_whatsapp_notification',AsyncMock()) as send:
+            client=TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.89',50000))
+            self.assertEqual(client.post(path,json=data).status_code,401);read.assert_not_awaited()
+            self.assertEqual(client.post(path,json=data,headers=headers).status_code,200)
+            fit.assert_called_once()
+            self.assertEqual(client.post(path,json={**data,'apply':True},headers=headers).status_code,403)
+            self.assertEqual(client.post(path,json={**data,'apply':True},headers={**headers,'X-Human-Action':'fit-recheck-free-slot'}).status_code,200)
+            send.assert_not_awaited()
+
     def test_return_audit_is_read_only_master_only(self):
         from unittest.mock import patch
         path='/api/dashboard/master/vehicle-rechecks?appointment_id=17'

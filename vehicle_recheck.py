@@ -38,7 +38,7 @@ def review_interval(row, moment, technician=None):
     return moved.isoformat(timespec='minutes'),(moved+(end-start)).isoformat(timespec='minutes')
 
 
-def free_gaps(conn, technician, cursor, *, exclude=(), days=32):
+def free_gaps(conn, technician, cursor, *, exclude=(), days=32, extra_busy=()):
     """Read gaps in this mechanic's calendar; never move other appointments."""
     cursor=local_time(cursor).replace(tzinfo=None,second=0,microsecond=0)
     cursor+=timedelta(minutes=(-cursor.minute)%5)
@@ -50,6 +50,7 @@ def free_gaps(conn, technician, cursor, *, exclude=(), days=32):
         end=local_time(datetime.fromisoformat(row['end_at'])).replace(tzinfo=None)
         if end<=start:raise ValueError('Programatorul conține un interval invalid.')
         busy.append((start,end))
+    busy.extend(extra_busy)
     busy.sort()
     for offset in range(days):
         day=cursor.date()+timedelta(days=offset)
@@ -65,11 +66,11 @@ def free_gaps(conn, technician, cursor, *, exclude=(), days=32):
         if position<closing:yield position,closing
 
 
-def free_slot(conn, technician, cursor, *, exclude=(), minutes=30):
-    for start,end in free_gaps(conn,technician,cursor,exclude=exclude):
+def free_slot(conn, technician, cursor, *, exclude=(), minutes=30, days=32, extra_busy=()):
+    for start,end in free_gaps(conn,technician,cursor,exclude=exclude,days=days,extra_busy=extra_busy):
         if end-start>=timedelta(minutes=minutes):
             return start,start+timedelta(minutes=minutes)
-    raise ValueError('Mecanicul nu are un interval liber suficient în următoarele 32 de zile. Programările existente au fost păstrate.')
+    raise ValueError('Mecanicul nu are un interval liber suficient în perioada verificată. Programările existente au fost păstrate.')
 
 
 def has_repair_estimate(conn, check):

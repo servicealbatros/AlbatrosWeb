@@ -410,6 +410,18 @@ class RecheckTests(IsolatedAsyncioTestCase):
         with connection(self.db) as c:
             self.assertEqual(c.execute('SELECT SUM(estimated_hours) FROM scheduler_appointments WHERE continued_from_id=1').fetchone()[0],1)
 
+    async def test_mechanic_reference_selects_next_gap_not_last_future_day(self):
+        import app
+        from scheduler import mark_appointment_incomplete
+        await self.perform()
+        self.busy('2026-12-18T13:00','2026-12-18T14:00')
+        self.busy('2026-12-18T15:00','2026-12-18T17:00',ident=21)
+        result=mark_appointment_incomplete(self.db,1,2,'Remediere')
+        with patch.object(app,'DB_PATH',self.db),patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,11,30,tzinfo=timezone.utc)):
+            self.assertEqual(app._mechanic_appointment(77,'APP-TEST')['id'],result['continuation_ids'][1])
+        with patch.object(app,'DB_PATH',self.db),patch('vehicle_recheck.review_time',return_value=datetime(2026,12,20,10,0,tzinfo=timezone.utc)):
+            self.assertEqual(app._mechanic_appointment(77,'APP-TEST')['id'],result['continuation_ids'][2])
+
     async def test_existing_repair_estimate_is_not_silently_shortened_by_rollover(self):
         from vehicle_recheck import rollover
         await self.perform()

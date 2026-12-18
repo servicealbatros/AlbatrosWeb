@@ -9657,9 +9657,21 @@ def _mechanic_appointment(technician_id: int, job_reference: object) -> dict | N
         """, (technician_id, datetime.now().isoformat(timespec="minutes"))).fetchall()
         matches=[item for item in map(dict, rows) if _appointment_matches_reference(item, job_reference)]
         from vehicle_recheck import active as active_recheck, review_time
-        today=review_time().date().isoformat()
-        returned=[item for item in matches if str(item['start_at'])[:10]==today and active_recheck(conn,item['id'])]
-        return returned[0] if len(returned)==1 else next(iter(matches),None)
+        from mechanic_schedule_clock import local_time
+        now=local_time(review_time()).replace(tzinfo=None)
+        today=now.date().isoformat()
+        held=[item for item in matches if item['status']!='finalizat' and active_recheck(conn,item['id'])]
+        returned=[item for item in held if str(item['start_at'])[:10]==today]
+        if returned:
+            running=[item for item in returned if item['status']=='in_lucru' or
+                     datetime.fromisoformat(item['start_at'])<=now<datetime.fromisoformat(item['end_at'])]
+            upcoming=[item for item in returned if datetime.fromisoformat(item['start_at'])>=now]
+            if running:return max(running,key=lambda item:item['start_at'])
+            if upcoming:return min(upcoming,key=lambda item:item['start_at'])
+            return max(returned,key=lambda item:item['start_at'])
+        future=[item for item in held if str(item['start_at'])[:10]>today]
+        if future:return min(future,key=lambda item:item['start_at'])
+        return next(iter(matches),None)
 
 
 def _mechanic_appointment_any(job_reference: object) -> dict | None:

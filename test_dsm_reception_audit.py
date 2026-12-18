@@ -24,6 +24,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(value['gallery_empty'])
         self.assertNotIn('mileage_photo_present', value)
 
+    def test_itp_read_is_separate_from_document_signatures(self):
+        payload = {'transaction': {'transaction_head__id': '123'}, 'itp': {'known': True, 'value': ''}}
+        self.assertEqual(summarize(payload)['itp'], {'known': True, 'value': ''})
+        payload.pop('itp')
+        self.assertEqual(summarize(payload)['itp'], {'known': False})
+
 
 if __name__ == '__main__':
     unittest.main()

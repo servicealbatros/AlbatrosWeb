@@ -26,6 +26,7 @@ def summarize(payload):
             'document_states': payload.get('sms_or_qrcode_sended') or {},
             'available_documents': payload.get('documents') or {},
             'pictures': pictures, 'gallery_urls': payload.get('gallery_urls'),
+            'itp': payload.get('itp') or {'known': False},
             'gallery_verified': isinstance(pictures, (list, dict)),
             'gallery_empty': isinstance(pictures, (list, dict)) and not pictures}
 
@@ -35,7 +36,7 @@ async def audit(include_thumbnails=False):
     rows, errors, skipped = [], [], []
     for offset in range(0, len(refs), 4):
         ids = [r['transaction_id'] for r in refs[offset:offset+4]]
-        values = await _evaluate('''(async()=>{
+        values = await _evaluate(r'''(async()=>{
           if(location.protocol!=='https:'||!['s.servicemanager.q-service.ro','apps.dsmpro.ro','appm.dsmpro.ro'].includes(location.hostname))throw Error('Domeniu DSM nepermis');
           return JSON.stringify(await Promise.all(__IDS__.map(async id=>{
             try {
@@ -43,6 +44,20 @@ async def audit(include_thumbnails=False):
               if(!r.ok||r.url.includes('/login'))throw Error('DSM authentication/read failure');
               const p=await r.json(), h=p.transaction;
               if(String(h?.transaction_head__id)!==id)throw Error('DSM identity mismatch');
+              let itp={known:false};
+              if(/^\d+$/.test(String(h.car_id||''))&&Number(h.car_id)>1){
+                try{
+                  const c=await fetch('/special/car/get_car',{method:'POST',credentials:'same-origin',
+                    headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded',
+                      'X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]')?.content||''},
+                    body:new URLSearchParams({car_id:String(h.car_id)}),signal:AbortSignal.timeout(12000)});
+                  if(!c.ok||c.url.includes('/login'))throw Error('Car unavailable');
+                  const car=await c.json();
+                  if(!h.car_body_series||String(car.car_body_series||'').trim().toUpperCase()!==String(h.car_body_series).trim().toUpperCase())throw Error('Car mismatch');
+                  if(!Object.hasOwn(car,'car_itp_expires_date'))throw Error('ITP field unavailable');
+                  itp={known:true,value:car.car_itp_expires_date};
+                }catch(_){itp={known:false};}
+              }
               if(__THUMBNAILS__ && Array.isArray(p.pictures)){
                 for(const picture of p.pictures){
                   if(!['jpg','jpeg','png','webp','gif'].includes(String(picture.extension||'').toLowerCase()))continue;
@@ -64,7 +79,7 @@ async def audit(include_thumbnails=False):
                 car_auto_number:h.car_auto_number,transaction_head__date:h.transaction_head__date},
                 electronic:{has_gdpr:p.electronic?.has_gdpr},sms_or_qrcode_sended:p.sms_or_qrcode_sended,
                 documents:p.documents??{},
-                pictures:p.pictures??null,gallery_urls:p.gallery_urls??null};
+                pictures:p.pictures??null,gallery_urls:p.gallery_urls??null,itp};
             }catch(e){return {id,error:String(e.message||'Read failed')};}
           })));
         })()'''.replace('__IDS__', json.dumps(ids)).replace('__THUMBNAILS__', 'true' if include_thumbnails else 'false'))

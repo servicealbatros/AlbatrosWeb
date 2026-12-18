@@ -8,16 +8,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dsm_reception_audit import audit
+from dsm_reception_photos import category as photo_category, enrich as enrich_photos, IMAGE_EXTENSIONS
 
 TASKS = {}
 ERRORS = {}
 ATTEMPTS = {}
 TTL = 300
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
     'handover': ('Proces-verbal predare-primire', ('minutes_of_handing_over_and_receipt_car', 'vehicle_handover', 'handover_protocol', 'delivery_reception', 'proces verbal de predare primire autovehicul')),
-    'estimate': ('Deviz estimativ', ('detailed_estimate', 'service_offer', 'estimated_budget', 'estimate', 'deviz estimativ')),
     'work_order': ('Comandă de lucru', ('work_order_form', 'service_order', 'work_order', 'working_order', 'repair_order', 'comanda de lucru')),
 }
 
@@ -48,7 +48,7 @@ def classify(row):
                'Acord GDPR lipsă' if gdpr_state == 'missing' else 'Stare GDPR neconfirmată'))
     for key, (label, aliases) in DOCUMENTS.items():
         # DSM currently returns unprefixed codes; older versions include the
-        # transaction kind. Never let a final/additional estimate approve the initial estimate.
+        # transaction kind. Signatures from another document type never approve this order.
         match = []
         for document, evidence in native.items():
             document = str(document)
@@ -67,23 +67,27 @@ def classify(row):
             detail='Semnat în DSM' if signed else 'PDF existent; semnătură de verificat' if saved else
                    'Trimis, dar semnătura nu este confirmată' if match else
                    'Document semnat negăsit pe deviz' if gallery_known else 'Documente neconfirmate'))
-    image_ext = {'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'}
-    images = [p for p in pictures if str(p.get('extension', '')).lower() in image_ext]
-    odo = any(normalized(p.get('picture_type', '')) in {'odometer', 'mileage', 'kilometraj'} for p in images)
+    images = [p for p in pictures if str(p.get('extension', '')).lower() in IMAGE_EXTENSIONS]
+    categories = [photo_category(row['id'], p, row.get('photo_evidence')) for p in images]
+    odo = any(kind == 'km' for kind, source in categories)
     km = 'ok' if odo else 'review' if images or not gallery_known else 'missing'
     checks.append(dict(key='km', label='Poză kilometraj', state=km,
-        detail='Fotografie etichetată kilometraj în DSM' if odo else 'Fotografii existente, kilometraj de verificat' if images else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
-    other = [p for p in images if normalized(p.get('picture_type', '')) not in {'odometer', 'mileage', 'kilometraj'}]
-    for angle, label, aliases in [
-        ('front', 'Fotografie unghi față', {'front', 'car front', 'vehicle front', 'front angle',
-            'front left', 'front right', 'car front left', 'car front right', 'fata', 'unghi fata', 'fata stanga', 'fata dreapta'}),
-        ('rear', 'Fotografie unghi spate', {'rear', 'back', 'car rear', 'vehicle rear', 'rear angle',
-            'rear left', 'rear right', 'car rear left', 'car rear right', 'spate', 'unghi spate', 'spate stanga', 'spate dreapta'}),
-    ]:
-        tagged = any(normalized(p.get('picture_type', '')) in aliases for p in other)
+        detail=('Fotografie verificată vizual în galeria DSM' if ('km', 'visual') in categories else 'Fotografie etichetată kilometraj în DSM') if odo else 'Fotografii existente, kilometraj de verificat' if images else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+    other = [kind for kind, source in categories if kind != 'km']
+    for angle, label in [('front', 'Fotografie unghi față'), ('rear', 'Fotografie unghi spate')]:
+        tagged = any(kind == angle for kind, source in categories)
         status = 'ok' if tagged else 'review' if other or not gallery_known else 'missing'
         checks.append(dict(key=angle, label=label, state=status,
-            detail='Fotografie etichetată în DSM' if tagged else 'Fotografii existente; unghiul trebuie verificat vizual în DSM' if other else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+            detail=('Fotografie verificată vizual în galeria DSM' if (angle, 'visual') in categories else 'Fotografie etichetată în DSM') if tagged else 'Fotografii existente; unghiul trebuie verificat vizual în DSM' if other else 'Fotografie lipsă' if gallery_known else 'Galerie neconfirmată'))
+    from pre_arrival_policy import saved_date
+    itp = row.get('itp') or {}
+    raw_date = str(itp.get('value') or '').strip()
+    parsed = saved_date(raw_date)
+    empty = not raw_date or raw_date.startswith('0000-00-00')
+    itp_state = 'review' if itp.get('known') is not True else 'ok' if parsed else 'missing' if empty else 'review'
+    checks.append(dict(key='itp', label='Data expirării ITP', state=itp_state,
+        detail='Completată în Date Mașină: '+parsed.strftime('%d.%m.%Y') if itp_state == 'ok' else
+               'Data ITP nu este completată în Date Mașină' if itp_state == 'missing' else 'Data ITP nu a putut fi confirmată în Date Mașină'))
     missing = [c['label'] for c in checks if c['state'] == 'missing']
     review = [c['label'] for c in checks if c['state'] in {'review', 'registered'}]
     return {k: row.get(k) for k in ('id', 'code', 'registration', 'opened_at')} | {
@@ -114,6 +118,7 @@ async def refresh(root):
         raw = await audit()
         if raw.get('errors'):
             raise ValueError('Unele devize nu au putut fi citite. Ultimul raport complet este păstrat.')
+        await enrich_photos(raw['rows'], root)
         rows = [classify(r) for r in raw['rows']]
         report = {'schema_version': SCHEMA_VERSION, 'checked_at': raw['checked_at'], 'rows': rows, 'errors': [],
                   'counts': {**{s: sum(r['status'] == s for r in rows) for s in ('missing', 'review', 'complete')},

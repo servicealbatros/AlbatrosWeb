@@ -105,7 +105,7 @@
         if (details.open) expanded.add(String(row.id)); else expanded.delete(String(row.id));
       });
       const groups = node('div', '', 'check-groups');
-      groups.append(checksGroup('Documente și semnături', checks.filter(check => !photoKeys.has(check.key)), 'file'), checksGroup('Fotografii de recepție', checks.filter(check => photoKeys.has(check.key)), 'camera'));
+      groups.append(checksGroup('Documente și semnături', checks.filter(check => !photoKeys.has(check.key) && check.key !== 'itp'), 'file'), checksGroup('Fotografii de recepție', checks.filter(check => photoKeys.has(check.key)), 'camera'), checksGroup('Date mașină', checks.filter(check => check.key === 'itp'), 'car'));
       details.append(node('summary', 'Vezi toate verificările fișei'), groups); box.append(details); root.append(box);
     }
   }

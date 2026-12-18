@@ -12,7 +12,7 @@ import dsm_reception_review as review
 class ChecklistTests(unittest.TestCase):
     def row(self, **updates):
         value = dict(id='123', code='PHDEV-TEST', registration='B101TST', gdpr='signed',
-            gdpr_file_present=True, pictures=[], document_states={})
+            gdpr_file_present=True, pictures=[], document_states={}, itp={'known': True, 'value': '2027-01-30'})
         value.update(updates)
         return value
 
@@ -41,16 +41,16 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual({c['state'] for c in result['checks'] if c['key'] in {'front', 'rear'}}, {'review'})
 
     def test_other_transaction_signature_does_not_approve_current_order(self):
-        result = review.classify(self.row(document_states={'1_service_offer': 'signed'}))
-        self.assertIn('Deviz estimativ', result['missing'])
+        result = review.classify(self.row(document_states={'1_vehicle_handover': 'signed'}))
+        self.assertIn('Proces-verbal predare-primire', result['missing'])
 
     def test_current_dsm_document_codes_and_final_estimate_are_distinct(self):
         states = {k: 'complete' for k in ['minutes_of_handing_over_and_receipt_car', 'detailed_estimate', 'work_order_form']}
         result = review.classify(self.row(document_states=states))
-        for key in ['handover', 'estimate', 'work_order']:
+        for key in ['handover', 'work_order']:
             self.assertEqual(next(c['state'] for c in result['checks'] if c['key'] == key), 'ok')
         result = review.classify(self.row(document_states={'rar_estimate': 'complete', 'detailed_estimate_additional': 'complete'}))
-        self.assertIn('Deviz estimativ', result['missing'])
+        self.assertNotIn('estimate', {c['key'] for c in result['checks']})
 
     def test_empty_gallery_and_unknown_gallery_are_different(self):
         missing = review.classify(self.row())
@@ -63,6 +63,35 @@ class ChecklistTests(unittest.TestCase):
         result = review.classify(self.row(gdpr='file_requires_signature_review'))
         self.assertNotIn('Acord GDPR', result['missing'])
         self.assertIn('Acord GDPR', result['review'])
+
+    def test_complete_reception_does_not_require_estimate_signature_but_flags_only_missing_itp(self):
+        from dsm_reception_photos import fingerprint
+        pictures = [dict(id=str(i), extension='jpg', picture_type=tag, url='/image/'+str(i))
+                    for i, tag in [(1, ''), (2, ''), (3, 'odometer')]]
+        data = self.row(pictures=pictures, document_states={
+            'minutes_of_handing_over_and_receipt_car': 'complete', 'work_order_form': 'complete'},
+            itp={'known': True, 'value': None})
+        data['photo_evidence'] = {fingerprint(data['id'], p): {'category': kind, 'confidence': 'high'}
+                                  for p, kind in zip(pictures, ['rear', 'front'])}
+        result = review.classify(data)
+        self.assertEqual(result['missing'], ['Data expirării ITP'])
+        self.assertEqual(result['review'], [])
+        self.assertEqual({c['state'] for c in result['checks'] if c['key'] != 'itp'}, {'ok'})
+        self.assertNotIn('estimate', {c['key'] for c in result['checks']})
+        data['itp']['value'] = '2027-01-30'
+        self.assertEqual(review.classify(data)['status'], 'complete')
+        data['itp'] = {'known': False}
+        self.assertEqual(review.classify(data)['missing'], [])
+        self.assertEqual(review.classify(data)['review'], ['Data expirării ITP'])
+
+    def test_invalid_or_unreadable_itp_is_not_a_confirmed_missing_date(self):
+        for itp, expected in [({'known': True, 'value': '0000-00-00'}, 'missing'),
+                              ({'known': True, 'value': 'not a date'}, 'review'),
+                              ({'known': True, 'value': '2027-02-31'}, 'review'),
+                              ({'known': False, 'value': ''}, 'review')]:
+            with self.subTest(itp=itp):
+                check = next(c for c in review.classify(self.row(itp=itp))['checks'] if c['key'] == 'itp')
+                self.assertEqual(check['state'], expected)
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):

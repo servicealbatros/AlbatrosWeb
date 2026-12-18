@@ -216,5 +216,15 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['changed_request_ids'],[2])
         with connection(self.db) as c:self.assertEqual(c.execute('SELECT status FROM service_requests WHERE id=2').fetchone()[0],'rezolvat')
 
+    def test_archived_documents_are_not_polled_as_active_links_and_restore_reenables_reading(self):
+        from dsm_accepted_offers import linked_ids
+        from request_archive_policy import schema
+        self.assertIn('100',linked_ids(self.db))
+        with connection(self.db) as c:
+            schema(c);c.execute('INSERT INTO request_archive(request_id) VALUES(1)')
+        self.assertNotIn('100',linked_ids(self.db))
+        with connection(self.db) as c:c.execute('DELETE FROM request_archive WHERE request_id=1')
+        self.assertIn('100',linked_ids(self.db))
+
 
 if __name__=='__main__':unittest.main()

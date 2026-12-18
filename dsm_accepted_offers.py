@@ -179,9 +179,11 @@ def init_links(conn):
 def linked_ids(db_path):
     with connection(db_path) as conn:
         init_links(conn)
-        ids={r[0] for r in conn.execute('SELECT transaction_id FROM dsm_accepted_offer_links')}
+        # Archived links do not force historical documents into the active scan.
+        active=" WHERE request_id NOT IN (SELECT request_id FROM request_archive)" if conn.execute("SELECT 1 FROM sqlite_master WHERE name='request_archive'").fetchone() else ''
+        ids={r[0] for r in conn.execute('SELECT transaction_id FROM dsm_accepted_offer_links'+active)}
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='dsm_request_document_links'").fetchone():
-            ids.update(r[0] for r in conn.execute('SELECT document_id FROM dsm_request_document_links'))
+            ids.update(r[0] for r in conn.execute('SELECT document_id FROM dsm_request_document_links'+active))
         return sorted(ids)
 
 

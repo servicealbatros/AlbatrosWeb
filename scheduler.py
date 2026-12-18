@@ -754,33 +754,34 @@ def dismiss_yard_order(db_path: Path, yard_order_id: int) -> bool:
 
 
 def accepted_requests(db_path: Path) -> list[dict]:
+    """Only accepted, unscheduled work; review documents stay in Dashboard."""
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         archived = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_archive'").fetchone()
         archive_filter = "AND NOT EXISTS (SELECT 1 FROM request_archive ar WHERE ar.request_id=r.id)" if archived else ""
-        review_filter = "0"
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='dsm_accepted_offer_links'").fetchone():
-            review_filter = """LOWER(TRIM(COALESCE(r.status,'')))='ofertat'
-                AND r.source='dsm_accepted_offer' AND EXISTS (
-                  SELECT 1 FROM dsm_accepted_offer_links l WHERE l.request_id=r.id
-                    AND l.eligibility='offered' AND json_extract(l.payload_json,'$.queue_stage')='open_order_review'
-                    AND json_array_length(l.payload_json,'$.order_ids')>0)"""
         rows = conn.execute("""
             SELECT r.* FROM service_requests r
-            WHERE (LOWER(TRIM(COALESCE(r.status,''))) = 'acceptat' OR (""" + review_filter + """))
+            WHERE LOWER(TRIM(COALESCE(r.status,''))) = 'acceptat'
               AND NOT EXISTS (
                 SELECT 1 FROM scheduler_appointments a
-                WHERE a.request_id=r.id AND a.status!='anulat'
+                WHERE a.request_id=r.id AND LOWER(TRIM(COALESCE(a.status,'')))!='anulat'
               )
             """ + archive_filter + """
             ORDER BY CASE WHEN LOWER(COALESCE(r.priority,''))='urgent' THEN 0 ELSE 1 END,r.id DESC
         """).fetchall()
         result = [dict(row) for row in rows]
     from dsm_accepted_offers import dashboard_dates, offer_record
+    waiting = []
     for row in result:
         if row.get('source') == 'dsm_accepted_offer':
-            row.update(dashboard_dates(offer_record(db_path, row['id'])))
-    return result
+            record = offer_record(db_path, row['id'])
+            row.update(dashboard_dates(record))
+            # A stale request status must not override current DSM evidence.
+            if (not record or record.get('eligibility') != 'accepted'
+                    or not row['dsm_signature_confirmed'] or row['dsm_requires_review']):
+                continue
+        waiting.append(row)
+    return waiting
 
 
 def cancel_waiting_request(db_path: Path, request_id: int) -> dict:

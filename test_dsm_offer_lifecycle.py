@@ -82,12 +82,11 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.quote['sms_or_qrcode_sended'] = {}
         return self.converted_item()
 
-    def test_review_order_is_visible_without_being_accepted_or_bookable(self):
+    def test_review_order_stays_in_dashboard_but_not_scheduling_queue_until_signed(self):
         data = self.review_item()
         ident = apply_snapshot(self.db, [data], include_unconfirmed=True)['request_ids'][0]
-        waiting = accepted_requests(self.db)
-        self.assertEqual(len(waiting), 1)
-        row = waiting[0]
+        self.assertEqual(accepted_requests(self.db), [])
+        row = {**request_by_id(self.db, ident), **dashboard_dates(offer_record(self.db, ident))}
         self.assertEqual(row['id'], ident)
         self.assertEqual(row['status'], 'ofertat')
         self.assertTrue(row['dsm_requires_review'])
@@ -97,7 +96,8 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             require_valid_for_booking(self.db, row)
         apply_snapshot(self.db, [data], include_unconfirmed=True)
-        self.assertEqual([r['id'] for r in accepted_requests(self.db)], [ident])
+        self.assertEqual(accepted_requests(self.db), [])
+        self.assertEqual(request_by_id(self.db, ident)['status'], 'ofertat')
         self.quote['sms_or_qrcode_sended'] = {'service_offer': 'signed'}
         apply_snapshot(self.db, [self.converted_item()], include_unconfirmed=True)
         row = accepted_requests(self.db)[0]
@@ -128,7 +128,7 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
             apply_snapshot(self.db, [{**data, 'reason': reason}], include_unconfirmed=True)
             self.assertEqual(accepted_requests(self.db), [])
 
-    def test_review_queue_does_not_hide_waiting_work_after_forty_cards(self):
+    def test_many_review_documents_remain_in_dashboard_without_filling_scheduling_queue(self):
         data = self.review_item()
         rows = []
         for i in range(1,46):
@@ -137,7 +137,9 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
             row['detail'].update(transaction_id=str(i), document_code=row['code'], document_type='2', order_ids=[str(i)], order_codes=[row['code']])
             rows.append(row)
         ids = apply_snapshot(self.db, rows, include_unconfirmed=True)['request_ids']
-        self.assertEqual({r['id'] for r in accepted_requests(self.db)}, set(ids))
+        self.assertEqual(len(ids), 45)
+        self.assertTrue(all(request_by_id(self.db, ident)['status'] == 'ofertat' for ident in ids))
+        self.assertEqual(accepted_requests(self.db), [])
 
     async def test_hourly_sync_enables_review_orders_and_persists_setting(self):
         self.assertTrue(state(self.temp.name)['include_open_orders_for_review'])
@@ -145,12 +147,44 @@ class OfferLifecycleTests(unittest.IsolatedAsyncioTestCase):
              patch('dsm_billing_sync.reconcile_billed_requests', AsyncMock(return_value={})):
             result = await synchronize(self.db, self.temp.name)
         self.assertTrue(result['ok'])
-        self.assertTrue(accepted_requests(self.db)[0]['dsm_requires_review'])
+        self.assertEqual(accepted_requests(self.db), [])
+        with connection(self.db) as conn:
+            ident = conn.execute('SELECT id FROM service_requests').fetchone()[0]
+        self.assertTrue(dashboard_dates(offer_record(self.db, ident))['dsm_requires_review'])
         info = state(self.temp.name)
         self.assertEqual(info['interval_hours'], 1)
         info['include_open_orders_for_review'] = False
         save_state(self.temp.name, info)
         self.assertFalse(state(self.temp.name)['include_open_orders_for_review'])
+
+    def test_stale_accepted_status_cannot_override_unsigned_or_closed_dsm_evidence(self):
+        ident = apply_snapshot(self.db, [item()])['request_ids'][0]
+        for signature, eligibility in [('', 'accepted'), ('sent', 'accepted'),
+                                       ('signed', 'scheduled'), ('signed', 'closed'),
+                                       ('signed', 'offered'), ('signed', 'converted')]:
+            with self.subTest(signature=signature, eligibility=eligibility):
+                with connection(self.db) as conn:
+                    conn.execute('UPDATE dsm_accepted_offer_links SET signature_state=?,eligibility=? WHERE request_id=?',
+                                 (signature, eligibility, ident))
+                self.assertEqual(accepted_requests(self.db), [])
+                self.assertEqual(request_by_id(self.db, ident)['status'], 'acceptat')
+        with connection(self.db) as conn:
+            conn.execute('DELETE FROM dsm_accepted_offer_links WHERE request_id=?', (ident,))
+        self.assertEqual(accepted_requests(self.db), [])
+
+    def test_booked_and_completed_work_stays_out_but_cancelled_booking_allows_rescheduling(self):
+        ident = apply_snapshot(self.db, [item()])['request_ids'][0]
+        with connection(self.db) as conn:
+            conn.execute("INSERT INTO scheduler_appointments (request_id,start_at,end_at,estimated_hours,operations) VALUES (?,'2026-01-02T08:30','2026-01-02T09:30',1,'Test work')", (ident,))
+        for status in ['programat', 'finalizat', 'anulat', ' FINALIZAT ']:
+            with self.subTest(status=status):
+                with connection(self.db) as conn:
+                    conn.execute('UPDATE scheduler_appointments SET status=? WHERE request_id=?', (status, ident))
+                self.assertEqual([r['id'] for r in accepted_requests(self.db)], [ident] if status == 'anulat' else [])
+        # Another work on the same car must never hide this accepted offer.
+        with connection(self.db) as conn:
+            conn.execute("UPDATE scheduler_appointments SET request_id=NULL,status='finalizat',registration='B100TST'")
+        self.assertEqual([r['id'] for r in accepted_requests(self.db)], [ident])
 
     def test_previous_verified_signature_survives_conversion_but_not_explicit_revocation(self):
         ident = apply_snapshot(self.db, [item()])['request_ids'][0]

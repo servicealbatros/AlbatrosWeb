@@ -29,9 +29,14 @@ class MechanicSplitCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await app._route_mechanic_message('40700100004','Gata'))
         self.assertIsNotNone(app._pending_mechanic_reference(self.tech['id'],'40700100004'))
         self.assertTrue(await app._route_mechanic_message('40700100004','B107TST'))
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+        self.assertIn('strângerea roților',app.send_whatsapp_text.call_args.args[1])
+        from mechanic_completion import pending_for_sender
+        check = pending_for_sender(self.db,'40700100004',self.tech['id'])[0]
+        self.assertTrue(await app._route_mechanic_message('40700100004',f"CONFIRM V-{check['id']}"))
         self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'finalizat')
         self.assertIsNone(app._pending_mechanic_reference(self.tech['id'],'40700100004'))
-        self.assertIn('finalizată',app.send_whatsapp_text.call_args.args[1])
+        self.assertIn('GATA',app.send_whatsapp_text.call_args.args[1])
 
     async def test_ready_overrides_pending_delay_and_clears_old_delay(self):
         app._record_mechanic_message(self.tech['id'],'40700100004','Intarziere B107TST',self.booking['id'],'delay','awaiting_duration')
@@ -61,7 +66,8 @@ class MechanicSplitCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_legacy_missing_reference_command_can_resume(self):
         app._record_mechanic_message(self.tech['id'],'40700100004','Gata',None,'delay_missing_reference','needs_review')
         self.assertTrue(await app._route_mechanic_message('40700100004','B107TST'))
-        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'finalizat')
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+        self.assertIn('strângerea roților',app.send_whatsapp_text.call_args.args[1])
 
 
     async def test_started_then_app_reference_marks_in_progress(self):

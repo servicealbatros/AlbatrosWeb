@@ -18,6 +18,8 @@ def connection(db):
 
 
 def schema(conn):
+    from mechanic_completion import schema as completion_schema
+    completion_schema(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS vehicle_ready_inspections (
         appointment_id INTEGER PRIMARY KEY, actor TEXT NOT NULL, engineer_name TEXT NOT NULL,
         verified INTEGER NOT NULL, fingerprint TEXT NOT NULL, verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
@@ -79,6 +81,9 @@ def candidates(conn, appointment_id=None):
                    FROM scheduler_mechanic_messages WHERE action='completed' GROUP BY appointment_id) f
                    ON f.appointment_id=a.id
         WHERE a.status='finalizat' AND COALESCE(a.source,'')!='yard_capacity_exercise'
+        AND NOT EXISTS(SELECT 1 FROM scheduler_completion_checks c
+                       WHERE c.appointment_id=a.id AND c.status!='confirmed'
+                         AND c.id=(SELECT MAX(h.id) FROM scheduler_completion_checks h WHERE h.appointment_id=a.id))
         AND ''' + scope + '''
         ORDER BY a.end_at DESC,a.id DESC''', params).fetchall()
 

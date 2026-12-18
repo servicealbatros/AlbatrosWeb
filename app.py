@@ -9729,6 +9729,50 @@ def _supersede_mechanic_reference(technician_id: int, sender: str) -> None:
             (technician_id, _conversation_digits(sender)))
 
 
+async def _route_mechanic_completion_reply(sender: str, body: str, technician: dict | None, beta_test: bool) -> bool:
+    if not technician and not beta_test:
+        return False
+    from mechanic_completion import confirmation_id, confirm_check, pending_for_sender, question
+    ident = confirmation_id(body)
+    technician_id = int(technician['id']) if technician else None
+    digits = _conversation_digits(sender)
+    if ident is not None:
+        try:
+            result = confirm_check(DB_PATH, ident, digits, body, technician_id, beta_test)
+        except ValueError as exc:
+            await send_whatsapp_text(sender, str(exc))
+            return True
+        if result['status'] == 'confirmed':
+            row = result['appointment']
+            _log_mechanic_message_for_request(sender, body, row)
+            await send_whatsapp_text(sender,
+                f"Verificările strângerii roților și pieselor/prinderilor au fost confirmate. "
+                f"Am marcat {row.get('registration') or ''} · {row.get('job_number') or ''} GATA. "
+                'Urmează verificarea inginerului. Clientul nu a fost notificat automat.')
+        else:
+            await send_whatsapp_text(sender,
+                'Această confirmare a expirat, a fost deja folosită sau programarea s-a schimbat. '
+                'Nu am finalizat nicio altă lucrare. Dacă mai trebuie finalizată, trimite din nou codul APP/devizului urmat de GATA.')
+        return True
+    answer = _normalize_mechanic_text(body).strip(' .!')
+    if answer in {'da', 'nu', 'confirm', 'am verificat', 'verificat', 'ok', 'nu am verificat', 'inca nu'} or re.match(
+            r'^(?:nu\s+)?(?:confirm|am verificat|verificat)\b', answer):
+        checks = pending_for_sender(DB_PATH, digits, technician_id)
+        if checks:
+            if not all(check['fresh'] for check in checks):
+                message = 'O confirmare a expirat. Trimite din nou codul APP/devizului urmat de GATA, apoi efectuează și confirmă verificările cerute.'
+            elif len(checks) == 1:
+                message = question(checks[0], checks[0])
+            else:
+                message = ('Ai mai multe mașini în așteptarea verificării. După verificarea roților și a pieselor/prinderilor, '
+                           'confirmă separat codul mașinii corecte:\n' + '\n'.join(
+                               f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
+                               for check in checks))
+            await send_whatsapp_text(sender, message)
+            return True
+    return False
+
+
 async def _route_mechanic_message(sender: str, body: str) -> bool:
     normalized = _normalize_text(body)
     job_reference = _extract_mechanic_job_reference(body)
@@ -9752,6 +9796,8 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
             f"Constatarea #{finding_id} a fost păstrată pentru recepție. "
             + (f"Mașina: {related.get('registration') or related.get('job_number')}. " if related else 'Recepția trebuie să asocieze mașina înainte de trimitere. ')
             + 'Clientul va primi mesajul numai după verificarea și trimiterea de către recepție.')
+        return True
+    if await _route_mechanic_completion_reply(sender, body, technician, beta_test):
         return True
     appointment = None
     staff_command = _looks_like_mechanic_delay(body) or bool(re.search(r'\b(gata|terminat|finalizat|pornit|pornita|inceput|inceputa)\b', normalized))
@@ -9893,17 +9939,18 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
             f"Au fost decalate {result.get('shifted_count', 0)} programări; mesajele clienților așteaptă verificarea consilierului.",
         )
         return True
-    if re.search(r"\b(gata|terminat|finalizat)\b", normalized):
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("UPDATE scheduler_appointments SET status='finalizat',completion_note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (body, appointment_id))
-            conn.execute("UPDATE scheduler_mechanic_messages SET status='resolved_completed',updated_at=CURRENT_TIMESTAMP WHERE appointment_id=? AND status='awaiting_duration'", (appointment_id,))
-            conn.execute("UPDATE scheduler_notifications SET status='superseded',auto_send_after=NULL WHERE appointment_id=? AND status IN ('pending_review','failed')", (appointment_id,))
-            conn.commit()
-        _record_mechanic_message(int(technician["id"]), sender, body, appointment_id, "completed", "processed")
-        await send_whatsapp_text(
-            sender,
-            f"Am marcat programarea {label} ca finalizată. Clientul nu a fost notificat automat.",
-        )
+    if re.search(r"\b(gata|terminat|finalizat)\b", normalized) and not re.search(
+            r'\bnu(?:\s+\w+){0,3}\s+(?:gata|terminat|finalizat)\b', _normalize_mechanic_text(body)):
+        from mechanic_completion import request_check, question
+        try:
+            result = request_check(DB_PATH, appointment_id, int(technician['id']),
+                                   _conversation_digits(sender), body, beta_test)
+        except ValueError as exc:
+            await send_whatsapp_text(sender, str(exc))
+            return True
+        await send_whatsapp_text(sender, question(result['check'], result['appointment'])
+                                 if result['status'] == 'pending' else
+                                 f'Programarea {label} este deja finalizată. Nu am creat o nouă finalizare.')
         return True
     if re.search(r"\b(pornit|pornita|inceput|inceputa)\b", normalized):
         with sqlite3.connect(DB_PATH) as conn:

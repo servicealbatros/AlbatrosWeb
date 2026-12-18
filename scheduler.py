@@ -216,6 +216,8 @@ def init_scheduler_db(db_path: Path) -> None:
         if "is_beta_test" not in mechanic_columns:
             conn.execute("ALTER TABLE scheduler_mechanic_messages ADD COLUMN is_beta_test INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mechanic_messages_sender ON scheduler_mechanic_messages(sender,status,created_at)")
+        from mechanic_completion import schema as completion_schema
+        completion_schema(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS dashboard_yard_orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -480,7 +482,11 @@ def list_appointments(db_path: Path, start: str, end: str) -> list[dict]:
             SELECT a.*,t.name technician_name,t.color technician_color,
                    EXISTS(SELECT 1 FROM scheduler_mechanic_messages m
                           WHERE m.appointment_id=a.id AND m.action='delay'
-                            AND m.status IN ('awaiting_duration','needs_review')) AS delay_reported
+                            AND m.status IN ('awaiting_duration','needs_review')) AS delay_reported,
+                   EXISTS(SELECT 1 FROM scheduler_completion_checks c
+                          WHERE c.appointment_id=a.id AND c.status!='confirmed'
+                            AND c.id=(SELECT MAX(h.id) FROM scheduler_completion_checks h
+                                      WHERE h.appointment_id=a.id)) AS completion_check_pending
             FROM scheduler_appointments a
             LEFT JOIN scheduler_technicians t ON t.id=a.technician_id
             WHERE a.end_at>? AND a.start_at<? AND a.status!='anulat'

@@ -1736,6 +1736,8 @@ def _remember_last_sent_offer(phone: str, request_id: int, product: dict, tech: 
     digits = re.sub(r"\D", "", str(phone or ""))
     if not digits:
         return
+    from dsm_offer_queue import remember_sent
+    remember_sent(DB_PATH,request_id)
     data = _load_last_sent_offers()
     data[digits] = {
         "request_id": request_id,
@@ -3975,8 +3977,9 @@ def requests():
     rows = [row for row in rows if int(row["id"]) not in archived_ids]
     from request_revisions import metadata as revision_metadata
     revision_links=revision_metadata(DB_PATH)
-    from dsm_offer_queue import projections,decorate
+    from dsm_offer_queue import projections,decorate,queue_dates,membership
     queue_progress=projections(DB_PATH)
+    native_dates,sent_dates,document_bindings=queue_dates(DB_PATH)
     locally_sent={int(r['request_id']) for r in _load_last_sent_offers().values()
                   if str(r.get('request_id') or '').isdigit()}
 
@@ -4032,6 +4035,9 @@ def requests():
         )
         item=decorate(item,imported_offer if item.get('source')=='dsm_accepted_offer' else None,queue_progress.get(int(req_id)),
                       local_offer=int(req_id) in locally_sent or bool(offer_draft))
+        item=membership(item,imported_offer if item.get('source')=='dsm_accepted_offer' else None,
+                        queue_progress.get(int(req_id)),native_dates.get(int(req_id)),sent_dates.get(int(req_id)),
+                        binding=document_bindings.get(int(req_id)))
         result.append(item)
 
     if status_map_changed:

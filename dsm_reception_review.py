@@ -14,7 +14,7 @@ TASKS = {}
 ERRORS = {}
 ATTEMPTS = {}
 TTL = 300
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SIGNED = {'signed', 'complete', 'completed'}
 DOCUMENTS = {
     'handover': ('Proces-verbal predare-primire', ('minutes_of_handing_over_and_receipt_car', 'vehicle_handover', 'handover_protocol', 'delivery_reception', 'proces verbal de predare primire autovehicul')),
@@ -92,6 +92,7 @@ def classify(row):
     review = [c['label'] for c in checks if c['state'] in {'review', 'registered'}]
     return {k: row.get(k) for k in ('id', 'code', 'registration', 'opened_at')} | {
         'checks': checks, 'missing': missing, 'review': review,
+        'photo_read_error_types': sorted({e['error_type'] for e in (row.get('photo_evidence') or {}).values() if e.get('error_type')}),
         'status': 'missing' if missing else 'review' if review else 'complete',
         'dsm_url': 'https://s.servicemanager.q-service.ro/special/transaction/index/'+str(row['id'])}
 

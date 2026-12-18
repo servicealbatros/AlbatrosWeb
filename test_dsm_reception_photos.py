@@ -35,6 +35,8 @@ class PhotoEvidenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(photos.category('124', row['pictures'][0], row['photo_evidence']), ('', ''))
             changed = deepcopy(row['pictures'][0]); changed['uid'] = 'version-b'
             self.assertEqual(photos.category('123', changed, row['photo_evidence']), ('', ''))
+            delivery = deepcopy(row['pictures'][0]); delivery['url'] = '/pictures/8?delivery=renewed'
+            self.assertEqual(photos.category('123', delivery, row['photo_evidence']), ('rear', 'visual'))
             await photos.enrich([], root)
             self.assertEqual(json.loads((Path(root)/'dsm_reception_photo_evidence.json').read_text()), {})
 

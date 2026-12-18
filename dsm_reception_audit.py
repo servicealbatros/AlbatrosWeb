@@ -54,8 +54,7 @@ async def audit(include_thumbnails=False):
                   if(!c.ok||c.url.includes('/login'))throw Error('Car unavailable');
                   const car=await c.json();
                   if(!h.car_body_series||String(car.car_body_series||'').trim().toUpperCase()!==String(h.car_body_series).trim().toUpperCase())throw Error('Car mismatch');
-                  if(!Object.hasOwn(car,'car_itp_expires_date'))throw Error('ITP field unavailable');
-                  itp={known:true,value:car.car_itp_expires_date};
+                  itp={known:true,value:car.car_itp_expires_date??null};
                 }catch(_){itp={known:false};}
               }
               if(__THUMBNAILS__ && Array.isArray(p.pictures)){

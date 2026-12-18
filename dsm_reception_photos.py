@@ -31,8 +31,9 @@ def normalized(value):
 
 def fingerprint(order_id, picture):
     # Bind evidence to this order and the exact native image version, never a plate.
-    fields = [str(order_id)] + [str(picture.get(k) or '') for k in
-        ('id', 'uid', 'url', 'picture', 'extension', 'picture_type', 'record_insert__datetime')]
+    # Delivery URLs may change on each DSM read; native file IDs/versions do not.
+    fields = ['v2', str(order_id)] + [str(picture.get(k) or '') for k in
+        ('id', 'uid', 'picture', 'extension', 'picture_type', 'record_insert__datetime')]
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -65,7 +66,7 @@ async def read_images(order_id, selected):
           const u=new URL(picture.url,location.origin);
           if(u.origin!==location.origin||u.username||u.password)throw Error('Origine imagine nepermisa');
           const response=await fetch(u.href,{credentials:'same-origin',signal:AbortSignal.timeout(12000)}),mime=(response.headers.get('content-type')||'').split(';')[0];
-          if(!response.ok||new URL(response.url).origin!==location.origin||!['image/jpeg','image/png','image/webp','image/gif'].includes(mime))throw Error('Format indisponibil');
+          if(!response.ok||!['image/jpeg','image/png','image/webp','image/gif'].includes(mime))throw Error('Format indisponibil');
           const bytes=new Uint8Array(await response.arrayBuffer());if(!bytes.length||bytes.length>1000000)throw Error('Imagine prea mare');
           let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));
           result.push({picture:Object.fromEntries(['id','uid','url','picture','extension','picture_type','record_insert__datetime'].map(k=>[k,picture[k]])),data:'data:'+mime+';base64,'+btoa(binary)});
@@ -90,7 +91,7 @@ def inspect_image(data):
                 'Use high only if the required view is actually visible. Do not read or return any '
                 'registration, VIN, mileage value, personal details, or other text.')},
             {'type': 'input_image', 'image_url': data, 'detail': 'high'},
-        ]}], max_output_tokens=800)
+        ]}], max_output_tokens=2048)
     item = parse_json(result.output_text)
     if not isinstance(item, dict) or item.get('category') not in CATEGORIES or item.get('confidence') not in {'high', 'low'}:
         raise ValueError('Clasificare foto neconfirmată.')
@@ -122,11 +123,13 @@ async def enrich(rows, root):
         if pending:
             async with limit:
                 for p in pending:
-                    cache[fingerprint(row['id'], p)] = {'category': 'unclear', 'confidence': 'low', 'retry_at': time.time()+3600}
+                    cache[fingerprint(row['id'], p)] = {'category': 'unclear', 'confidence': 'low', 'error_type': 'ImageUnavailable', 'retry_at': time.time()+3600}
                 try:
                     images = await read_images(row['id'], [p['id'] for p in pending])
-                except Exception:
+                except Exception as exc:
                     images = []
+                    for p in pending:
+                        cache[fingerprint(row['id'], p)]['error_type'] = type(exc).__name__
                 current = {fingerprint(row['id'], p) for p in pending}
                 for image in images if isinstance(images, list) else []:
                     key = fingerprint(row['id'], image.get('picture') or {})
@@ -134,8 +137,8 @@ async def enrich(rows, root):
                         continue
                     try:
                         cache[key] = await asyncio.to_thread(inspect_image, image['data'])
-                    except Exception:
-                        cache[key] = {'category': 'unclear', 'confidence': 'low', 'retry_at': time.time()+3600}
+                    except Exception as exc:
+                        cache[key] = {'category': 'unclear', 'confidence': 'low', 'error_type': type(exc).__name__, 'retry_at': time.time()+3600}
         row['photo_evidence'] = {fingerprint(row['id'], p): cache[fingerprint(row['id'], p)]
                                  for p in candidates if fingerprint(row['id'], p) in cache}
 

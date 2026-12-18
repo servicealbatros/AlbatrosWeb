@@ -31,7 +31,7 @@ def bindings(conn,request_id=None):
     requests={r['id']:dict(r) for r in conn.execute(f'SELECT r.* FROM service_requests r WHERE 1=1 {hidden}')
               if status(r['status']) not in TERMINAL and (request_id is None or r['id']==request_id)}
     found={}
-    for table,column in (('dsm_accepted_offer_links','transaction_id'),('dsm_booking_approvals','offer_id')):
+    for table,column in (('dsm_accepted_offer_links','transaction_id'),('dsm_booking_approvals','offer_id'),('dsm_request_document_links','document_id')):
         if table not in tables:continue
         for link in conn.execute(f'SELECT request_id,{column} AS document_id,payload_json FROM {table}'):
             row=requests.get(link['request_id'])
@@ -44,6 +44,8 @@ def bindings(conn,request_id=None):
             if not ident.isdigit() or kind not in {'1','2'} or not code:continue
             binding=dict(request_id=row['id'],document_id=ident,document_code=code,document_type=kind,
                 request_case=row.get('session_id'),request_operations=row.get('symptom'),
+                request_registration=re.sub('[^A-Z0-9]','',str(row.get('registration') or '').upper()),
+                binding_basis=data.get('binding_basis') or 'native_document_link',
                 request_status=row['status'],vin=vin(row.get('vin')),stored_vin=vin(data.get('vin')),
                 car_id=str(data.get('dsm_car_id') or data.get('car_id') or ''),
                 order_ids=sorted({str(i) for i in data.get('order_ids',[]) if str(i).isdigit()}))
@@ -58,6 +60,65 @@ def bindings(conn,request_id=None):
         item['order_ids']=sorted({i for r in values for i in r['order_ids']})
         result.append(item)
     return result
+
+
+def legacy_yard_cases(conn):
+    conn.row_factory=sqlite3.Row
+    tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'service_requests' not in tables:return []
+    linked=set()
+    for table in ('dsm_accepted_offer_links','dsm_booking_approvals','dsm_request_document_links','request_archive'):
+        if table in tables:linked.update(r[0] for r in conn.execute(f'SELECT request_id FROM {table}'))
+    result=[]
+    for row in conn.execute("SELECT * FROM service_requests WHERE source='dsm_open_order_readonly'"):
+        if row['id'] in linked or status(row['status']) in TERMINAL:continue
+        code=re.fullmatch(r'dsm-yard:dsm:(PHDEV-\d+)',str(row['session_id'] or ''))
+        if not code:continue
+        result.append(dict(request_id=row['id'],document_id='',document_code=code[1],document_type='2',
+            request_case=row['session_id'],request_operations=row['symptom'],request_status=row['status'],
+            request_registration=re.sub('[^A-Z0-9]','',str(row['registration'] or '').upper()),
+            binding_basis='legacy_yard_case_code_and_registration',vin=vin(row['vin']),stored_vin=vin(row['vin']),car_id='',order_ids=[]))
+    return result
+
+
+def save_yard_link(conn,binding):
+    proto=next((r for r in legacy_yard_cases(conn) if r['request_id']==binding['request_id']),None)
+    expected={**binding,'document_id':'','car_id':''}
+    if proto!=expected:return False
+    conn.execute('''CREATE TABLE IF NOT EXISTS dsm_request_document_links(
+        request_id INTEGER PRIMARY KEY,document_id TEXT NOT NULL,payload_json TEXT NOT NULL,verified_at TEXT NOT NULL)''')
+    payload=dict(document_code=binding['document_code'],document_type='2',vin=binding['stored_vin'],
+        dsm_car_id=binding['car_id'],binding_basis=binding['binding_basis'])
+    conn.execute('INSERT INTO dsm_request_document_links VALUES(?,?,?,?)',
+        (binding['request_id'],binding['document_id'],json.dumps(payload),datetime.now(timezone.utc).isoformat()))
+    return True
+
+
+async def yard_links(db,*,persist=False):
+    from dsm_readonly import _search_transactions
+    from dsm_billing_sync import _read_details
+    with closing(sqlite3.connect(db)) as conn:cases=legacy_yard_cases(conn)
+    found=[]
+    for binding in cases:
+        if not binding['request_registration']:continue
+        refs=await _search_transactions(binding['request_registration'])
+        ids={str(r.get('transaction_id') or '') for r in refs if str(r.get('transaction_type'))=='2'}
+        if len(ids)>100 or any(not i.isdigit() for i in ids):raise ValueError('Legături vechi DSM ambigue.')
+        details=await _read_details(ids) if ids else {}
+        matches=[p['transaction'] for p in details.values() if p.get('transaction',{}).get('transaction_head__code')==binding['document_code']
+                 and str(p['transaction'].get('transaction_head__type'))=='2']
+        if len(matches)!=1:continue
+        head=matches[0];car=str(head.get('car_id') or '')
+        if not car.isdigit() or int(car)<=1:continue
+        if re.sub('[^A-Z0-9]','',str(head.get('car_auto_number') or '').upper())!=binding['request_registration']:continue
+        native=vin(head.get('car_body_series'))
+        if binding['vin'] and native and binding['vin']!=native:continue
+        found.append({**binding,'document_id':str(head['transaction_head__id']),'car_id':car})
+    if persist and found:
+        with closing(sqlite3.connect(db,timeout=30)) as conn,conn:
+            conn.execute('BEGIN IMMEDIATE')
+            for binding in found:save_yard_link(conn,binding)
+    return found
 
 
 def identity(binding,head):
@@ -99,6 +160,9 @@ def terminal_evidence(binding,details):
 
 
 def apply_proof(conn,binding,proof):
+    if binding['binding_basis']=='legacy_yard_case_code_and_registration':
+        existing=next(iter(bindings(conn,binding['request_id'])),None)
+        if existing is None and not save_yard_link(conn,binding):return False
     current=next(iter(bindings(conn,binding['request_id'])),None)
     if current!=binding:return False
     conn.execute('''CREATE TABLE IF NOT EXISTS dsm_request_lifecycle_reconciliations(
@@ -127,6 +191,7 @@ async def reconcile(db,*,apply=False,expected_plan_hash=None):
     from dsm_billing_sync import _read_details
     async with LOCK:
         with closing(sqlite3.connect(db)) as conn:linked=bindings(conn)
+        linked.extend(await yard_links(db))
         ids={r['document_id'] for r in linked}
         details=await _read_details(ids) if ids else {}
         orders={str(c.get('transaction_id') or '') for p in details.values() for c in p.get('transaction_head_childs') or []

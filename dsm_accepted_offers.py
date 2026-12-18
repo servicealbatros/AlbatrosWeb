@@ -177,7 +177,10 @@ def init_links(conn):
 def linked_ids(db_path):
     with connection(db_path) as conn:
         init_links(conn)
-        return [r[0] for r in conn.execute('SELECT transaction_id FROM dsm_accepted_offer_links')]
+        ids={r[0] for r in conn.execute('SELECT transaction_id FROM dsm_accepted_offer_links')}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='dsm_request_document_links'").fetchone():
+            ids.update(r[0] for r in conn.execute('SELECT document_id FROM dsm_request_document_links'))
+        return sorted(ids)
 
 
 async def read_snapshot(previous_ids):
@@ -345,6 +348,8 @@ async def synchronize(db_path, root):
         info.update(status='running', last_started=now.isoformat())
         save_state(root, info)
         try:
+            from dsm_request_lifecycle import yard_links
+            await yard_links(db_path,persist=True)
             snapshot = await read_snapshot(linked_ids(db_path))
             result = await asyncio.to_thread(apply_snapshot, db_path, snapshot,
                 include_unconfirmed=bool(info.get('include_open_orders_for_review', False)))

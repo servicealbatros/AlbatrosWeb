@@ -176,5 +176,45 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.execute('SELECT status FROM scheduler_appointments').fetchone()[0],'finalizat')
             self.assertEqual(c.execute('SELECT request_id FROM request_archive').fetchall(),[(1,)])
 
+    def yard_fixture(self):
+        with connection(self.db) as c:
+            c.execute("INSERT INTO service_requests(id,session_id,symptom,vin,registration,status,source) VALUES(2,'dsm-yard:dsm:PHDEV-101','Lucrare curte','','B02TST','nou','dsm_open_order_readonly')")
+        self.details['101']=document('101','PHDEV-101','canceled',vin='',car_auto_number='B02TST')
+
+    async def test_legacy_yard_case_uses_exact_code_and_vehicle_and_persists_link_only_on_apply(self):
+        self.yard_fixture()
+        with patch('dsm_readonly._search_transactions',AsyncMock(return_value=[dict(transaction_id='101',transaction_type='2')])):
+            preview=await self.reconcile()
+            self.assertIn(2,{r['request_id'] for r in preview['verified']})
+            with connection(self.db) as c:self.assertIsNone(c.execute("SELECT 1 FROM sqlite_master WHERE name='dsm_request_document_links'").fetchone())
+            result=await self.reconcile(True,preview['plan_hash'])
+        self.assertIn(2,result['cancelled_request_ids'])
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT document_id FROM dsm_request_document_links WHERE request_id=2').fetchone()[0],'101')
+            self.assertEqual(c.execute('SELECT status FROM service_requests WHERE id=2').fetchone()[0],'anulat')
+
+    async def test_legacy_case_cannot_match_another_code_or_car(self):
+        self.yard_fixture()
+        with patch('dsm_readonly._search_transactions',AsyncMock(return_value=[dict(transaction_id='101',transaction_type='2')])):
+            for field,value in (('transaction_head__code','PHDEV-OTHER'),('car_auto_number','B03TST'),('car_id','1')):
+                original=self.details['101']['transaction'][field]
+                self.details['101']['transaction'][field]=value
+                self.assertNotIn(2,{r['request_id'] for r in (await self.reconcile())['verified']})
+                self.details['101']['transaction'][field]=original
+
+    async def test_periodic_link_capture_keeps_working_yard_case_and_tracks_later_closure(self):
+        from dsm_accepted_offers import linked_ids
+        self.yard_fixture();self.details['101']['transaction']['transaction_head__status']='working'
+        async def read(ids):return {i:self.details[i] for i in ids}
+        with patch('dsm_readonly._search_transactions',AsyncMock(return_value=[dict(transaction_id='101',transaction_type='2')])), \
+             patch('dsm_billing_sync._read_details',AsyncMock(side_effect=read)):
+            await lifecycle.yard_links(self.db,persist=True)
+        self.assertIn('101',linked_ids(self.db))
+        with connection(self.db) as c:self.assertEqual(c.execute('SELECT status FROM service_requests WHERE id=2').fetchone()[0],'nou')
+        self.details['101']['transaction']['transaction_head__status']='billed'
+        result=lifecycle.apply_native_snapshot(self.db,[dict(lifecycle_evidence={'101':self.details['101']})])
+        self.assertEqual(result['changed_request_ids'],[2])
+        with connection(self.db) as c:self.assertEqual(c.execute('SELECT status FROM service_requests WHERE id=2').fetchone()[0],'rezolvat')
+
 
 if __name__=='__main__':unittest.main()

@@ -97,6 +97,8 @@ def dashboard_dates(record):
     signature = record.get('signature_state', '') if record else ''
     open_orders = detail.get('order_ids') or []
     projected = {'accepted_at': accepted, 'request_datetime': accepted,
+            'dsm_document_url': ('https://s.servicemanager.q-service.ro/special/transaction/index/'+str(record['transaction_id'])
+                                 if record and str(record.get('transaction_id', '')).isdigit() else ''),
             'request_date_kind': 'accepted',
             'request_date_missing': not bool(accepted), **offer_validity(record),
             'dsm_signature_confirmed': signature in {'signed','complete','completed'},

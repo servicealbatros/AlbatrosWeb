@@ -162,9 +162,9 @@ class RecheckTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.appointment()['start_at'],'2026-12-21T08:30')
         self.assertIn('21.12.2026',self.sender.await_args.args[1])
 
-    async def test_friday_1650_return_moves_on_closing_to_monday_once(self):
+    async def test_early_friday_return_moves_on_closing_to_monday_once(self):
         from vehicle_recheck import rollover
-        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,14,50,tzinfo=timezone.utc)):
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,13,50,tzinfo=timezone.utc)):
             await self.perform()
         self.assertEqual(self.appointment()['start_at'],'2026-12-18T08:30')
         before_close=rollover(self.db,datetime(2026,12,18,14,59,tzinfo=timezone.utc))
@@ -183,6 +183,66 @@ class RecheckTests(IsolatedAsyncioTestCase):
             self.assertEqual(c.execute('SELECT COUNT(*) FROM scheduler_appointments').fetchone()[0],1)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM vehicle_recheck_rollovers').fetchone()[0],1)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM scheduler_notifications').fetchone()[0],0)
+
+    async def test_cutoff_applies_every_workday_and_skips_weekend(self):
+        from vehicle_recheck import review_interval
+        row=dict(start_at='2026-12-01T10:00',end_at='2026-12-01T11:00')
+        for day,target in ((14,15),(15,16),(16,17),(17,18),(18,21)):
+            for hour,minute,expected in ((15,59,day),(16,0,target),(16,50,target)):
+                with self.subTest(day=day,hour=hour,minute=minute):
+                    start,end=review_interval(row,datetime(2026,12,day,hour,minute))
+                    self.assertEqual(start[:10],f'2026-12-{expected:02d}')
+                    self.assertEqual(start[11:],'10:00' if expected==day else '08:30')
+                    self.assertEqual(end[11:],'11:00' if expected==day else '09:30')
+
+    async def test_friday_1650_is_directly_monday_and_message_uses_actual_date(self):
+        from vehicle_recheck import rollover
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,14,50,tzinfo=timezone.utc)):
+            result=await self.perform()
+        self.assertEqual(result['scheduled_start_at'],'2026-12-21T08:30')
+        self.assertEqual(self.appointment()['start_at'],'2026-12-21T08:30')
+        self.assertEqual(self.appointment()['technician_id'],77)
+        self.assertIn('21.12.2026',self.sender.await_args.args[1])
+        self.assertIn(self.data['reason'],self.sender.await_args.args[1])
+        self.assertEqual(rollover(self.db,datetime(2026,12,18,15,0,tzinfo=timezone.utc))['moved'],[])
+        self.sender.assert_awaited_once()
+
+    async def test_late_weekday_return_catches_up_to_today_without_skipping_tomorrow(self):
+        from vehicle_recheck import rollover
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,16,14,50,tzinfo=timezone.utc)):
+            await self.perform()
+        self.assertEqual(self.appointment()['start_at'],'2026-12-17T08:30')
+        result=rollover(self.db,datetime(2026,12,18,7,0,tzinfo=timezone.utc))
+        self.assertEqual(result['moved'][0]['date'],'2026-12-18')
+        self.sender.assert_awaited_once()
+
+    async def test_legacy_late_return_is_carried_before_closing(self):
+        from vehicle_recheck import rollover
+        await self.perform()
+        with connection(self.db) as c:
+            c.execute("UPDATE vehicle_rechecks SET created_at='2026-12-18 14:50:00'")
+        result=rollover(self.db,datetime(2026,12,18,14,51,tzinfo=timezone.utc))
+        self.assertEqual(result['moved'][0]['date'],'2026-12-21')
+        self.assertEqual(rollover(self.db,datetime(2026,12,18,14,52,tzinfo=timezone.utc))['moved'],[])
+        self.sender.assert_awaited_once()
+
+    async def test_late_return_reuses_exact_continuation_instead_of_duplicating_monday(self):
+        from vehicle_recheck import rollover
+        with connection(self.db) as c:
+            c.execute('''INSERT INTO scheduler_appointments(id,technician_id,start_at,end_at,status,registration,
+                operations,estimated_hours,continued_from_id) VALUES(2,77,'2026-12-21T09:30','2026-12-21T17:00',
+                'programat','B01TST','Continuare',7.5,1)''')
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,14,50,tzinfo=timezone.utc)):
+            result=await self.perform()
+        self.assertEqual(result['scheduled_start_at'],'2026-12-21T09:30')
+        self.assertEqual(self.appointment()['start_at'],'2026-12-16T08:30')
+        with connection(self.db) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM scheduler_appointments WHERE start_at LIKE '2026-12-21%'").fetchone()[0],1)
+            self.assertTrue(active(c,2))
+        check=rollover(self.db,datetime(2026,12,18,14,51,tzinfo=timezone.utc))
+        self.assertEqual(check['moved'],[])
+        self.assertEqual(check['covered'][0]['appointment_id'],2)
+        self.sender.assert_awaited_once()
 
     async def test_existing_monday_continuation_is_reused_without_duplicate(self):
         from vehicle_recheck import rollover

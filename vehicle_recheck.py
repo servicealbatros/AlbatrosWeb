@@ -10,10 +10,12 @@ def review_time():
     return local_time(datetime.now(timezone.utc))
 
 
-def working_day(moment, technician=None):
+def working_day(moment, technician=None, *, late_review=False):
     moment=local_time(moment)
     closing=str((technician or {}).get('work_end') or '17:00')
     hour,minute=map(int,closing.split(':'))
+    if late_review:
+        hour,minute=min((hour,minute),(16,0))
     day=moment.date()
     if moment.weekday()>=5 or (moment.hour,moment.minute)>=(hour,minute):
         if moment.weekday()<5:day+=timedelta(days=1)
@@ -22,10 +24,10 @@ def working_day(moment, technician=None):
 
 
 def review_interval(row, moment, technician=None):
-    """Bring old work to the review day, or to the next working day after closing."""
+    """Schedule returns from 16:00 on the next working day, with the same mechanic."""
     start=local_time(datetime.fromisoformat(row['start_at'])).replace(tzinfo=None)
     end=local_time(datetime.fromisoformat(row['end_at'])).replace(tzinfo=None)
-    day=working_day(moment,technician)
+    day=working_day(moment,technician,late_review=True)
     if end<=start:
         raise ValueError('Intervalul programării este invalid. Verifică programarea înainte de revenire.')
     if start.date()>=day:
@@ -79,7 +81,11 @@ def rollover(db, now=None, *, dry_run=False):
                 # The latest elapsed block is the work currently left unfinished.
                 past=[r for r in family if datetime.fromisoformat(r['start_at']).date()<=moment.date()]
                 if not past:continue
-                current=dict(past[0]);day=working_day(moment,current)
+                reviewed=datetime.fromisoformat(check['created_at'].replace(' ','T'))
+                if reviewed.tzinfo is None:reviewed=reviewed.replace(tzinfo=timezone.utc)
+                reviewed=local_time(reviewed)
+                late_review=reviewed.date()==moment.date() and (reviewed.hour,reviewed.minute)>=(16,0)
+                current=dict(past[0]);day=working_day(moment,current,late_review=late_review)
                 existing=next((r for r in family if str(r['start_at'])[:10]==day.isoformat()),None)
                 if existing:
                     result['covered'].append(dict(recheck_id=check['id'],appointment_id=existing['id'],date=day.isoformat()))
@@ -246,6 +252,18 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
         moment=local_time(review_time())
         technician = conn.execute('SELECT * FROM scheduler_technicians WHERE id=?', (row['technician_id'],)).fetchone()
         start_at,end_at=review_interval(row,moment,dict(technician) if technician else None)
+        calendar_start,calendar_end=start_at,end_at
+        if start_at!=row['start_at']:
+            # Reuse an exact linked continuation; a matching plate alone is insufficient.
+            existing=conn.execute('''WITH RECURSIVE family(id) AS (
+                SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+                SELECT a.* FROM scheduler_appointments a JOIN family f ON f.id=a.id
+                WHERE a.id!=? AND a.technician_id=? AND a.status NOT IN ('anulat','finalizat')
+                AND substr(a.start_at,1,10)=? ORDER BY a.start_at,a.id LIMIT 1''',
+                (ident,ident,row['technician_id'],start_at[:10])).fetchone()
+            if existing:
+                start_at,end_at=existing['start_at'],existing['end_at']
+                calendar_start,calendar_end=row['start_at'],row['end_at']
         phone = ''
         if technician and technician['active'] and technician['phone']:
             try:
@@ -266,18 +284,19 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
         recheck_id = conn.execute('''INSERT INTO vehicle_rechecks
             (appointment_id,request_key,actor,engineer_name,reason,technician_id,notification_phone,message,
              notification_status,previous_appointment_json,previous_inspection_json,previous_message_json,
-             review_date,scheduled_start_at,scheduled_end_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+             review_date,scheduled_start_at,scheduled_end_at,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
             (ident,key,actor,name,reason,row['technician_id'],phone,message,'sending' if phone else 'missing_contact',
              json.dumps(dict(row)),json.dumps(dict(inspection)) if inspection else None,
-             json.dumps(dict(old_message)) if old_message else None,moment.date().isoformat(),start_at,end_at)).lastrowid
+             json.dumps(dict(old_message)) if old_message else None,moment.date().isoformat(),start_at,end_at,
+             moment.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))).lastrowid
         # Preserve the old message/inspection in the immutable return record.
         # The next completed cycle must require a new engineer decision.
         conn.execute('DELETE FROM vehicle_ready_messages WHERE appointment_id=?', (ident,))
         conn.execute('UPDATE vehicle_ready_inspections SET verified=0 WHERE appointment_id=?', (ident,))
         conn.execute('''UPDATE scheduler_appointments SET status='in_lucru',completion_note=?,start_at=?,end_at=?,
                         updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
-                     (f'Reverificare cerută de {name}: {reason}',start_at,end_at,ident))
+                     (f'Reverificare cerută de {name}: {reason}',calendar_start,calendar_end,ident))
         if technician:
             conn.execute('''INSERT INTO scheduler_mechanic_messages
                 (technician_id,appointment_id,sender,message,action,status)

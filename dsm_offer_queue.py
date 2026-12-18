@@ -1,7 +1,7 @@
 """Exclude older quotations from the sent-offer view without completing work or changing appointments."""
 import asyncio
 from contextlib import closing
-from datetime import datetime,time,timedelta
+from datetime import datetime,time,timedelta,timezone
 import json
 import sqlite3
 
@@ -84,7 +84,7 @@ def queue_dates(db):
 
 def remember_sent(db,request_id,now=None):
     # Called only after the send API succeeds; drafts and status changes never count as sends.
-    stamp=local_time(now or datetime.now()).isoformat()
+    stamp=local_time(now or datetime.now(timezone.utc)).isoformat()
     with closing(sqlite3.connect(db)) as conn,conn:
         conn.execute('CREATE TABLE IF NOT EXISTS request_offer_sends(request_id INTEGER PRIMARY KEY,sent_at TEXT NOT NULL)')
         conn.execute('INSERT INTO request_offer_sends VALUES(?,?) ON CONFLICT(request_id) DO UPDATE SET sent_at=excluded.sent_at',
@@ -94,7 +94,7 @@ def remember_sent(db,request_id,now=None):
 def membership(item,record=None,conversion=None,quote_date=None,sent_at=None,now=None,binding=None):
     """Independent work and offer views. Hiding an offer never completes the work."""
     from request_archive_policy import TERMINAL,status
-    now=local_time(now or datetime.now())
+    now=local_time(now or datetime.now(timezone.utc))
     detail=json.loads(record['payload_json']) if record else {}
     source=str(item.get('source') or 'whatsapp').lower()
     local=source in {'dashboard','manual'} or source.startswith('whatsapp')

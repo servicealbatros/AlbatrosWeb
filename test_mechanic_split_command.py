@@ -55,12 +55,12 @@ class MechanicSplitCommandTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.db) as conn:
             conn.execute("UPDATE scheduler_mechanic_messages SET created_at=datetime('now','-31 minutes')")
         conn.close()
-        self.assertFalse(await app._route_mechanic_message('40700100004','B107TST'))
+        self.assertTrue(await app._route_mechanic_message('40700100004','B107TST'))
         self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
 
     async def test_pending_command_is_private_to_sender(self):
         await app._route_mechanic_message('40700100004','Gata')
-        self.assertFalse(await app._route_mechanic_message('40700100005','B107TST'))
+        self.assertTrue(await app._route_mechanic_message('40700100005','B107TST'))
         self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
 
     async def test_existing_legacy_missing_reference_command_can_resume(self):

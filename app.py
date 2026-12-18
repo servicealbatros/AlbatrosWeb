@@ -9782,6 +9782,50 @@ async def _route_mechanic_completion_reply(sender: str, body: str, technician: d
     return False
 
 
+async def _clarify_unhandled_mechanic_message(sender: str, body: str, technician: dict | None,
+                                             beta_test: bool) -> bool:
+    """Staff messages never fall through into customer identification/intake."""
+    digits = _conversation_digits(sender)
+    if not technician:
+        # Test numbers can also be customers; only an outstanding staff check
+        # supplies mechanic context for an otherwise unrecognised sender.
+        if not beta_test or _starts_beta_test_conversation(body):
+            return False
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            conn.row_factory = sqlite3.Row
+            previous = conn.execute('''SELECT t.id,t.name FROM scheduler_completion_checks c
+                JOIN scheduler_technicians t ON t.id=c.technician_id AND t.active=1
+                WHERE c.sender=? AND c.status='awaiting_confirmation'
+                ORDER BY c.id DESC LIMIT 1''', (digits,)).fetchone()
+        if not previous:
+            return False
+        technician = dict(previous)
+    from mechanic_completion import pending_for_sender, question
+    checks = pending_for_sender(DB_PATH, digits, int(technician['id']))
+    appointment_id = checks[0]['appointment_id'] if len(checks) == 1 else None
+    _record_mechanic_message(int(technician['id']), sender, body, appointment_id,
+                             'clarification', 'needs_review')
+    if checks:
+        if len(checks) == 1 and checks[0]['fresh']:
+            message = 'Nu am înțeles răspunsul. Aștept confirmarea verificărilor pentru această lucrare.\n' + question(checks[0], checks[0])
+        elif len(checks) == 1:
+            message = ('Verificarea pentru această lucrare a expirat. Trimite din nou numărul mașinii sau codul APP/devizului '
+                       'urmat de GATA, apoi confirmă verificarea roților și a pieselor/prinderilor cu DA.')
+        else:
+            message = ('Nu am înțeles răspunsul și sunt mai multe mașini în așteptarea verificării. '
+                       'După verificările cerute, confirmă separat mașina corectă:\n' + '\n'.join(
+                           f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
+                           for check in checks))
+    elif _pending_mechanic_reference(int(technician['id']), sender):
+        message = 'Pentru ce mașină este mesajul? Trimite numărul de înmatriculare sau codul APP/devizului lucrării.'
+    else:
+        message = ('Nu am înțeles comanda pentru lucrare. Trimite numărul mașinii sau codul APP/devizului '
+                   'și ce dorești să înregistrezi: PORNITĂ, GATA, ÎNTÂRZIERE ori CONSTATARE. '
+                   'Mesajul tău este păstrat pentru verificarea consilierului.')
+    await send_whatsapp_text(sender, message)
+    return True
+
+
 async def _route_mechanic_message(sender: str, body: str) -> bool:
     normalized = _normalize_text(body)
     job_reference = _extract_mechanic_job_reference(body)
@@ -9875,11 +9919,11 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
             technician = next((item for item in scheduler_list_technicians(DB_PATH, include_inactive=True)
                                if int(item.get("id") or 0) == int(pending.get("technician_id") or 0)), None)
     if not technician:
-        return False
-    # Pe numerele folosite și la testele de client, numai comenzile cu #deviz
-    # sau răspunsul la o întrebare deja deschisă intră în fluxul mecanicului.
+        return await _clarify_unhandled_mechanic_message(sender, body, None, beta_test)
+    # A known mechanic's unclear reply stays in the work conversation instead
+    # of becoming a new customer-identification conversation.
     if not job_reference and not pending:
-        return False
+        return await _clarify_unhandled_mechanic_message(sender, body, technician, beta_test)
     duration = _mechanic_duration_hours(body)
     if pending and not job_reference:
         _log_mechanic_message_for_request(sender, body, pending)

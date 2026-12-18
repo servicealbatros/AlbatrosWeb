@@ -115,12 +115,78 @@ class CompletionTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(1,)])
 
     async def test_da_from_another_sender_or_without_question_cannot_complete(self):
-        self.assertFalse(await app._route_mechanic_message(self.sender,'DA'))
+        self.assertTrue(await app._route_mechanic_message(self.sender,'DA'))
         await self.ask()
         other=scheduler.save_technician(self.db,{'name':'Alt mecanic','phone':'40700100035','skills':{'frane':5}})
-        self.assertFalse(await app._route_mechanic_message(other['phone'],'DA'))
+        self.assertTrue(await app._route_mechanic_message(other['phone'],'DA'))
         self.assertFalse(await app._route_mechanic_message('40700100036','DA'))
         self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+
+    async def test_unrecognised_staff_reply_repeats_work_question_without_customer_intake(self):
+        await self.ask()
+        with patch('pre_reception.text',AsyncMock(return_value=False)) as reception, \
+             patch.object(app,'_route_new_vehicle_intake',AsyncMock()) as intake, \
+             patch.object(app,'_get_or_create_case') as customer_case:
+            for body in ('dă','nu înțeleg','???','am strâns roțile dar piesele?'):
+                await app._route_buffered_message(self.sender,body)
+                text=self.send.await_args.args[1]
+                self.assertIn('B100TST',text)
+                self.assertIn('răspunde DA',text)
+                self.assertNotIn('mai fost',text)
+                self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+            await app._route_buffered_message(self.sender,'DA')
+            reception.assert_not_awaited()
+            intake.assert_not_awaited()
+            customer_case.assert_not_called()
+        # The accented 'dă' already uses the existing safe re-prompt path;
+        # the other three unknown replies are retained for adviser review.
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='clarification' AND status='needs_review'"),[(3,)])
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'finalizat')
+
+    async def test_unrecognised_staff_message_without_question_requests_job_instead_of_client_details(self):
+        with patch('pre_reception.text',AsyncMock()) as reception, \
+             patch.object(app,'_route_new_vehicle_intake',AsyncMock()) as intake, \
+             patch.object(app,'_get_or_create_case') as customer_case:
+            for body in ('salut','DA','nu înțeleg'):
+                await app._route_buffered_message(self.sender,body)
+                self.assertIn('codul APP/devizului',self.send.await_args.args[1])
+                self.assertNotIn('mai fost',self.send.await_args.args[1])
+            reception.assert_not_awaited()
+            intake.assert_not_awaited()
+            customer_case.assert_not_called()
+        self.assertEqual(listing(self.db),[])
+
+    async def test_repeated_da_after_completion_stays_in_staff_flow(self):
+        await self.ask()
+        await app._route_buffered_message(self.sender,'DA')
+        with patch('pre_reception.text',AsyncMock()) as reception, \
+             patch.object(app,'_route_new_vehicle_intake',AsyncMock()) as intake:
+            await app._route_buffered_message(self.sender,'DA')
+            reception.assert_not_awaited()
+            intake.assert_not_awaited()
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(1,)])
+
+    async def test_beta_sender_unrecognised_reply_keeps_its_pending_work_context(self):
+        beta_sender='40700100037'
+        with patch.object(app,'_is_beta_test_phone',side_effect=lambda sender:sender==beta_sender), \
+             patch('pre_reception.text',AsyncMock()) as reception, \
+             patch.object(app,'_route_new_vehicle_intake',AsyncMock()) as intake:
+            await app._route_buffered_message(beta_sender,'APP-3101 GATA')
+            await app._route_buffered_message(beta_sender,'???')
+            self.assertIn('B100TST',self.send.await_args.args[1])
+            self.assertIn('răspunde DA',self.send.await_args.args[1])
+            reception.assert_not_awaited()
+            intake.assert_not_awaited()
+        self.assertEqual(listing(self.db),[])
+
+    async def test_ordinary_customer_still_reaches_customer_intake(self):
+        with patch('pre_reception.text',AsyncMock(return_value=False)), \
+             patch.object(app,'_route_new_vehicle_intake',AsyncMock(return_value=True)) as intake, \
+             patch.object(app,'_get_or_create_case',return_value='customer-test-case'), \
+             patch.object(app,'_log_conversation'):
+            await app._route_buffered_message('40700100038','Bună ziua')
+            intake.assert_awaited_once_with('40700100038','Bună ziua')
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='clarification'"),[(0,)])
 
     async def test_other_sender_or_unregistered_customer_cannot_confirm(self):
         check = await self.ask()

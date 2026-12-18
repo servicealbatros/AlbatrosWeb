@@ -8389,7 +8389,7 @@ async def _dsm_schedule_automation_loop() -> None:
 
 async def _mechanic_schedule_tick(now):
     from mechanic_schedule_clock import due_day
-    day = due_day(now, _configured_clock('MECHANIC_SCHEDULE_SEND_TIME', '08:00'))
+    day = due_day(now, _configured_clock('MECHANIC_SCHEDULE_SEND_TIME', '19:00'))
     if not day or not POLICY.robot_enabled or not env_bool('MECHANIC_SCHEDULE_AUTOMATIC_ENABLED', True):
         return
     if automation_succeeded(DB_PATH, 'mechanic_send', day) or automation_attempts(DB_PATH, 'mechanic_send', day) >= 3:
@@ -8434,10 +8434,11 @@ def _last_mechanic_send_run():
 
 
 def _mechanic_send_readiness():
-    from mechanic_schedule_clock import ROMANIA, next_send
-    clock = _configured_clock('MECHANIC_SCHEDULE_SEND_TIME', '08:00')
+    from mechanic_schedule_clock import ROMANIA, next_send, schedule_day
+    clock = _configured_clock('MECHANIC_SCHEDULE_SEND_TIME', '19:00')
     due = next_send(datetime.now(ROMANIA), clock)
-    start = due.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    target = schedule_day(due)
+    start = datetime.combine(target, datetime.min.time())
     rows = scheduler_list_appointments(DB_PATH, start.isoformat(), (start + timedelta(days=1)).isoformat())
     recipients, missing = [], []
     for technician in scheduler_list_technicians(DB_PATH, include_inactive=False):
@@ -8451,7 +8452,8 @@ def _mechanic_send_readiness():
             continue
         recipients.append({'name': technician['name'], 'appointments': len(jobs)})
     return {'enabled': env_bool('MECHANIC_SCHEDULE_AUTOMATIC_ENABLED', True), 'time': f'{clock[0]:02}:{clock[1]:02}',
-            'timezone': 'Europe/Bucharest', 'weekdays': 'luni–vineri', 'next_send': due.isoformat(),
+            'timezone': 'Europe/Bucharest', 'weekdays': 'duminică–joi', 'next_send': due.isoformat(),
+            'schedule_date': target.isoformat(), 'schedule_weekdays': 'luni–vineri', 'for_next_day': True,
             'recipients': recipients, 'missing_phones': missing, 'last_run': _last_mechanic_send_run()}
 
 

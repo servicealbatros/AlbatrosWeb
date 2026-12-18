@@ -96,7 +96,7 @@ class CloudAccessTests(unittest.TestCase):
             self.assertEqual(client.post('/api/dashboard/dsm-reception-review/refresh', headers={'Origin': 'https://other.invalid'}).status_code, 403)
             self.assertEqual(client.post('/api/dashboard/dsm-reception-review/refresh', headers={'Origin': 'https://app.servicealbatros.ro'}).status_code, 200)
 
-    def test_morning_tick_sends_once_on_weekday_and_never_on_weekend(self):
+    def test_evening_tick_sends_tomorrow_once_and_skips_friday_and_saturday(self):
         import asyncio
         import app as core
         from datetime import datetime
@@ -105,17 +105,45 @@ class CloudAccessTests(unittest.TestCase):
         async def run():
             with TemporaryDirectory() as root, patch.object(core, 'DB_PATH', Path(root) / 'scheduler.db'), patch.object(
                     type(POLICY), 'robot_enabled', new_callable=PropertyMock, return_value=True), patch.dict(os.environ, {
-                    'MECHANIC_SCHEDULE_SEND_TIME':'08:00', 'MECHANIC_SCHEDULE_AUTOMATIC_ENABLED':'true'}), patch.object(
+                    'MECHANIC_SCHEDULE_SEND_TIME':'19:00', 'MECHANIC_SCHEDULE_AUTOMATIC_ENABLED':'true'}), patch.object(
                     core, '_send_all_technician_schedules_for_date', AsyncMock(return_value={'ok':True})) as send:
-                await core._mechanic_schedule_tick(datetime(2026,10,17,8))
-                send.assert_not_awaited()
-                await core._mechanic_schedule_tick(datetime(2026,10,15,7,59))
-                send.assert_not_awaited()
+                await core._mechanic_schedule_tick(datetime(2026,10,16,19))
+                await core._mechanic_schedule_tick(datetime(2026,10,17,19))
                 await core._mechanic_schedule_tick(datetime(2026,10,15,8))
-                await core._mechanic_schedule_tick(datetime(2026,10,15,8,1))
+                send.assert_not_awaited()
+                await core._mechanic_schedule_tick(datetime(2026,10,15,18,59))
+                send.assert_not_awaited()
+                await core._mechanic_schedule_tick(datetime(2026,10,15,19))
+                await core._mechanic_schedule_tick(datetime(2026,10,15,19,1))
                 self.assertEqual(send.await_count, 1)
+                self.assertEqual(send.call_args.args[0],datetime(2026,10,16))
                 self.assertTrue(send.call_args.kwargs['automatic'])
+                await core._mechanic_schedule_tick(datetime(2026,10,18,19))
+                await core._mechanic_schedule_tick(datetime(2026,10,18,19,1))
+                self.assertEqual(send.await_count,2)
+                self.assertEqual(send.call_args.args[0],datetime(2026,10,19))
         asyncio.run(run())
+
+    def test_evening_readiness_counts_next_days_appointments(self):
+        from datetime import datetime
+        from unittest.mock import patch
+        from mechanic_schedule_clock import ROMANIA
+        import app as core
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026,12,16,18,tzinfo=ROMANIA)
+        with patch.object(core,'datetime',Clock), patch.dict(os.environ,{'MECHANIC_SCHEDULE_SEND_TIME':'19:00'}), \
+             patch.object(core,'scheduler_list_appointments',return_value=[{'id':1,'technician_id':7,'status':'programat'}]) as jobs, \
+             patch.object(core,'scheduler_list_technicians',return_value=[{'id':7,'name':'Fixture mechanic','phone':'0700100003'}]), \
+             patch.object(core,'_last_mechanic_send_run',return_value=None):
+            result=core._mechanic_send_readiness()
+        self.assertEqual(result['next_send'],'2026-12-16T19:00:00+02:00')
+        self.assertEqual(result['schedule_date'],'2026-12-17')
+        self.assertEqual(result['weekdays'],'duminică–joi')
+        self.assertTrue(result['for_next_day'])
+        self.assertEqual(result['recipients'][0]['appointments'],1)
+        jobs.assert_called_once_with(core.DB_PATH,'2026-12-17T00:00:00','2026-12-18T00:00:00')
 
     def test_automatic_batch_skips_already_accepted_employee_after_retry(self):
         import asyncio

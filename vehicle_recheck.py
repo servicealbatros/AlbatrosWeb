@@ -2,7 +2,7 @@
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from mechanic_schedule_clock import local_time
 
 
@@ -10,16 +10,29 @@ def review_time():
     return local_time(datetime.now(timezone.utc))
 
 
-def review_interval(row, moment):
-    """Keep the old interval as a reference, but bring past work to the review day."""
+def working_day(moment, technician=None):
+    moment=local_time(moment)
+    closing=str((technician or {}).get('work_end') or '17:00')
+    hour,minute=map(int,closing.split(':'))
+    day=moment.date()
+    if moment.weekday()>=5 or (moment.hour,moment.minute)>=(hour,minute):
+        if moment.weekday()<5:day+=timedelta(days=1)
+        while day.weekday()>=5:day+=timedelta(days=1)
+    return day
+
+
+def review_interval(row, moment, technician=None):
+    """Bring old work to the review day, or to the next working day after closing."""
     start=local_time(datetime.fromisoformat(row['start_at'])).replace(tzinfo=None)
     end=local_time(datetime.fromisoformat(row['end_at'])).replace(tzinfo=None)
-    day=local_time(moment).date()
+    day=working_day(moment,technician)
     if end<=start:
         raise ValueError('Intervalul programării este invalid. Verifică programarea înainte de revenire.')
     if start.date()>=day:
         return row['start_at'],row['end_at']
-    moved=datetime.combine(day,start.time())
+    opening=str((technician or {}).get('work_start') or '08:30')
+    at=datetime.strptime(opening,'%H:%M').time() if day!=local_time(moment).date() else start.time()
+    moved=datetime.combine(day,at)
     return moved.isoformat(timespec='minutes'),(moved+(end-start)).isoformat(timespec='minutes')
 
 
@@ -38,6 +51,60 @@ def schema(conn):
     for column in ('review_date','scheduled_start_at','scheduled_end_at'):
         if column not in columns:
             conn.execute('ALTER TABLE vehicle_rechecks ADD COLUMN '+column+' TEXT')
+    conn.execute('''CREATE TABLE IF NOT EXISTS vehicle_recheck_rollovers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,recheck_id INTEGER NOT NULL,appointment_id INTEGER NOT NULL,
+        previous_start_at TEXT NOT NULL,previous_end_at TEXT NOT NULL,
+        start_at TEXT NOT NULL,end_at TEXT NOT NULL,target_date TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(recheck_id,appointment_id,target_date))''')
+
+
+def rollover(db, now=None, *, dry_run=False):
+    """Carry unfinished returns forward without duplicating an existing continuation."""
+    from vehicle_ready import connection
+    moment=local_time(now or review_time())
+    result=dict(checked_at=moment.isoformat(),checked=0,moved=[],covered=[],errors=[])
+    with connection(db) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute('BEGIN IMMEDIATE');schema(conn)
+        for check in conn.execute("SELECT * FROM vehicle_rechecks WHERE state='open' ORDER BY id").fetchall():
+            family=conn.execute('''WITH RECURSIVE family(id) AS (
+                SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+                SELECT a.*,t.work_start,t.work_end FROM scheduler_appointments a JOIN family f ON f.id=a.id
+                LEFT JOIN scheduler_technicians t ON t.id=a.technician_id
+                WHERE a.status NOT IN ('anulat','finalizat') ORDER BY a.start_at DESC,a.id DESC''',(check['appointment_id'],)).fetchall()
+            if not family:continue
+            result['checked']+=1
+            try:
+                # The latest elapsed block is the work currently left unfinished.
+                past=[r for r in family if datetime.fromisoformat(r['start_at']).date()<=moment.date()]
+                if not past:continue
+                current=dict(past[0]);day=working_day(moment,current)
+                existing=next((r for r in family if str(r['start_at'])[:10]==day.isoformat()),None)
+                if existing:
+                    result['covered'].append(dict(recheck_id=check['id'],appointment_id=existing['id'],date=day.isoformat()))
+                    continue
+                if datetime.fromisoformat(current['start_at']).date()>=day:continue
+                start=datetime.combine(day,datetime.strptime(current.get('work_start') or '08:30','%H:%M').time())
+                duration=datetime.fromisoformat(current['end_at'])-datetime.fromisoformat(current['start_at'])
+                if duration<=timedelta(0):raise ValueError('invalid_interval')
+                end=start+duration
+                target=dict(recheck_id=check['id'],appointment_id=current['id'],date=day.isoformat(),
+                            start_at=start.isoformat(timespec='minutes'),end_at=end.isoformat(timespec='minutes'))
+                if not dry_run:
+                    conn.execute('''INSERT OR IGNORE INTO vehicle_recheck_rollovers
+                        (recheck_id,appointment_id,previous_start_at,previous_end_at,start_at,end_at,target_date)
+                        VALUES(?,?,?,?,?,?,?)''',(check['id'],current['id'],current['start_at'],current['end_at'],
+                                               target['start_at'],target['end_at'],target['date']))
+                    conn.execute('''UPDATE scheduler_appointments SET start_at=?,end_at=?,
+                        updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
+                        (target['start_at'],target['end_at'],current['id']))
+                    conn.execute('UPDATE vehicle_rechecks SET scheduled_start_at=?,scheduled_end_at=? WHERE id=?',
+                                 (target['start_at'],target['end_at'],check['id']))
+                result['moved'].append(target)
+            except (ValueError,TypeError):
+                result['errors'].append(dict(recheck_id=check['id'],error='invalid_calendar_data'))
+    return result
 
 
 def active(conn, ident):
@@ -143,6 +210,8 @@ def audit(db, appointment_id=None):
                 technician_id=r['technician_id'],technician_name=r['technician_name'],state=r['state'],
                 notification_status=r['notification_status'],delivery_status=r['delivery_status'],
                 meta_id=r['meta_id'],message=r['message'],reason_in_message=r['reason'] in r['message'],
+                rollovers=[dict(x) for x in conn.execute('''SELECT appointment_id,previous_start_at,previous_end_at,
+                    start_at,end_at,created_at FROM vehicle_recheck_rollovers WHERE recheck_id=? ORDER BY id''',(r['id'],))],
                 recipient_matches_mechanic=bool(target and target==phone_identity(r['technician_phone'])),
                 calendar=calendar,visible_on_review_day=any(a['start_at'][:10]==day and a['technician_id']==r['technician_id'] for a in calendar)))
         return out
@@ -175,8 +244,8 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
         if row['notification_status'] in {'sending','needs_review'}:
             raise ValueError('O trimitere către client este încă neconfirmată. Verifică WhatsApp înainte de revenire.')
         moment=local_time(review_time())
-        start_at,end_at=review_interval(row,moment)
         technician = conn.execute('SELECT * FROM scheduler_technicians WHERE id=?', (row['technician_id'],)).fetchone()
+        start_at,end_at=review_interval(row,moment,dict(technician) if technician else None)
         phone = ''
         if technician and technician['active'] and technician['phone']:
             try:

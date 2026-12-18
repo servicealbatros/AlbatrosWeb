@@ -519,7 +519,10 @@ def vehicle_recheck_audit(request: Request, appointment_id: int | None = None):
         receipt=WHATSAPP_DELIVERY_STATUS.get(row.get('meta_id')) or {}
         if receipt.get('status') in {'read','delivered','failed'}:
             row['delivery_status']=receipt['status']
-    return JSONResponse({'rows':rows},headers={'Cache-Control':'no-store'})
+    payload={'rows':rows}
+    carryover=getattr(app.state,'vehicle_recheck_rollover_last_run',None)
+    if carryover is not None:payload['carryover']=carryover
+    return JSONResponse(payload,headers={'Cache-Control':'no-store'})
 
 
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/cancel-notification')
@@ -3467,10 +3470,18 @@ async def startup():
     app.state.dsm_accepted_offers_task = asyncio.create_task(_dsm_accepted_offers_loop())
     app.state.mechanic_schedule_automation_task = asyncio.create_task(_mechanic_schedule_automation_loop())
     app.state.pre_arrival_task = asyncio.create_task(_pre_arrival_loop())
+    app.state.vehicle_recheck_rollover_task = asyncio.create_task(_vehicle_recheck_rollover_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    recheck_task=getattr(app.state,'vehicle_recheck_rollover_task',None)
+    if recheck_task:
+        recheck_task.cancel()
+        try:
+            await recheck_task
+        except asyncio.CancelledError:
+            pass
     arrival_task=getattr(app.state,'pre_arrival_task',None)
     if arrival_task:
         arrival_task.cancel()
@@ -8434,6 +8445,22 @@ async def _mechanic_schedule_automation_loop():
         except Exception:
             pass
         await asyncio.sleep(15)
+
+
+async def _vehicle_recheck_rollover_loop():
+    from vehicle_recheck import rollover
+    await asyncio.sleep(3)
+    while True:
+        try:
+            result=await asyncio.to_thread(rollover,DB_PATH)
+            app.state.vehicle_recheck_rollover_last_run=result
+            if result['moved'] or result['errors']:
+                print('RECHECK ROLLOVER:',json.dumps(result,ensure_ascii=True))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            app.state.vehicle_recheck_rollover_last_run={'error':type(error).__name__}
+        await asyncio.sleep(60)
 
 
 def _last_mechanic_send_run():

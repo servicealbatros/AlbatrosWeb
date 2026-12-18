@@ -9614,8 +9614,11 @@ def _mechanic_appointment(technician_id: int, job_reference: object) -> dict | N
               AND COALESCE(a.source,'')!='yard_capacity_exercise'
             ORDER BY CASE WHEN a.end_at>=? THEN 0 ELSE 1 END,a.start_at DESC
         """, (technician_id, datetime.now().isoformat(timespec="minutes"))).fetchall()
-        return next((item for item in map(dict, rows)
-                     if _appointment_matches_reference(item, job_reference)), None)
+        matches=[item for item in map(dict, rows) if _appointment_matches_reference(item, job_reference)]
+        from vehicle_recheck import active as active_recheck, review_time
+        today=review_time().date().isoformat()
+        returned=[item for item in matches if str(item['start_at'])[:10]==today and active_recheck(conn,item['id'])]
+        return returned[0] if len(returned)==1 else next(iter(matches),None)
 
 
 def _mechanic_appointment_any(job_reference: object) -> dict | None:

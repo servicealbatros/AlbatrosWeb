@@ -218,6 +218,8 @@ def init_scheduler_db(db_path: Path) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mechanic_messages_sender ON scheduler_mechanic_messages(sender,status,created_at)")
         from mechanic_completion import schema as completion_schema
         completion_schema(conn)
+        from vehicle_recheck import schema as recheck_schema
+        recheck_schema(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS dashboard_yard_orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -478,8 +480,17 @@ def list_appointments(db_path: Path, start: str, end: str) -> list[dict]:
     start_dt, end_dt = _parse_local(start), _parse_local(end)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
+        from vehicle_recheck import schema as recheck_schema
+        recheck_schema(conn)
         rows = conn.execute("""
             SELECT a.*,t.name technician_name,t.color technician_color,
+                   rc.id IS NOT NULL AS recheck_open,rc.reason AS recheck_reason,
+                   rc.review_date AS recheck_date,
+                   rc.id IS NOT NULL AND NOT EXISTS(
+                       SELECT 1 FROM scheduler_mechanic_messages m WHERE m.appointment_id=a.id
+                       AND m.action='delay' AND m.status='processed' AND m.id>COALESCE((
+                           SELECT MAX(h.id) FROM scheduler_mechanic_messages h WHERE h.appointment_id=a.id
+                           AND h.action='engineer_recheck'),0)) AS recheck_awaiting_estimate,
                    EXISTS(SELECT 1 FROM scheduler_mechanic_messages m
                           WHERE m.appointment_id=a.id AND m.action='delay'
                             AND m.status IN ('awaiting_duration','needs_review')) AS delay_reported,
@@ -489,10 +500,20 @@ def list_appointments(db_path: Path, start: str, end: str) -> list[dict]:
                                       WHERE h.appointment_id=a.id)) AS completion_check_pending
             FROM scheduler_appointments a
             LEFT JOIN scheduler_technicians t ON t.id=a.technician_id
+            LEFT JOIN vehicle_rechecks rc ON rc.id=(SELECT MAX(r.id) FROM vehicle_rechecks r
+                WHERE r.appointment_id=a.id AND r.state='open')
             WHERE a.end_at>? AND a.start_at<? AND a.status!='anulat'
             ORDER BY a.start_at,a.technician_id
         """, (start_dt.isoformat(timespec="minutes"), end_dt.isoformat(timespec="minutes"))).fetchall()
-        return [dict(row) for row in rows]
+        items=[dict(row) for row in rows]
+        from vehicle_recheck import latest_open
+        for item in items:
+            if item.get('continued_from_id') and not item['recheck_open']:
+                previous=latest_open(conn,item['id'])
+                if previous:
+                    item.update(recheck_open=True,recheck_reason=previous['reason'],recheck_date=previous['review_date'],
+                                recheck_awaiting_estimate=False)
+        return items
 
 
 def get_appointment(db_path: Path, appointment_id: int) -> dict | None:

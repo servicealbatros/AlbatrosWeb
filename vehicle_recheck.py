@@ -2,6 +2,25 @@
 import json
 import re
 import sqlite3
+from datetime import datetime, timezone
+from mechanic_schedule_clock import local_time
+
+
+def review_time():
+    return local_time(datetime.now(timezone.utc))
+
+
+def review_interval(row, moment):
+    """Keep the old interval as a reference, but bring past work to the review day."""
+    start=local_time(datetime.fromisoformat(row['start_at'])).replace(tzinfo=None)
+    end=local_time(datetime.fromisoformat(row['end_at'])).replace(tzinfo=None)
+    day=local_time(moment).date()
+    if end<=start:
+        raise ValueError('Intervalul programării este invalid. Verifică programarea înainte de revenire.')
+    if start.date()>=day:
+        return row['start_at'],row['end_at']
+    moved=datetime.combine(day,start.time())
+    return moved.isoformat(timespec='minutes'),(moved+(end-start)).isoformat(timespec='minutes')
 
 
 def schema(conn):
@@ -15,34 +34,61 @@ def schema(conn):
         previous_message_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         completed_at TEXT)''')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_vehicle_rechecks_appointment ON vehicle_rechecks(appointment_id,state)')
+    columns={r[1] for r in conn.execute('PRAGMA table_info(vehicle_rechecks)')}
+    for column in ('review_date','scheduled_start_at','scheduled_end_at'):
+        if column not in columns:
+            conn.execute('ALTER TABLE vehicle_rechecks ADD COLUMN '+column+' TEXT')
 
 
 def active(conn, ident):
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_rechecks'").fetchone():
         return False
-    return bool(conn.execute("SELECT 1 FROM vehicle_rechecks WHERE appointment_id=? AND state='open'", (ident,)).fetchone())
+    return latest_open(conn,ident) is not None
+
+
+def ancestors(conn,ident):
+    ids=[]
+    while ident and ident not in ids:
+        ids.append(ident)
+        parent=conn.execute('SELECT continued_from_id FROM scheduler_appointments WHERE id=?',(ident,)).fetchone()
+        ident=parent[0] if parent else None
+    return ids
+
+
+def latest_open(conn,ident):
+    ids=ancestors(conn,ident)
+    return conn.execute("SELECT * FROM vehicle_rechecks WHERE state='open' AND appointment_id IN ("+
+                        ','.join('?' for _ in ids)+") ORDER BY id DESC LIMIT 1",ids).fetchone()
 
 
 def finish(conn, ident):
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_rechecks'").fetchone():
-        conn.execute("UPDATE vehicle_rechecks SET state='completed',completed_at=CURRENT_TIMESTAMP WHERE appointment_id=? AND state='open'", (ident,))
+        ids=ancestors(conn,ident)
+        conn.execute("UPDATE vehicle_rechecks SET state='completed',completed_at=CURRENT_TIMESTAMP WHERE state='open' AND appointment_id IN ("+
+                     ','.join('?' for _ in ids)+')',ids)
 
 
 def completion_guard(conn):
     """Administrative resolution/billing must not finish an open engineer return."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_rechecks'").fetchone():
         return ''
-    return " AND id NOT IN (SELECT appointment_id FROM vehicle_rechecks WHERE state='open')"
+    return """ AND id NOT IN (WITH RECURSIVE held(id) AS (
+        SELECT appointment_id FROM vehicle_rechecks WHERE state='open'
+        UNION SELECT a.id FROM scheduler_appointments a JOIN held h ON a.continued_from_id=h.id)
+        SELECT id FROM held)"""
 
 
 def history(conn, ident):
     schema(conn)
     rows=[]
-    for r in conn.execute('SELECT * FROM vehicle_rechecks WHERE appointment_id=? ORDER BY id DESC', (ident,)):
+    ids=ancestors(conn,ident)
+    for r in conn.execute('SELECT * FROM vehicle_rechecks WHERE appointment_id IN ('+
+                          ','.join('?' for _ in ids)+') ORDER BY id DESC',ids):
         previous=json.loads(r['previous_message_json']) if r['previous_message_json'] else None
         rows.append(dict(id=r['id'], engineer_name=r['engineer_name'], reason=r['reason'],
                  created_at=r['created_at'].replace(' ', 'T')+'Z', state=r['state'],
                  notification_status=r['notification_status'], delivery_status=r['delivery_status'],
+                 review_date=r['review_date'], scheduled_start_at=r['scheduled_start_at'],
                  client_previously_notified=bool(previous and previous.get('status')=='sent'),
                  previous_client_message={k:previous.get(k) for k in ('message','status','delivery_status','verified_at')} if previous else None))
     return rows
@@ -59,7 +105,9 @@ def result(row):
     if row['delivery_status']=='failed':
         warning = 'Mașina este în lucru, dar mesajul către mecanic nu a fost livrat. Anunță-l direct.'
     return dict(ok=True, recheck_id=row['id'], appointment_id=row['appointment_id'],
-                notification_status=status, delivery_status=row['delivery_status'], warning=warning)
+                notification_status=status, delivery_status=row['delivery_status'], warning=warning,
+                review_date=row['review_date'],scheduled_start_at=row['scheduled_start_at'],scheduled_end_at=row['scheduled_end_at'],
+                department=json.loads(row['previous_appointment_json']).get('department') or 'mecanica')
 
 
 async def return_to_work(db, ident, data, actor, sender, normalize_phone):
@@ -88,6 +136,8 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
             raise ValueError('Starea mașinii s-a schimbat. Reîncarcă lista înainte de revenire.')
         if row['notification_status'] in {'sending','needs_review'}:
             raise ValueError('O trimitere către client este încă neconfirmată. Verifică WhatsApp înainte de revenire.')
+        moment=local_time(review_time())
+        start_at,end_at=review_interval(row,moment)
         technician = conn.execute('SELECT * FROM scheduler_technicians WHERE id=?', (row['technician_id'],)).fetchone()
         phone = ''
         if technician and technician['active'] and technician['phone']:
@@ -96,26 +146,31 @@ async def return_to_work(db, ident, data, actor, sender, normalize_phone):
             except Exception:
                 pass
         label = ' · '.join(str(row[k] or '') for k in ('registration','job_number')).strip(' ·')
+        command=re.search(r'\bAPP-\d+\b',str(row['job_number'] or ''),re.I)
+        command=command[0] if command else row['registration'] or row['job_number']
         message = (f'ALBATROS AI · REVERIFICARE\n{label}\n'
-                   f'Mașina revine la tine pentru reverificare și este din nou ÎN LUCRU în Programator.\n'
+                   f'Mașina revine la tine pentru reverificare și este ÎN LUCRU în programul din {datetime.fromisoformat(start_at).strftime("%d.%m.%Y")}.\n'
                    f'Motiv: {reason}\nInginer service: {name}\n'
+                   f'Verifică mașina și anunță întârzierea în funcție de ce găsești și de timpul suplimentar necesar.\n'
+                   f'De exemplu: {command} ÎNTÂRZIERE 1h (înlocuiește 1h cu estimarea ta).\n'
                    f'După remediere, trimite {row["registration"] or row["job_number"]} GATA și confirmă verificările cerute.')
         inspection = conn.execute('SELECT * FROM vehicle_ready_inspections WHERE appointment_id=?', (ident,)).fetchone()
         old_message = conn.execute('SELECT * FROM vehicle_ready_messages WHERE appointment_id=?', (ident,)).fetchone()
         recheck_id = conn.execute('''INSERT INTO vehicle_rechecks
             (appointment_id,request_key,actor,engineer_name,reason,technician_id,notification_phone,message,
-             notification_status,previous_appointment_json,previous_inspection_json,previous_message_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+             notification_status,previous_appointment_json,previous_inspection_json,previous_message_json,
+             review_date,scheduled_start_at,scheduled_end_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
             (ident,key,actor,name,reason,row['technician_id'],phone,message,'sending' if phone else 'missing_contact',
              json.dumps(dict(row)),json.dumps(dict(inspection)) if inspection else None,
-             json.dumps(dict(old_message)) if old_message else None)).lastrowid
+             json.dumps(dict(old_message)) if old_message else None,moment.date().isoformat(),start_at,end_at)).lastrowid
         # Preserve the old message/inspection in the immutable return record.
         # The next completed cycle must require a new engineer decision.
         conn.execute('DELETE FROM vehicle_ready_messages WHERE appointment_id=?', (ident,))
         conn.execute('UPDATE vehicle_ready_inspections SET verified=0 WHERE appointment_id=?', (ident,))
-        conn.execute('''UPDATE scheduler_appointments SET status='in_lucru',completion_note=?,
+        conn.execute('''UPDATE scheduler_appointments SET status='in_lucru',completion_note=?,start_at=?,end_at=?,
                         updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?''',
-                     (f'Reverificare cerută de {name}: {reason}',ident))
+                     (f'Reverificare cerută de {name}: {reason}',start_at,end_at,ident))
         if technician:
             conn.execute('''INSERT INTO scheduler_mechanic_messages
                 (technician_id,appointment_id,sender,message,action,status)

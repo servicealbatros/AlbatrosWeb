@@ -4,7 +4,8 @@ import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch, Mock
+from datetime import datetime, timezone
 from scheduler import init_scheduler_db
 from vehicle_ready import connection, listing, verify, send
 from vehicle_recheck import return_to_work, active, history, completion_guard
@@ -12,6 +13,8 @@ from mechanic_completion import request_check, confirm_check
 
 class RecheckTests(IsolatedAsyncioTestCase):
     def setUp(self):
+        self.moment=datetime(2026,12,18,10,0,tzinfo=timezone.utc)
+        clock=patch('vehicle_recheck.review_time',return_value=self.moment);clock.start();self.addCleanup(clock.stop)
         self.tmp=TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.addCleanup(gc.collect)
         self.db=Path(self.tmp.name)/'test.db';init_scheduler_db(self.db)
         with connection(self.db) as c:
@@ -28,19 +31,29 @@ class RecheckTests(IsolatedAsyncioTestCase):
             return dict(c.execute('SELECT * FROM scheduler_appointments WHERE id=1').fetchone())
     async def perform(self,**changes):
         return await return_to_work(self.db,1,{**self.data,**changes},'engineer',self.sender,str)
-    async def test_return_preserves_assignment_times_and_targets_mechanic_not_client(self):
+    async def test_old_return_moves_to_review_day_and_targets_mechanic_not_client(self):
         verify(self.db,1,dict(verified=True,engineer_name='Inginer test',updated_at=self.row['updated_at']),'engineer')
         before=self.appointment();result=await self.perform();after=self.appointment()
         self.assertEqual(after['status'],'in_lucru');self.assertEqual(result['notification_status'],'sent')
-        for key in ['technician_id','start_at','end_at','registration','job_number','request_id']:self.assertEqual(before[key],after[key])
+        for key in ['technician_id','registration','job_number','request_id','estimated_hours']:self.assertEqual(before[key],after[key])
+        self.assertEqual(after['start_at'],'2026-12-18T08:30');self.assertEqual(after['end_at'],'2026-12-18T09:30')
+        self.assertEqual(result['review_date'],'2026-12-18')
         self.assertIn(self.data['reason'],after['completion_note']);self.assertEqual(listing(self.db,1),[])
         self.sender.assert_awaited_once();self.assertEqual(self.sender.await_args.args[0],'0700000001')
         self.assertEqual(self.sender.await_args.kwargs['kind'],'mechanic_recheck')
         self.assertIn('APP-TEST',self.sender.await_args.args[1]);self.assertIn(self.data['reason'],self.sender.await_args.args[1])
+        self.assertIn('18.12.2026',self.sender.await_args.args[1]);self.assertIn('ÎNTÂRZIERE 1h',self.sender.await_args.args[1])
         with connection(self.db) as c:
             c.row_factory=sqlite3.Row
             self.assertTrue(active(c,1));self.assertEqual(c.execute('SELECT verified FROM vehicle_ready_inspections').fetchone()[0],0)
             self.assertEqual(history(c,1)[0]['reason'],self.data['reason'])
+            previous=json.loads(c.execute('SELECT previous_appointment_json FROM vehicle_rechecks').fetchone()[0])
+            self.assertEqual(previous['start_at'],before['start_at'])
+        from scheduler import list_appointments
+        today=list_appointments(self.db,'2026-12-18T00:00','2026-12-19T00:00')
+        self.assertEqual(len(today),1);self.assertEqual(today[0]['id'],1)
+        self.assertTrue(today[0]['recheck_open']);self.assertTrue(today[0]['recheck_awaiting_estimate'])
+        self.assertEqual(list_appointments(self.db,'2026-12-16T00:00','2026-12-17T00:00'),[])
     async def test_persistent_key_replay_never_sends_or_returns_vehicle_again(self):
         first=await self.perform();second=await self.perform()
         self.assertEqual(first,second);self.sender.assert_awaited_once()
@@ -93,7 +106,7 @@ class RecheckTests(IsolatedAsyncioTestCase):
         await self.perform()
         check=request_check(self.db,1,77,'mechanic','B01TST GATA')
         sync.sync_local_schedule(self.db,[{**native,'start_at':'2026-12-16T10:00','end_at':'2026-12-16T11:00'}])
-        after=self.appointment();self.assertEqual(after['status'],'in_lucru');self.assertEqual(after['start_at'],'2026-12-16T08:30')
+        after=self.appointment();self.assertEqual(after['status'],'in_lucru');self.assertEqual(after['start_at'],'2026-12-18T08:30')
         with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET status='finalizat' WHERE request_id=?"+completion_guard(c),(5,))
         self.assertEqual(self.appointment()['status'],'in_lucru')
         # A passive DSM refresh must not invalidate the new mechanic question.
@@ -124,6 +137,57 @@ class RecheckTests(IsolatedAsyncioTestCase):
         duplicate=await self.perform()
         self.assertEqual(duplicate['notification_status'],'sending')
         release.set();await first;self.sender.assert_awaited_once()
+
+    async def test_same_day_is_kept_and_replay_next_day_does_not_move_it_again(self):
+        with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET start_at='2026-12-18T13:00',end_at='2026-12-18T14:00' WHERE id=1")
+        await self.perform()
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,19,10,tzinfo=timezone.utc)):
+            await self.perform()
+        self.assertEqual(self.appointment()['start_at'],'2026-12-18T13:00');self.sender.assert_awaited_once()
+
+    async def test_bucharest_midnight_and_weekend_use_actual_review_date(self):
+        with patch('vehicle_recheck.review_time',return_value=datetime(2026,12,18,22,30,tzinfo=timezone.utc)):
+            result=await self.perform()
+        self.assertEqual(result['review_date'],'2026-12-19')
+        self.assertEqual(self.appointment()['start_at'],'2026-12-19T08:30')
+        self.assertIn('19.12.2026',self.sender.await_args.args[1])
+
+    async def test_future_booking_is_not_brought_back_without_authorization(self):
+        with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET start_at='2026-12-21T13:00',end_at='2026-12-21T14:00' WHERE id=1")
+        await self.perform()
+        self.assertEqual(self.appointment()['start_at'],'2026-12-21T13:00')
+
+    async def test_mechanic_delay_targets_todays_return_instead_of_future_same_job(self):
+        import app
+        from scheduler import list_appointments
+        with connection(self.db) as c:
+            c.execute("UPDATE scheduler_appointments SET job_number='APP-4321',request_id=NULL WHERE id=1")
+            c.execute('''INSERT INTO scheduler_appointments
+                (id,technician_id,start_at,end_at,status,registration,phone,job_number,operations,estimated_hours)
+                VALUES(2,77,'2026-12-21T10:00','2026-12-21T11:00','programat','B01TST','0700000002','APP-4321','Alt bloc',1)''')
+        await self.perform()
+        with patch.object(app,'DB_PATH',self.db),patch.object(app,'_is_beta_test_phone',return_value=False), \
+             patch.object(app,'send_whatsapp_text',AsyncMock()),patch.object(app,'_log_mechanic_message_for_request',Mock()):
+            self.assertEqual(app._mechanic_appointment(77,'APP-4321')['id'],1)
+            self.assertTrue(await app._route_mechanic_message('40700000001','APP-4321 ÎNTÂRZIERE 2h'))
+        self.assertEqual(self.appointment()['status'],'neterminat')
+        today=list_appointments(self.db,'2026-12-18T00:00','2026-12-19T00:00')
+        returned=next(a for a in today if a['id']==1)
+        self.assertTrue(returned['recheck_open']);self.assertFalse(returned['recheck_awaiting_estimate'])
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT SUM(estimated_hours) FROM scheduler_appointments WHERE continued_from_id=1').fetchone()[0],2)
+            child=c.execute('SELECT id,start_at FROM scheduler_appointments WHERE continued_from_id=1').fetchone()
+            self.assertTrue(child[1].startswith('2026-12-21'))
+            self.assertTrue(active(c,child[0]))
+            c.execute("UPDATE scheduler_appointments SET status='finalizat' WHERE request_id IS NULL"+completion_guard(c))
+            self.assertEqual(c.execute('SELECT status FROM scheduler_appointments WHERE id=?',(child[0],)).fetchone()[0],'programat')
+        continuation=next(a for a in list_appointments(self.db,'2026-12-21T00:00','2026-12-22T00:00') if a['id']==child[0])
+        self.assertTrue(continuation['recheck_open']);self.assertFalse(continuation['recheck_awaiting_estimate'])
+        new=request_check(self.db,child[0],77,'mechanic','APP-4321 GATA')
+        confirm_check(self.db,new['check']['id'],'mechanic',f"CONFIRM V{new['check']['id']}",77)
+        current=listing(self.db,child[0])[0]
+        self.assertFalse(current['inspected']);self.assertEqual(current['rechecks'][0]['state'],'completed')
+        with connection(self.db) as c:self.assertFalse(active(c,1))
 
 if __name__=='__main__':
     import unittest

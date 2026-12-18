@@ -3499,10 +3499,18 @@ async def startup():
     app.state.mechanic_schedule_automation_task = asyncio.create_task(_mechanic_schedule_automation_loop())
     app.state.pre_arrival_task = asyncio.create_task(_pre_arrival_loop())
     app.state.vehicle_recheck_rollover_task = asyncio.create_task(_vehicle_recheck_rollover_loop())
+    app.state.dashboard_archive_task = asyncio.create_task(_dashboard_archive_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    archive_task=getattr(app.state,'dashboard_archive_task',None)
+    if archive_task:
+        archive_task.cancel()
+        try:
+            await archive_task
+        except asyncio.CancelledError:
+            pass
     recheck_task=getattr(app.state,'vehicle_recheck_rollover_task',None)
     if recheck_task:
         recheck_task.cancel()
@@ -3930,8 +3938,8 @@ def debug_latest_requests():
 def requests():
     from dsm_accepted_offers import reconcile_existing_bookings
     reconcile_existing_bookings(DB_PATH)
-    rows = list_requests(include_dsm_accepted=True)
     archived_ids = _archive_ids()
+    rows = list_requests(include_dsm_accepted=True,exclude_archived=True)
     rows = [row for row in rows if int(row["id"]) not in archived_ids]
     from request_revisions import metadata as revision_metadata
     revision_links=revision_metadata(DB_PATH)
@@ -3949,7 +3957,8 @@ def requests():
         # A scheduler appointment writes ``programat`` transactionally in the
         # database. That authoritative state must repair an older dashboard
         # map entry such as ``ofertat`` left by the offer workflow.
-        if database_status in {"programat", "rezolvat"} or item.get('source') == 'dsm_accepted_offer':
+        from request_archive_policy import TERMINAL
+        if database_status in TERMINAL or item.get('source') == 'dsm_accepted_offer':
             status = database_status
             if req_id and REQUEST_STATUS.get(int(req_id)) != status:
                 REQUEST_STATUS[int(req_id)] = status
@@ -3996,41 +4005,30 @@ def requests():
 
 
 def _archive_init(conn):
-    conn.execute("CREATE TABLE IF NOT EXISTS request_archive (request_id INTEGER PRIMARY KEY, archived_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+    from request_archive_policy import schema
+    schema(conn)
 
 
 def _archive_ids():
+    from request_archive_policy import synchronize
+    synchronize(DB_PATH)
     with sqlite3.connect(DB_PATH) as conn:
         _archive_init(conn)
         return {int(row[0]) for row in conn.execute("SELECT request_id FROM request_archive")}
 
 
 def _archive_candidates(conn, before):
-    datetime.strptime(before, '%Y-%m-%d')
-    _archive_init(conn)
-    conn.row_factory = sqlite3.Row
-    protected = {'acceptat','programat','de_programat','in_lucru','running','searching','identifying_vehicle','searching_parts','searching_labour','accepted','scheduled'}
-    busy = {int(j['request_id']) for j in _load_robot_jobs() if j.get('request_id') and str(j.get('status','')).upper() in {'RUNNING','QUEUED','RETRY','WAITING'}}
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if 'scheduler_appointments' in tables:
-        busy.update(int(r[0]) for r in conn.execute("SELECT request_id FROM scheduler_appointments WHERE request_id IS NOT NULL AND status NOT IN ('anulat','finalizat')"))
-    rows = conn.execute("SELECT * FROM service_requests WHERE created_at < ? AND id NOT IN (SELECT request_id FROM request_archive) ORDER BY id DESC", (before,)).fetchall()
-    eligible=[]
-    for r in rows:
-        database_status = str(r['status'] or '').strip().lower()
-        mapped_status = str(REQUEST_STATUS.get(int(r['id']), database_status)).strip().lower()
-        if database_status != 'rezolvat' or mapped_status != 'rezolvat':
-            continue
-        if int(r['id']) in busy:
-            continue
-        eligible.append(dict(r))
-    return eligible
+    from request_archive_policy import candidates
+    return candidates(conn,before)
 
 
 @app.get('/api/dashboard/archive')
 def dashboard_archive(request: Request, before: str | None = None):
     if not getattr(request.state,'dashboard_user',None):
         raise HTTPException(status_code=401)
+    if not before:
+        from request_archive_policy import synchronize
+        synchronize(DB_PATH)
     with sqlite3.connect(DB_PATH) as conn:
         _archive_init(conn)
         if before:
@@ -4063,7 +4061,8 @@ async def dashboard_archive_apply(request: Request):
             raise HTTPException(status_code=400,detail='Dată invalidă')
         selected={int(x) for x in data.get('ids',[])}
         ids=[r['id'] for r in candidates if r['id'] in selected]
-        conn.executemany('INSERT OR IGNORE INTO request_archive(request_id) VALUES (?)',[(i,) for i in ids])
+        from request_archive_policy import archive
+        archive(conn,ids,before=str(data.get('before','')))
     return {'archived':len(ids)}
 
 
@@ -4080,8 +4079,9 @@ def dashboard_archive_one(request_id: int, request: Request):
             return {'ok':True,'request_id':request_id}
         candidates = _archive_candidates(conn,'9999-12-31')
         if request_id not in {int(r['id']) for r in candidates}:
-            raise HTTPException(status_code=409,detail='Poți arhiva numai cererile cu statusul Rezolvat, fără căutări sau programări active.')
-        conn.execute('INSERT INTO request_archive(request_id) VALUES (?)',(request_id,))
+            raise HTTPException(status_code=409,detail='Se arhivează cererile anulate, programate sau rezolvate. Cererea mai are de lucru.')
+        from request_archive_policy import archive
+        archive(conn,[request_id])
     return {'ok':True,'request_id':request_id}
 
 
@@ -4090,7 +4090,11 @@ def dashboard_archive_restore(request_id: int, request: Request):
     _require_local_vehicle_action(request,request.headers.get('X-Human-Action'),'archive-requests')
     with sqlite3.connect(DB_PATH) as conn:
         _archive_init(conn)
-        conn.execute('DELETE FROM request_archive WHERE request_id=?',(request_id,))
+        from request_archive_policy import restore
+        try:
+            restore(conn,request_id)
+        except ValueError as exc:
+            raise HTTPException(404,str(exc)) from None
         from request_revisions import schema as revision_schema
         revision_schema(conn)
         conn.execute('UPDATE request_revisions SET active=0 WHERE old_request_id=?',(request_id,))
@@ -4104,7 +4108,7 @@ def archive_cleanup_page(request: Request):
     return HTMLResponse("""<!doctype html><meta charset="utf-8"><title>Arhiva cererilor</title>
 <style>body{font:16px system-ui;margin:25px;background:#f4f7fb}button,input{padding:10px;margin:5px}article{background:white;padding:12px;margin:8px}</style>
 <a href="/cereri">Înapoi la dashboard</a><h1>Arhiva cererilor</h1>
-<p>Alege data-limită. Se arhivează numai cererile cu statusul Rezolvat, fără căutări sau programări active. Datele sunt păstrate și pot fi restaurate.</p>
+<p>Cererile anulate, programate și rezolvate merg automat în arhivă. Fișele, istoricul și programările sunt păstrate. Le poți restaura explicit din arhivă sau arhiva după data-limită de mai jos.</p>
 <input type="date" id="before"><button onclick="preview()">Previzualizează cererile vechi</button><button id="apply" disabled onclick="applyArchive()">Arhivează cererile afișate</button><button onclick="loadArchive()">Vezi arhiva</button><p id="status"></p><div id="rows"></div>
 <script>
 let selected=[];
@@ -4120,6 +4124,7 @@ def archive_page(request: Request):
     if not getattr(request.state, 'dashboard_user', None):
         raise HTTPException(status_code=401)
     html = requests_dashboard()
+    html = html.replace('data-request-view="active"','data-request-view="archive"',1)
     html = html.replace('Albatros AI - Centrala Cereri', 'Albatros AI - Cereri arhivate')
     html = html.replace('Centrala Cereri Albatros AI', 'Cereri arhivate')
     html = html.replace('<button class="primary-action" onclick="toggleNewRequest()">+ Cerere nouă</button>', '<a class="link-button" href="/cereri">Înapoi la dashboard</a>')
@@ -8473,6 +8478,19 @@ async def _mechanic_schedule_automation_loop():
         except Exception:
             pass
         await asyncio.sleep(15)
+
+
+async def _dashboard_archive_loop():
+    from request_archive_policy import synchronize
+    await asyncio.sleep(3)
+    while True:
+        try:
+            app.state.dashboard_archive_last_run=await asyncio.to_thread(synchronize,DB_PATH)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            app.state.dashboard_archive_last_run={'error':type(error).__name__}
+        await asyncio.sleep(7200)
 
 
 async def _vehicle_recheck_rollover_loop():

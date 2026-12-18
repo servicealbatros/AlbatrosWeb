@@ -60,6 +60,16 @@ class RecheckTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.perform(request_key='b'*32)
         with self.assertRaises(ValueError):await self.perform(reason='Different return')
         self.sender.assert_awaited_once()
+
+    async def test_audit_links_exact_calendar_reason_recipient_and_message_without_phone_exposure(self):
+        from vehicle_recheck import audit
+        await self.perform();before=self.appointment()
+        row=audit(self.db,1)[0]
+        self.assertTrue(row['visible_on_review_day']);self.assertTrue(row['reason_in_message'])
+        self.assertTrue(row['recipient_matches_mechanic']);self.assertEqual(row['meta_id'],'mechanic-meta')
+        self.assertEqual(row['delivery_status'],'delivered')
+        self.assertNotIn('0700000001',json.dumps(row));self.assertNotIn('notification_phone',row)
+        self.assertEqual(self.appointment(),before);self.sender.assert_awaited_once()
     async def test_required_fields_and_stale_state_do_not_change_anything(self):
         for data in [dict(return_confirmed=False),dict(return_confirmed='true'),dict(engineer_name=''),dict(reason=''),dict(reason='x'*2001),dict(request_key='bad'),dict(updated_at='stale')]:
             with self.subTest(data=data),self.assertRaises(ValueError):await self.perform(**data)

@@ -24,6 +24,18 @@ def schema(conn):
     conn.execute('''CREATE UNIQUE INDEX IF NOT EXISTS idx_completion_check_pending
         ON scheduler_completion_checks(appointment_id) WHERE status='awaiting_confirmation' ''')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_completion_check_history ON scheduler_completion_checks(appointment_id,id)')
+    conn.execute('''CREATE TABLE IF NOT EXISTS scheduler_completion_prompts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,check_id INTEGER NOT NULL,sender TEXT NOT NULL,
+        message_id TEXT UNIQUE,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_completion_prompt_sender ON scheduler_completion_prompts(sender,id)')
+    conn.execute('''CREATE TABLE IF NOT EXISTS scheduler_completion_focus (
+        sender TEXT PRIMARY KEY,check_id INTEGER,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+
+
+def _focus(conn, sender, ident):
+    conn.execute('''INSERT INTO scheduler_completion_focus(sender,check_id) VALUES(?,?)
+        ON CONFLICT(sender) DO UPDATE SET check_id=excluded.check_id,updated_at=CURRENT_TIMESTAMP''',
+        (sender, ident))
 
 
 def fingerprint(row):
@@ -50,7 +62,7 @@ def question(check, appointment):
     return (f'Înainte să marchez GATA: {label}.\n'
             'Ai verificat strângerea roților și strângerea tuturor pieselor și prinderilor la care ai intervenit?\n'
             'Efectuează ambele verificări, apoi răspunde DA.\n'
-            f'Dacă ai mai multe mașini în așteptare, folosește CONFIRM V-{check["id"]}.\n'
+            'Pentru altă mașină, folosește „Răspunde” la întrebarea ei și scrie DA.\n'
             'Până la confirmare, mașina nu apare GATA. Confirmarea este valabilă 30 de minute.')
 
 
@@ -106,7 +118,18 @@ def pending_for_sender(db, sender, technician_id=None):
             (sender, technician_id, technician_id))]
 
 
-def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False):
+def record_prompt(db, ident, sender, result):
+    messages = result.get('messages') if isinstance(result, dict) else None
+    message_id = str(messages[0].get('id') or '') if isinstance(messages, list) and messages and isinstance(messages[0], dict) else ''
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        schema(conn)
+        conn.execute('''INSERT INTO scheduler_completion_prompts(check_id,sender,message_id)
+            VALUES(?,?,?) ON CONFLICT(message_id) DO NOTHING''', (ident, sender, message_id or None))
+        _focus(conn, sender, ident)
+
+
+def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False, reply_to=None):
     yes = is_yes(text)
     if not yes and (ident is None or confirmation_id(text) != ident):
         raise ValueError('Confirmă explicit ambele verificări folosind codul primit.')
@@ -115,22 +138,47 @@ def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False):
         conn.execute('BEGIN IMMEDIATE')
         schema(conn)
         if yes:
-            # Resolve and confirm in the same transaction, so DA cannot race a
-            # second question or accidentally select a different pending job.
-            pending = conn.execute('''SELECT id FROM scheduler_completion_checks
-                WHERE sender=? AND status='awaiting_confirmation' ''', (sender,)).fetchall()
-            if not pending:
-                return {'status': 'no_pending'}
-            if len(pending) != 1:
+            # A quoted question selects its exact car. Otherwise DA answers the
+            # active question, including an already-used question:
+            # a duplicate DA must never advance to another pending vehicle.
+            if reply_to == '__ambiguous__':
+                if not conn.execute("SELECT 1 FROM scheduler_completion_checks WHERE sender=? AND status='awaiting_confirmation' LIMIT 1", (sender,)).fetchone():
+                    return {'status': 'no_pending'}
+                _focus(conn, sender, None)
                 return {'status': 'ambiguous'}
-            if ident is not None and ident != pending[0]['id']:
+            if reply_to:
+                prompt = conn.execute('''SELECT check_id FROM scheduler_completion_prompts
+                    WHERE sender=? AND message_id=?''', (sender, reply_to)).fetchone()
+                if not prompt:
+                    pending = conn.execute("SELECT 1 FROM scheduler_completion_checks WHERE sender=? AND status='awaiting_confirmation' LIMIT 1", (sender,)).fetchone()
+                    if pending:
+                        _focus(conn, sender, None)
+                    return {'status': 'unknown_prompt' if pending else 'no_pending'}
+            else:
+                prompt = conn.execute('SELECT check_id FROM scheduler_completion_focus WHERE sender=?', (sender,)).fetchone()
+                if prompt and prompt['check_id'] is None:
+                    return {'status': 'unknown_prompt'}
+            if prompt:
+                selected_id = prompt['check_id']
+            else:
+                # Compatibility for a single question sent before prompt links
+                # were introduced. Never infer a car from an unknown quote.
+                pending = conn.execute('''SELECT id FROM scheduler_completion_checks
+                    WHERE sender=? AND status='awaiting_confirmation' ''', (sender,)).fetchall()
+                if not pending:
+                    return {'status': 'no_pending'}
+                if len(pending) != 1:
+                    return {'status': 'ambiguous'}
+                selected_id = pending[0]['id']
+            if ident is not None and ident != selected_id:
                 return {'status': 'stale'}
-            ident = pending[0]['id']
+            ident = selected_id
         check = conn.execute('''SELECT *,created_at>=datetime('now','-30 minutes') AS fresh
             FROM scheduler_completion_checks WHERE id=? AND sender=?''', (ident, sender)).fetchone()
         if not check or (technician_id is None and not beta_test) or (
                 technician_id is not None and technician_id != check['technician_id']):
             raise ValueError('Nu există o verificare cerută acestui mecanic pentru codul primit.')
+        _focus(conn, sender, check['id'])
         if check['status'] != 'awaiting_confirmation':
             return {'status': 'already_processed'}
         row = conn.execute('SELECT * FROM scheduler_appointments WHERE id=?', (check['appointment_id'],)).fetchone()

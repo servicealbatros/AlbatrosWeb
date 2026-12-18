@@ -9729,27 +9729,39 @@ def _supersede_mechanic_reference(technician_id: int, sender: str) -> None:
             (technician_id, _conversation_digits(sender)))
 
 
-async def _route_mechanic_completion_reply(sender: str, body: str, technician: dict | None, beta_test: bool) -> bool:
+async def _send_mechanic_check_question(sender: str, check: dict, appointment: dict, prefix: str = ''):
+    from mechanic_completion import question, record_prompt
+    result = await send_whatsapp_text(sender, prefix + question(check, appointment))
+    record_prompt(DB_PATH, check['id'], _conversation_digits(sender), result)
+
+
+def _mechanic_check_selection_message(checks):
+    cars = '\n'.join(f"{check.get('registration') or ''} · {check.get('job_number') or ''}" for check in checks)
+    return ('Sunt mai multe mașini în așteptarea verificării. Folosește „Răspunde” la întrebarea mașinii respective '
+            'și scrie doar DA. Sau trimite numărul mașinii urmat de GATA ca să repet întrebarea pentru ea.\n' + cars)
+
+
+async def _route_mechanic_completion_reply(sender: str, body: str, technician: dict | None, beta_test: bool,
+                                          reply_to: str | None = None) -> bool:
     if not technician and not beta_test:
         return False
-    from mechanic_completion import confirmation_id, confirm_check, is_yes, pending_for_sender, question
+    from mechanic_completion import confirmation_id, confirm_check, is_yes, pending_for_sender
     ident = confirmation_id(body)
     technician_id = int(technician['id']) if technician else None
     digits = _conversation_digits(sender)
     if ident is not None or is_yes(body):
         try:
-            result = confirm_check(DB_PATH, ident, digits, body, technician_id, beta_test)
+            result = confirm_check(DB_PATH, ident, digits, body, technician_id, beta_test, reply_to=reply_to)
         except ValueError as exc:
             await send_whatsapp_text(sender, str(exc))
             return True
         if result['status'] == 'no_pending':
             return False
-        if result['status'] == 'ambiguous':
+        if result['status'] in {'ambiguous', 'unknown_prompt'}:
             checks = pending_for_sender(DB_PATH, digits, technician_id)
-            await send_whatsapp_text(sender,
-                'Ai mai multe mașini în așteptarea verificării. Precizează mașina folosind codul ei:\n' + '\n'.join(
-                    f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
-                    for check in checks))
+            await send_whatsapp_text(sender, _mechanic_check_selection_message(checks)
+                                     if result['status'] == 'ambiguous' else
+                                     'Nu am identificat întrebarea la care ai răspuns. Trimite numărul mașinii urmat de GATA, apoi răspunde DA la întrebarea ei.')
             return True
         if result['status'] == 'confirmed':
             row = result['appointment']
@@ -9771,12 +9783,10 @@ async def _route_mechanic_completion_reply(sender: str, body: str, technician: d
             if not all(check['fresh'] for check in checks):
                 message = 'O confirmare a expirat. Trimite din nou codul APP/devizului urmat de GATA, apoi efectuează și confirmă verificările cerute.'
             elif len(checks) == 1:
-                message = question(checks[0], checks[0])
+                await _send_mechanic_check_question(sender, checks[0], checks[0])
+                return True
             else:
-                message = ('Ai mai multe mașini în așteptarea verificării. După verificarea roților și a pieselor/prinderilor, '
-                           'confirmă separat codul mașinii corecte:\n' + '\n'.join(
-                               f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
-                               for check in checks))
+                message = _mechanic_check_selection_message(checks)
             await send_whatsapp_text(sender, message)
             return True
     return False
@@ -9800,22 +9810,21 @@ async def _clarify_unhandled_mechanic_message(sender: str, body: str, technician
         if not previous:
             return False
         technician = dict(previous)
-    from mechanic_completion import pending_for_sender, question
+    from mechanic_completion import pending_for_sender
     checks = pending_for_sender(DB_PATH, digits, int(technician['id']))
     appointment_id = checks[0]['appointment_id'] if len(checks) == 1 else None
     _record_mechanic_message(int(technician['id']), sender, body, appointment_id,
                              'clarification', 'needs_review')
     if checks:
         if len(checks) == 1 and checks[0]['fresh']:
-            message = 'Nu am înțeles răspunsul. Aștept confirmarea verificărilor pentru această lucrare.\n' + question(checks[0], checks[0])
+            await _send_mechanic_check_question(sender, checks[0], checks[0],
+                'Nu am înțeles răspunsul. Aștept confirmarea verificărilor pentru această lucrare.\n')
+            return True
         elif len(checks) == 1:
             message = ('Verificarea pentru această lucrare a expirat. Trimite din nou numărul mașinii sau codul APP/devizului '
                        'urmat de GATA, apoi confirmă verificarea roților și a pieselor/prinderilor cu DA.')
         else:
-            message = ('Nu am înțeles răspunsul și sunt mai multe mașini în așteptarea verificării. '
-                       'După verificările cerute, confirmă separat mașina corectă:\n' + '\n'.join(
-                           f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
-                           for check in checks))
+            message = _mechanic_check_selection_message(checks)
     elif _pending_mechanic_reference(int(technician['id']), sender):
         message = 'Pentru ce mașină este mesajul? Trimite numărul de înmatriculare sau codul APP/devizului lucrării.'
     else:
@@ -9826,7 +9835,7 @@ async def _clarify_unhandled_mechanic_message(sender: str, body: str, technician
     return True
 
 
-async def _route_mechanic_message(sender: str, body: str) -> bool:
+async def _route_mechanic_message(sender: str, body: str, reply_to: str | None = None) -> bool:
     normalized = _normalize_text(body)
     job_reference = _extract_mechanic_job_reference(body)
     beta_test = _is_beta_test_phone(sender)
@@ -9850,7 +9859,7 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
             + (f"Mașina: {related.get('registration') or related.get('job_number')}. " if related else 'Recepția trebuie să asocieze mașina înainte de trimitere. ')
             + 'Clientul va primi mesajul numai după verificarea și trimiterea de către recepție.')
         return True
-    if await _route_mechanic_completion_reply(sender, body, technician, beta_test):
+    if await _route_mechanic_completion_reply(sender, body, technician, beta_test, reply_to=reply_to):
         return True
     appointment = None
     staff_command = _looks_like_mechanic_delay(body) or bool(re.search(r'\b(gata|terminat|finalizat|pornit|pornita|inceput|inceputa)\b', normalized))
@@ -9994,16 +10003,17 @@ async def _route_mechanic_message(sender: str, body: str) -> bool:
         return True
     if re.search(r"\b(gata|terminat|finalizat)\b", normalized) and not re.search(
             r'\bnu(?:\s+\w+){0,3}\s+(?:gata|terminat|finalizat)\b', _normalize_mechanic_text(body)):
-        from mechanic_completion import request_check, question
+        from mechanic_completion import request_check
         try:
             result = request_check(DB_PATH, appointment_id, int(technician['id']),
                                    _conversation_digits(sender), body, beta_test)
         except ValueError as exc:
             await send_whatsapp_text(sender, str(exc))
             return True
-        await send_whatsapp_text(sender, question(result['check'], result['appointment'])
-                                 if result['status'] == 'pending' else
-                                 f'Programarea {label} este deja finalizată. Nu am creat o nouă finalizare.')
+        if result['status'] == 'pending':
+            await _send_mechanic_check_question(sender, result['check'], result['appointment'])
+        else:
+            await send_whatsapp_text(sender, f'Programarea {label} este deja finalizată. Nu am creat o nouă finalizare.')
         return True
     if re.search(r"\b(pornit|pornita|inceput|inceputa)\b", normalized):
         with sqlite3.connect(DB_PATH) as conn:
@@ -11676,7 +11686,8 @@ async def _route_buffered_message(
                      if finding_quote.get('created') else f"Cererea de ofertă #{finding_quote['request_id']} este deja înregistrată și așteaptă consilierul de service.")
             await send_whatsapp_text(sender,message,case_id=case)
         return
-    if await _route_mechanic_message(sender, body):
+    if await (_route_mechanic_message(sender, body, reply_to=reply_to) if reply_to
+              else _route_mechanic_message(sender, body)):
         return
     from pre_reception import text as pre_reception_text
     from dsm_pre_arrival import document_requirements

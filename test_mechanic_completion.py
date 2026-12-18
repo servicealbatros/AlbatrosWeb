@@ -111,7 +111,7 @@ class CompletionTests(IsolatedAsyncioTestCase):
         await self.ask()
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(lambda _:confirm_check(self.db,None,self.sender,'DA',self.tech['id']),range(2)))
-        self.assertEqual(sorted(row['status'] for row in results),['confirmed','no_pending'])
+        self.assertEqual(sorted(row['status'] for row in results),['already_processed','confirmed'])
         self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(1,)])
 
     async def test_da_from_another_sender_or_without_question_cannot_complete(self):
@@ -199,15 +199,54 @@ class CompletionTests(IsolatedAsyncioTestCase):
     async def test_same_mechanic_can_confirm_only_the_selected_job(self):
         other = scheduler.create_appointment(self.db, {**self.booking,'id':None,'start_at':self.day+'T10:00',
             'end_at':self.day+'T11:00','job_number':'PHDEV-3102','registration':'B200TST'})
+        self.send.return_value={'messages':[{'id':'question-first'}]}
         first = await self.ask()
+        self.send.return_value={'messages':[{'id':'question-second'}]}
         await app._route_mechanic_message(self.sender,'PHDEV-3102 GATA')
         checks = pending_for_sender(self.db,self.sender,self.tech['id'])
         self.assertEqual(len(checks),2)
-        await app._route_mechanic_message(self.sender,'DA')
-        self.assertIn('mai multe mașini',self.send.await_args.args[1])
-        await app._route_mechanic_message(self.sender,f"CONFIRM V-{first['id']}")
+        await app._route_buffered_message(self.sender,'DA',reply_to='question-first')
         self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'finalizat')
         self.assertEqual(scheduler.get_appointment(self.db,other['id'])['status'],'programat')
+        self.assertNotIn('CONFIRM V-',self.send.await_args.args[1])
+        await app._route_buffered_message(self.sender,'DA')
+        self.assertEqual(scheduler.get_appointment(self.db,other['id'])['status'],'programat')
+        await app._route_buffered_message(self.sender,'DA',reply_to='question-second')
+        self.assertEqual(scheduler.get_appointment(self.db,other['id'])['status'],'finalizat')
+
+    async def test_repeated_da_does_not_advance_from_latest_question_to_another_car(self):
+        other=scheduler.create_appointment(self.db,{**self.booking,'id':None,'start_at':self.day+'T10:00',
+            'end_at':self.day+'T11:00','job_number':'APP-3103','registration':'B300TST'})
+        await self.ask()
+        await app._route_mechanic_message(self.sender,'APP-3103 GATA')
+        for _ in range(2):
+            await app._route_buffered_message(self.sender,'DA')
+        self.assertEqual(scheduler.get_appointment(self.db,other['id'])['status'],'finalizat')
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(1,)])
+
+    async def test_unknown_or_mixed_quote_cannot_fall_back_to_single_pending_car(self):
+        self.send.return_value={'messages':[{'id':'own-question'}]}
+        await self.ask()
+        for reply_to in ('another-senders-question','unrelated-message','__ambiguous__'):
+            await app._route_buffered_message(self.sender,'DA',reply_to=reply_to)
+            self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+            self.assertNotIn('CONFIRM V-',self.send.await_args.args[1])
+
+    async def test_old_multiple_questions_without_prompt_links_request_car_without_versions(self):
+        request_check(self.db,self.booking['id'],self.tech['id'],self.sender,'GATA')
+        other=scheduler.create_appointment(self.db,{**self.booking,'id':None,'start_at':self.day+'T10:00',
+            'end_at':self.day+'T11:00','job_number':'APP-3103','registration':'B300TST'})
+        request_check(self.db,other['id'],self.tech['id'],self.sender,'GATA')
+        await app._route_buffered_message(self.sender,'DA')
+        self.assertIn('Răspunde',self.send.await_args.args[1])
+        self.assertNotIn('CONFIRM V-',self.send.await_args.args[1])
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(0,)])
+
+    async def test_da_without_staff_context_can_quote_a_customer_message(self):
+        beta_sender='40700100039'
+        with patch.object(app,'_is_beta_test_phone',side_effect=lambda sender:sender==beta_sender):
+            self.assertFalse(await app._route_mechanic_message(beta_sender,'DA',reply_to='customer-question'))
 
     async def test_expired_confirmation_requires_a_new_question(self):
         check = await self.ask()
@@ -255,7 +294,8 @@ class CompletionTests(IsolatedAsyncioTestCase):
         self.send.side_effect=None
         check=await self.ask()
         self.assertEqual(self.read('SELECT COUNT(*) FROM scheduler_completion_checks'),[(1,)])
-        self.assertIn(f"CONFIRM V-{check['id']}",self.send.await_args.args[1])
+        self.assertIn('răspunde DA',self.send.await_args.args[1])
+        self.assertNotIn('CONFIRM V-',self.send.await_args.args[1])
 
     async def test_negative_ready_message_does_not_request_completion(self):
         await app._route_mechanic_message(self.sender,'APP-3101 nu e gata')

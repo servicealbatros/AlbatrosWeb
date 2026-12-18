@@ -118,7 +118,7 @@ async def read_offer_details(ids):
           if(location.protocol!=='https:'||!['s.servicemanager.q-service.ro','apps.dsmpro.ro','appm.dsmpro.ro'].includes(location.hostname))throw Error('Domeniu DSM nepermis');
           return JSON.stringify(await Promise.all(__IDS__.map(async id=>{
           const r=await fetch('/special/transaction/get_transaction/'+id,{credentials:'same-origin',signal:AbortSignal.timeout(12000)});
-          if(!r.ok||r.url.includes('/login'))throw Error('Citire DSM indisponibilă');
+          if(!r.ok||r.url.includes('/login'))throw Error('Citire DSM indisponibilă: document '+id+', HTTP '+r.status+(r.url.includes('/login')?', autentificare necesară':''));
           const p=await r.json();if(String(p.transaction?.transaction_head__id)!==id)throw Error('ID DSM neconcordant');
           return {transaction:p.transaction,transaction_head_childs:p.transaction_head_childs,sms_or_qrcode_sended:p.sms_or_qrcode_sended};
         })));})()'''.replace('__IDS__', json.dumps(chunk)))

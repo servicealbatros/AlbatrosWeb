@@ -12,3 +12,5 @@ td{height:60px;padding-top:10px;padding-bottom:10px}
 @media(max-width:760px){.stat .value,.stat .label{display:block}.stat .value{margin-bottom:4px}.stat .label{min-height:21px;margin-top:0}}
 .stats{grid-template-columns:repeat(6,minmax(0,1fr))}.ready-stat .stat-icon{background:#e8f5ed!important;color:#398363!important}.ready-stat:hover .value{color:#287556}.ready-stat .label{color:#54816e}
 @media(max-width:760px){.stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:14px}.stat:nth-child(3){border-right:0}}
+
+.accepted-offers-stat .stat-icon{background:#edf3ff;color:#507cc5}.accepted-offers-stat.active{background:#f2f6ff}.accepted-offers-stat .label{white-space:normal;line-height:1.35}

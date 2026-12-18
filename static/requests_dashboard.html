@@ -29,7 +29,7 @@
       <button class="stat" data-summary="nou" onclick="setStatusFilter('nou')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"/></svg></span><span class="value" id="newCount">—</span><span class="label">Cereri noi</span></button>
       <button class="stat" data-summary="urgent" onclick="setStatusFilter('urgent')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></span><span class="value" id="urgentCount">—</span><span class="label">Urgente</span></button>
       <button class="stat" data-summary="ofertat" onclick="setStatusFilter('ofertat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg></span><span class="value" id="offeredCount">—</span><span class="label">Oferte trimise</span></button>
-      <button class="stat" data-summary="acceptat" onclick="setStatusFilter('acceptat')"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/></svg></span><span class="value" id="acceptedCount">—</span><span class="label">De programat</span></button>
+      <button class="stat accepted-offers-stat" data-summary="oferte_acceptate" onclick="setStatusFilter('oferte_acceptate')" title="Oferte cu accept confirmat, în așteptarea programării" aria-pressed="false"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2M14 15h2"/></svg></span><span class="value" id="acceptedCount">—</span><span class="label">Oferte acceptate</span></button>
     </section>
     <div data-ready-advisor-alert></div>
     <div class="error" id="errorBox" role="alert"></div>
@@ -39,6 +39,7 @@
         <button class="status-filter active" data-status-filter="" onclick="setStatusFilter('')" aria-pressed="true">Toate <span class="tab-count" data-count="all">—</span></button>
         <button class="status-filter" data-status-filter="nou" onclick="setStatusFilter('nou')" aria-pressed="false">Noi <span class="tab-count" data-count="nou">—</span></button>
         <button class="status-filter" data-status-filter="ofertat" onclick="setStatusFilter('ofertat')" aria-pressed="false">Ofertate <span class="tab-count" data-count="ofertat">—</span></button>
+        <button class="status-filter" data-status-filter="oferte_acceptate" onclick="setStatusFilter('oferte_acceptate')" aria-pressed="false">Acceptate <span class="tab-count" data-count="oferte_acceptate">—</span></button>
         <button class="status-filter" data-status-filter="acceptat" onclick="setStatusFilter('acceptat')" aria-pressed="false">De programat <span class="tab-count" data-count="acceptat">—</span></button>
         <button class="status-filter" data-status-filter="programat" onclick="setStatusFilter('programat')" aria-pressed="false">Programate <span class="tab-count" data-count="programat">—</span></button>
         <button class="status-filter" data-status-filter="urgent" onclick="setStatusFilter('urgent')" aria-pressed="false">Urgente <span class="tab-count" data-count="urgent">—</span></button>
@@ -365,6 +366,8 @@ function setFinalizedFilter() {
     render();
 }
 
+function isAcceptedOffer(row){return rowStatus(row)==='acceptat'&&!row.dsm_requires_review&&(row.source!=='dsm_accepted_offer'||row.dsm_signature_confirmed===true)}
+
 function getFiltered() {
     const query = document.getElementById("search").value.trim().toLowerCase();
     const priority = document.getElementById("priorityFilter").value;
@@ -383,7 +386,7 @@ function getFiltered() {
             return false;
         }
 
-        if (activeStatusFilter && rowStatus(row) !== activeStatusFilter) {
+        if (activeStatusFilter === 'oferte_acceptate' ? !isAcceptedOffer(row) : (activeStatusFilter && rowStatus(row) !== activeStatusFilter)) {
             return false;
         }
 
@@ -401,7 +404,7 @@ function getFiltered() {
 
 function renderStats() {
     document.getElementById("navRequestCount").textContent = requests.length;
-    document.querySelectorAll('[data-count]').forEach(el=>{el.textContent=el.dataset.count==='all'?requests.length:requests.filter(row=>rowStatus(row)===el.dataset.count).length;});
+    document.querySelectorAll('[data-count]').forEach(el=>{el.textContent=el.dataset.count==='all'?requests.length:el.dataset.count==='oferte_acceptate'?requests.filter(isAcceptedOffer).length:requests.filter(row=>rowStatus(row)===el.dataset.count).length;});
     document.getElementById("totalCount").textContent = requests.length;
     document.getElementById("newCount").textContent =
         requests.filter(r => rowStatus(r) === "nou").length;
@@ -410,7 +413,7 @@ function renderStats() {
     document.getElementById("offeredCount").textContent =
         requests.filter(r => rowStatus(r) === "ofertat").length;
     document.getElementById("acceptedCount").textContent =
-        requests.filter(r => rowStatus(r) === "acceptat").length;
+        requests.filter(isAcceptedOffer).length;
 }
 
 function yardSearchText(text) {
@@ -590,8 +593,8 @@ function syncFilterUI(){
         const selected=(button.dataset.statusFilter||'')===activeStatusFilter;
         button.classList.toggle('active',selected); button.setAttribute('aria-pressed',String(selected));
     });
-    document.querySelectorAll('[data-summary]').forEach(button=>button.classList.toggle('active',button.dataset.summary===activeStatusFilter));
-    document.getElementById('requestsHeading').textContent=activeStatusFilter ? ({nou:'Cereri noi',urgent:'Cereri urgente',ofertat:'Oferte trimise',acceptat:'Cereri de programat',programat:'Cereri programate'})[activeStatusFilter]||statusLabel(activeStatusFilter) : 'Toate cererile';
+    document.querySelectorAll('[data-summary]').forEach(button=>{const selected=button.dataset.summary===activeStatusFilter;button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));});
+    document.getElementById('requestsHeading').textContent=activeStatusFilter ? ({nou:'Cereri noi',urgent:'Cereri urgente',ofertat:'Oferte trimise',acceptat:'Cereri de programat',oferte_acceptate:'Oferte acceptate · de programat',programat:'Cereri programate'})[activeStatusFilter]||statusLabel(activeStatusFilter) : 'Toate cererile';
 }
 function dateParts(row){
     const raw=requestDateRaw(row).trim();

@@ -135,6 +135,7 @@ async def reconcile_billed_requests(db_path):
             conn.execute('INSERT OR REPLACE INTO dsm_billing_reconciliations VALUES (?,?,?)',
                          (ident, json.dumps(proof), datetime.now(timezone.utc).isoformat()))
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='scheduler_appointments'").fetchone():
-                conn.execute("UPDATE scheduler_appointments SET status='finalizat',updated_at=CURRENT_TIMESTAMP WHERE request_id=? AND status NOT IN ('anulat','finalizat')", (ident,))
+                from vehicle_recheck import completion_guard
+                conn.execute("UPDATE scheduler_appointments SET status='finalizat',updated_at=CURRENT_TIMESTAMP WHERE request_id=? AND status NOT IN ('anulat','finalizat')" + completion_guard(conn), (ident,))
             resolved.append(ident)
     return dict(checked=len(linked), resolved_request_ids=resolved)

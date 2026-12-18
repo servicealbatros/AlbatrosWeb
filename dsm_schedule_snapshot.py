@@ -109,6 +109,9 @@ def audit(conn, previous, changes, reason):
 
 
 def retire(conn, row, reason, state):
+    from vehicle_recheck import active as active_recheck
+    if active_recheck(conn, row['id']):
+        return
     if row['status'] in {'anulat','finalizat'}:
         return
     audit(conn, row, {'status':'anulat'}, reason)

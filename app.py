@@ -547,6 +547,20 @@ async def vehicle_ready_contact(appointment_id: int, request: Request):
         raise HTTPException(502, 'Telefonul nu a putut fi citit din DSM. Completează numărul verificat al clientului.') from None
 
 
+@app.post('/api/dashboard/vehicle-ready/{appointment_id}/return-to-work')
+async def vehicle_ready_return_to_work(appointment_id: int, request: Request):
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'return-ready-to-work')
+    from vehicle_recheck import return_to_work
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    try:
+        return await return_to_work(DB_PATH, appointment_id, data, request.state.dashboard_user,
+                                    send_whatsapp_notification, _normalize_whatsapp_phone)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.post('/api/dashboard/vehicle-ready/refresh-contacts')
 async def vehicle_ready_refresh_contacts(request: Request):
     _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'refresh-ready-contacts')
@@ -4309,7 +4323,8 @@ async def set_request_status(
     _persist_request_status(request_id, status)
     if status == 'rezolvat':
         with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("UPDATE scheduler_appointments SET status='finalizat',updated_at=CURRENT_TIMESTAMP WHERE request_id=? AND status!='anulat' AND end_at<=?",
+            from vehicle_recheck import completion_guard
+            conn.execute("UPDATE scheduler_appointments SET status='finalizat',updated_at=CURRENT_TIMESTAMP WHERE request_id=? AND status!='anulat' AND end_at<=?" + completion_guard(conn),
                          (request_id, datetime.now().isoformat(timespec='minutes')))
 
     return {

@@ -510,13 +510,16 @@ def sync_local_schedule(db_path: Path, rows: list[dict], *, snapshot_dates=None)
                 from communicated_schedule import protected_ids
                 native = snapshot.source(row, int(tech['id']) if tech else None)
                 protected = existing['source'] in {'mechanic_takeover', 'local_schedule_override'} or existing['id'] in protected_ids(conn)
-                if not snapshot.follows_native(existing, row, native, protected):
+                from vehicle_recheck import active as active_recheck
+                recheck_open = active_recheck(conn, existing['id'])
+                if recheck_open or not snapshot.follows_native(existing, row, native, protected):
                     # A mechanic has explicitly taken responsibility locally.
                     # Refresh DSM evidence/contact data without assigning the
                     # car back to its old mechanic on the next import.
                     conn.execute("""UPDATE scheduler_appointments SET customer_name=?,phone=?,vehicle=?,
-                        dsm_original_operations=?,dsm_original_start_at=?,dsm_original_end_at=?,dsm_source_snapshot_json=?,updated_at=CURRENT_TIMESTAMP
-                        WHERE id=?""", (customer_name,phone,vehicle,operations,native['start_at'],native['end_at'],json.dumps(native),int(existing['id'])))
+                        dsm_original_operations=?,dsm_original_start_at=?,dsm_original_end_at=?,dsm_source_snapshot_json=?,
+                        updated_at=CASE WHEN ? THEN updated_at ELSE CURRENT_TIMESTAMP END
+                        WHERE id=?""", (customer_name,phone,vehicle,operations,native['start_at'],native['end_at'],json.dumps(native),int(recheck_open),int(existing['id'])))
                     updated += 1
                     continue
                 snapshot.audit(conn, existing, dict(technician_id=int(tech['id']) if tech else None,

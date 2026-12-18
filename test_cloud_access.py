@@ -30,6 +30,21 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_engineer_return_requires_authenticated_human_action(self):
+        from unittest.mock import AsyncMock, patch
+        path='/api/dashboard/vehicle-ready/17/return-to-work'
+        headers={'Origin':'https://app.servicealbatros.ro','X-Human-Action':'return-ready-to-work'}
+        with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL':'false','RECEPTION_BRIDGE_URL':''}), \
+             patch('vehicle_recheck.return_to_work',AsyncMock(return_value={'ok':True})) as action:
+            client=TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.78',50000))
+            self.assertEqual(client.post(path,json={},headers=headers).status_code,401)
+            action.assert_not_awaited()
+            client.post('/receptie/login',data={'username':'test-user','password':'test-password'},follow_redirects=False)
+            self.assertEqual(client.post(path,json={}).status_code,403)
+            action.assert_not_awaited()
+            self.assertEqual(client.post(path,json={},headers=headers).status_code,200)
+            action.assert_awaited_once()
+
     def test_ready_vehicle_pending_count_is_authenticated_and_preserves_exact_selection(self):
         from unittest.mock import patch
         import app as core

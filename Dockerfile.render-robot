@@ -17,7 +17,7 @@ COPY scripts/dsm_session_keeper.py ./scripts/dsm_session_keeper.py
 RUN python -m unittest test_pre_arrival_policy.py test_dsm_gdpr.py
 RUN python -m unittest test_dsm_advisor_order.py
 RUN python -m unittest test_dsm_yard_sync.py
-RUN python -m unittest test_vehicle_ready.py
+RUN python -m unittest test_vehicle_ready.py test_vehicle_recheck.py
 RUN python -m unittest test_mechanic_completion.py test_mechanic_split_command.py
 RUN python -m unittest test_dsm_reception_audit.py test_dsm_reception_review.py
 RUN python -m unittest test_dsm_schedule_snapshot.py test_dsm_booking_reconciliation.py test_dsm_offer_lifecycle.py test_communicated_schedule.py test_dsm_acceptance_evidence.py

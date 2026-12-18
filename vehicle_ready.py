@@ -18,6 +18,8 @@ def connection(db):
 
 
 def schema(conn):
+    from vehicle_recheck import schema as recheck_schema
+    recheck_schema(conn)
     from mechanic_completion import schema as completion_schema
     completion_schema(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS vehicle_ready_inspections (
@@ -71,11 +73,12 @@ def candidates(conn, appointment_id=None):
             raise ValueError('Programare selectată invalidă.')
         scope = "a.id=? AND (f.completed_at IS NOT NULL OR (f.events IS NULL AND TRIM(COALESCE(a.completion_note,''))!=''))"
         params = (appointment_id,)
-    return conn.execute('''SELECT a.*,m.status AS notification_status,m.delivery_status,m.recipient_phone,
+    return conn.execute('''SELECT a.*,t.name AS technician_name,m.status AS notification_status,m.delivery_status,m.recipient_phone,
         m.cancellation_reason,m.actor AS notification_actor,m.verified_at AS notification_at,
         i.verified AS inspection_verified,i.fingerprint AS inspection_fingerprint,
         i.engineer_name,i.verified_at AS inspection_at
-        FROM scheduler_appointments a LEFT JOIN vehicle_ready_messages m ON m.appointment_id=a.id
+        FROM scheduler_appointments a LEFT JOIN scheduler_technicians t ON t.id=a.technician_id
+        LEFT JOIN vehicle_ready_messages m ON m.appointment_id=a.id
         LEFT JOIN vehicle_ready_inspections i ON i.appointment_id=a.id
         LEFT JOIN (SELECT appointment_id,MAX(datetime(created_at)) AS completed_at,COUNT(*) AS events
                    FROM scheduler_mechanic_messages WHERE action='completed' GROUP BY appointment_id) f
@@ -89,11 +92,13 @@ def candidates(conn, appointment_id=None):
 
 
 def listing(db, appointment_id=None):
+    from vehicle_recheck import history as recheck_history
     with connection(db) as conn:
         conn.row_factory = sqlite3.Row
         schema(conn)
         return [dict(id=r['id'], registration=r['registration'], vehicle=r['vehicle'],
             job_number=r['job_number'], phone=r['recipient_phone'] or r['phone'], updated_at=r['updated_at'],
+            technician_name=r['technician_name'], rechecks=recheck_history(conn,r['id']),
             notification_status=r['notification_status'], delivery_status=r['delivery_status'],
             cancellation_reason=r['cancellation_reason'],
             notification_actor=r['notification_actor'],

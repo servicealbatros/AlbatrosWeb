@@ -1,0 +1,130 @@
+import json
+import sqlite3
+import gc
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock
+from scheduler import init_scheduler_db
+from vehicle_ready import connection, listing, verify, send
+from vehicle_recheck import return_to_work, active, history, completion_guard
+from mechanic_completion import request_check, confirm_check
+
+class RecheckTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp=TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.addCleanup(gc.collect)
+        self.db=Path(self.tmp.name)/'test.db';init_scheduler_db(self.db)
+        with connection(self.db) as c:
+            c.execute("INSERT INTO scheduler_technicians(id,name,phone) VALUES(77,'Mecanic test','0700000001')")
+            c.execute('''INSERT INTO scheduler_appointments
+                (id,technician_id,request_id,start_at,end_at,status,registration,phone,job_number,operations,estimated_hours,completion_note)
+                VALUES(1,77,5,'2026-12-16T08:30','2026-12-16T09:30','finalizat','B01TST','0700000002','APP-TEST','Revizie',1,'GATA')''')
+        self.row=listing(self.db,1)[0]
+        self.data=dict(return_confirmed=True,engineer_name='Inginer test',reason='Zgomot la proba de drum',request_key='a'*32,updated_at=self.row['updated_at'])
+        self.sender=AsyncMock(return_value={'messages':[{'id':'mechanic-meta'}],'delivery_status':'delivered'})
+    def appointment(self):
+        with connection(self.db) as c:
+            c.row_factory=sqlite3.Row
+            return dict(c.execute('SELECT * FROM scheduler_appointments WHERE id=1').fetchone())
+    async def perform(self,**changes):
+        return await return_to_work(self.db,1,{**self.data,**changes},'engineer',self.sender,str)
+    async def test_return_preserves_assignment_times_and_targets_mechanic_not_client(self):
+        verify(self.db,1,dict(verified=True,engineer_name='Inginer test',updated_at=self.row['updated_at']),'engineer')
+        before=self.appointment();result=await self.perform();after=self.appointment()
+        self.assertEqual(after['status'],'in_lucru');self.assertEqual(result['notification_status'],'sent')
+        for key in ['technician_id','start_at','end_at','registration','job_number','request_id']:self.assertEqual(before[key],after[key])
+        self.assertIn(self.data['reason'],after['completion_note']);self.assertEqual(listing(self.db,1),[])
+        self.sender.assert_awaited_once();self.assertEqual(self.sender.await_args.args[0],'0700000001')
+        self.assertEqual(self.sender.await_args.kwargs['kind'],'mechanic_recheck')
+        self.assertIn('APP-TEST',self.sender.await_args.args[1]);self.assertIn(self.data['reason'],self.sender.await_args.args[1])
+        with connection(self.db) as c:
+            c.row_factory=sqlite3.Row
+            self.assertTrue(active(c,1));self.assertEqual(c.execute('SELECT verified FROM vehicle_ready_inspections').fetchone()[0],0)
+            self.assertEqual(history(c,1)[0]['reason'],self.data['reason'])
+    async def test_persistent_key_replay_never_sends_or_returns_vehicle_again(self):
+        first=await self.perform();second=await self.perform()
+        self.assertEqual(first,second);self.sender.assert_awaited_once()
+        with self.assertRaises(ValueError):await self.perform(request_key='b'*32)
+        with self.assertRaises(ValueError):await self.perform(reason='Different return')
+        self.sender.assert_awaited_once()
+    async def test_required_fields_and_stale_state_do_not_change_anything(self):
+        for data in [dict(return_confirmed=False),dict(return_confirmed='true'),dict(engineer_name=''),dict(reason=''),dict(reason='x'*2001),dict(request_key='bad'),dict(updated_at='stale')]:
+            with self.subTest(data=data),self.assertRaises(ValueError):await self.perform(**data)
+        self.assertEqual(self.appointment()['status'],'finalizat');self.sender.assert_not_awaited()
+    async def test_uncertain_customer_send_blocks_return(self):
+        with connection(self.db) as c:c.execute("INSERT INTO vehicle_ready_messages(appointment_id,actor,message,status) VALUES(1,'advisor','Client message','sending')")
+        with self.assertRaises(ValueError):await self.perform()
+        self.assertEqual(self.appointment()['status'],'finalizat');self.sender.assert_not_awaited()
+    async def test_missing_contact_still_removes_false_ready_status_and_reports_failure(self):
+        with connection(self.db) as c:c.execute("UPDATE scheduler_technicians SET phone='' WHERE id=77")
+        result=await self.perform()
+        self.assertEqual(self.appointment()['status'],'in_lucru');self.assertEqual(result['notification_status'],'missing_contact')
+        self.assertTrue(result['warning']);self.sender.assert_not_awaited()
+    async def test_network_uncertainty_is_recorded_and_never_automatically_retried(self):
+        self.sender.side_effect=TimeoutError()
+        result=await self.perform();again=await self.perform()
+        self.assertEqual(result['notification_status'],'needs_review');self.assertTrue(result['warning'])
+        self.assertEqual(again,result);self.sender.assert_awaited_once();self.assertEqual(self.appointment()['status'],'in_lucru')
+    async def test_previous_customer_message_is_retained_and_new_cycle_requires_both_checks(self):
+        with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET status='in_lucru' WHERE id=1")
+        check=request_check(self.db,1,77,'mechanic','B01TST GATA')
+        confirm_check(self.db,check['check']['id'],'mechanic',f"CONFIRM V{check['check']['id']}",77)
+        old=listing(self.db,1)[0];self.data['updated_at']=old['updated_at']
+        verify(self.db,1,dict(verified=True,engineer_name='Inginer test',updated_at=old['updated_at']),'engineer')
+        client_sender=AsyncMock(return_value={'messages':[{'id':'old-client-meta'}]})
+        await send(self.db,1,dict(vehicle_checked=True,message='Old collection message',updated_at=old['updated_at']),'advisor',client_sender,str)
+        await self.perform()
+        with connection(self.db) as c:
+            c.row_factory=sqlite3.Row
+            archived=json.loads(c.execute('SELECT previous_message_json FROM vehicle_rechecks').fetchone()[0])
+            self.assertEqual(archived['meta_id'],'old-client-meta');self.assertEqual(c.execute('SELECT COUNT(*) FROM vehicle_ready_messages').fetchone()[0],0)
+        self.assertEqual(confirm_check(self.db,check['check']['id'],'mechanic',f"CONFIRM V{check['check']['id']}",77)['status'],'already_processed')
+        self.assertEqual(self.appointment()['status'],'in_lucru')
+        new=request_check(self.db,1,77,'mechanic','B01TST GATA');self.assertEqual(self.appointment()['status'],'in_lucru')
+        confirm_check(self.db,new['check']['id'],'mechanic',f"CONFIRM V{new['check']['id']}",77)
+        current=listing(self.db,1)[0];self.assertFalse(current['inspected']);self.assertEqual(current['rechecks'][0]['state'],'completed')
+        with self.assertRaises(ValueError):await send(self.db,1,dict(vehicle_checked=True,message='New collection message',updated_at=current['updated_at']),'advisor',client_sender,str)
+        client_sender.assert_awaited_once()
+        self.assertEqual(current['rechecks'][0]['previous_client_message']['message'],'Old collection message')
+    async def test_native_import_and_administrative_resolution_preserve_return(self):
+        import dsm_schedule_sync as sync
+        native=dict(dsm_appointment_id='APP-TEST',dsm_native_appointment_id='42',dsm_resource_id='77',mechanic='Mecanic test',registration='B01TST',start_at='2026-12-16T08:30',end_at='2026-12-16T09:30',operations='Revizie')
+        with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET dsm_appointment_id='APP-TEST',source='dsm_schedule_readonly' WHERE id=1")
+        await self.perform()
+        check=request_check(self.db,1,77,'mechanic','B01TST GATA')
+        sync.sync_local_schedule(self.db,[{**native,'start_at':'2026-12-16T10:00','end_at':'2026-12-16T11:00'}])
+        after=self.appointment();self.assertEqual(after['status'],'in_lucru');self.assertEqual(after['start_at'],'2026-12-16T08:30')
+        with connection(self.db) as c:c.execute("UPDATE scheduler_appointments SET status='finalizat' WHERE request_id=?"+completion_guard(c),(5,))
+        self.assertEqual(self.appointment()['status'],'in_lucru')
+        # A passive DSM refresh must not invalidate the new mechanic question.
+        self.assertEqual(confirm_check(self.db,check['check']['id'],'mechanic',f"CONFIRM V{check['check']['id']}",77)['status'],'confirmed')
+
+    async def test_invalid_mechanic_contact_and_whatsapp_preflight_are_explicit(self):
+        from fastapi import HTTPException
+        def invalid(_):raise HTTPException(400,'Invalid phone')
+        result=await return_to_work(self.db,1,self.data,'engineer',self.sender,invalid)
+        self.assertEqual(result['notification_status'],'missing_contact');self.sender.assert_not_awaited()
+
+    async def test_approved_window_refusal_never_claims_message_sent(self):
+        from fastapi import HTTPException
+        self.sender.side_effect=HTTPException(409,'No approved template')
+        result=await self.perform()
+        self.assertEqual(result['notification_status'],'not_sent');self.assertTrue(result['warning'])
+        await self.perform();self.sender.assert_awaited_once()
+
+    async def test_simultaneous_replay_does_not_duplicate_notification(self):
+        import asyncio
+        entered=asyncio.Event();release=asyncio.Event()
+        async def hold(*args,**kwargs):
+            entered.set();await release.wait()
+            return {'messages':[{'id':'one-meta'}]}
+        self.sender.side_effect=hold
+        first=asyncio.create_task(self.perform())
+        await entered.wait()
+        duplicate=await self.perform()
+        self.assertEqual(duplicate['notification_status'],'sending')
+        release.set();await first;self.sender.assert_awaited_once()
+
+if __name__=='__main__':
+    import unittest
+    unittest.main()

@@ -298,5 +298,6 @@ document.addEventListener('pointerdown',event=>{const button=event.target.closes
 for(const eventName of ['pointerup','pointercancel'])document.addEventListener(eventName,event=>document.querySelectorAll('button.button-pressed').forEach(button=>button.classList.remove('button-pressed')));
 document.addEventListener('click',event=>{const button=event.target.closest('button');if(!button||button.disabled)return;button.classList.remove('button-clicked');void button.offsetWidth;button.classList.add('button-clicked');setTimeout(()=>button.classList.remove('button-clicked'),420)});
 const schedulerLive=AlbatrosLive.start({refresh:signal=>loadData({background:true,signal})});
+window.addEventListener('storage',event=>{if(event.key==='albatros_vehicle_ready_changed')loadData({background:true})});
 </script>
 </body></html>

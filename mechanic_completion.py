@@ -194,6 +194,8 @@ def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False, 
         note = 'GATA — mecanicul a confirmat verificarea strângerii roților și a pieselor/prinderilor la care a intervenit.'
         conn.execute('''UPDATE scheduler_appointments SET status='finalizat',completion_note=?,
             updated_at=CURRENT_TIMESTAMP WHERE id=?''', (note, row['id']))
+        from vehicle_recheck import finish as finish_recheck
+        finish_recheck(conn, row['id'])
         conn.execute('''UPDATE scheduler_completion_checks SET status='confirmed',
             confirmed_at=CURRENT_TIMESTAMP,confirmation_message=?,wheels_checked=1,worked_parts_checked=1
             WHERE id=?''', (text, ident))

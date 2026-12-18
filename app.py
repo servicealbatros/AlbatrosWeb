@@ -508,6 +508,20 @@ async def vehicle_ready_send(appointment_id: int, request: Request):
         raise HTTPException(502, 'Trimiterea nu a putut fi confirmată. Verifică WhatsApp înainte de a retrimite.') from None
 
 
+@app.get('/api/dashboard/master/vehicle-rechecks')
+def vehicle_recheck_audit(request: Request, appointment_id: int | None = None):
+    _master_access(request)
+    if appointment_id is not None and not 0 < appointment_id <= 9223372036854775807:
+        raise HTTPException(422,'Programare selectată invalidă.')
+    from vehicle_recheck import audit
+    rows=audit(DB_PATH,appointment_id)
+    for row in rows:
+        receipt=WHATSAPP_DELIVERY_STATUS.get(row.get('meta_id')) or {}
+        if receipt.get('status') in {'read','delivered','failed'}:
+            row['delivery_status']=receipt['status']
+    return JSONResponse({'rows':rows},headers={'Cache-Control':'no-store'})
+
+
 @app.post('/api/dashboard/vehicle-ready/{appointment_id}/cancel-notification')
 async def vehicle_ready_cancel_notification(appointment_id: int, request: Request):
     _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'cancel-vehicle-ready-notification')

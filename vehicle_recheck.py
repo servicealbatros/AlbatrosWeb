@@ -110,6 +110,44 @@ def result(row):
                 department=json.loads(row['previous_appointment_json']).get('department') or 'mecanica')
 
 
+def audit(db, appointment_id=None):
+    """Read exact calendar/message evidence for an administrator; never send or move work."""
+    from vehicle_ready import connection
+    def phone_identity(value):
+        value=re.sub(r'\D','',str(value or ''))
+        if value.startswith('00'):value=value[2:]
+        if len(value)==10 and value.startswith('0'):value='40'+value[1:]
+        elif len(value)==9 and value.startswith('7'):value='40'+value
+        return value
+    with connection(db) as conn:
+        conn.row_factory=sqlite3.Row
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_rechecks'").fetchone():
+            return []
+        rows=conn.execute('''SELECT r.*,a.registration,a.job_number,a.technician_id AS current_technician_id,
+                            t.name AS technician_name,t.phone AS technician_phone
+            FROM vehicle_rechecks r JOIN scheduler_appointments a ON a.id=r.appointment_id
+            LEFT JOIN scheduler_technicians t ON t.id=r.technician_id
+            WHERE (? IS NULL OR r.appointment_id=?) ORDER BY r.id DESC LIMIT 100''',
+            (appointment_id,appointment_id)).fetchall()
+        out=[]
+        for r in rows:
+            moment=datetime.fromisoformat(r['created_at'].replace(' ','T')).replace(tzinfo=timezone.utc)
+            day=r['review_date'] or local_time(moment).date().isoformat()
+            calendar=[dict(a) for a in conn.execute('''WITH RECURSIVE family(id) AS (
+                SELECT ? UNION SELECT a.id FROM scheduler_appointments a JOIN family f ON a.continued_from_id=f.id)
+                SELECT a.id,a.start_at,a.end_at,a.status,a.technician_id FROM scheduler_appointments a
+                JOIN family f ON f.id=a.id WHERE a.status!='anulat' ORDER BY a.start_at,a.id''',(r['appointment_id'],))]
+            target=phone_identity(r['notification_phone'])
+            out.append(dict(id=r['id'],appointment_id=r['appointment_id'],registration=r['registration'],
+                job_number=r['job_number'],reason=r['reason'],created_at=r['created_at'],review_date=day,
+                technician_id=r['technician_id'],technician_name=r['technician_name'],state=r['state'],
+                notification_status=r['notification_status'],delivery_status=r['delivery_status'],
+                meta_id=r['meta_id'],message=r['message'],reason_in_message=r['reason'] in r['message'],
+                recipient_matches_mechanic=bool(target and target==phone_identity(r['technician_phone'])),
+                calendar=calendar,visible_on_review_day=any(a['start_at'][:10]==day and a['technician_id']==r['technician_id'] for a in calendar)))
+        return out
+
+
 async def return_to_work(db, ident, data, actor, sender, normalize_phone):
     from vehicle_ready import connection, schema as ready_schema, candidates
     if data.get('return_confirmed') is not True:

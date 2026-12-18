@@ -30,6 +30,15 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_return_audit_is_read_only_master_only(self):
+        from unittest.mock import patch
+        path='/api/dashboard/master/vehicle-rechecks?appointment_id=17'
+        with patch.dict(os.environ, {'RECEPTION_BRIDGE_URL':''}),patch('vehicle_recheck.audit',return_value=[]) as read:
+            client=TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.79',50000))
+            self.assertEqual(client.get(path).status_code,401);read.assert_not_called()
+            response=client.get(path,headers={'Authorization':'Bearer test-administrator-secret'})
+            self.assertEqual(response.status_code,200);self.assertEqual(response.json(),{'rows':[]})
+            self.assertEqual(client.post(path,headers={'Authorization':'Bearer test-administrator-secret'},json={}).status_code,405)
     def test_engineer_return_requires_authenticated_human_action(self):
         from unittest.mock import AsyncMock, patch
         path='/api/dashboard/vehicle-ready/17/return-to-work'

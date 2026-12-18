@@ -1061,6 +1061,24 @@ async def reconcile_dsm_bookings(request: Request):
     return result
 
 
+@app.post('/api/dashboard/master/dsm-request-lifecycle')
+async def reconcile_dsm_request_lifecycle(request: Request):
+    _master_access(request)
+    body=await request.json()
+    if not isinstance(body,dict) or type(body.get('apply',False)) is not bool:
+        raise HTTPException(422,'Date invalide.')
+    apply=body.get('apply',False)
+    if apply and (request.headers.get('X-Human-Action')!='reconcile-dsm-request-lifecycle' or not body.get('expected_plan_hash')):
+        raise HTTPException(403,'Confirmă previzualizarea stărilor DSM.')
+    from dsm_request_lifecycle import reconcile
+    try:
+        return await reconcile(DB_PATH,apply=apply,expected_plan_hash=body.get('expected_plan_hash'))
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    except Exception:
+        raise HTTPException(502,'Citirea stărilor DSM nu a fost completă. Cererile au fost păstrate.') from None
+
+
 @app.post('/api/dashboard/master/restore-communicated-schedule')
 async def restore_communicated_schedule(request: Request):
     _master_access(request)

@@ -30,6 +30,18 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_native_lifecycle_cleanup_requires_master_and_preview_confirmation(self):
+        from unittest.mock import AsyncMock,patch
+        path='/api/dashboard/master/dsm-request-lifecycle'
+        headers={'Authorization':'Bearer test-administrator-secret'}
+        with patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}), \
+             patch('dsm_request_lifecycle.reconcile',AsyncMock(return_value={'ok':True})) as reconcile:
+            client=TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.90',50000))
+            self.assertEqual(client.post(path,json={'apply':False}).status_code,401);reconcile.assert_not_awaited()
+            self.assertEqual(client.post(path,json={'apply':False},headers=headers).status_code,200)
+            self.assertEqual(client.post(path,json={'apply':True},headers=headers).status_code,403)
+            self.assertEqual(client.post(path,json={'apply':True,'expected_plan_hash':'hash'},headers={**headers,'X-Human-Action':'reconcile-dsm-request-lifecycle'}).status_code,200)
+
     def test_recheck_slot_repair_is_master_only_and_apply_requires_human_action(self):
         from unittest.mock import AsyncMock,patch
         path='/api/dashboard/master/vehicle-rechecks/17/fit-free-slot'

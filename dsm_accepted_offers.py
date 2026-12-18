@@ -350,6 +350,11 @@ async def synchronize(db_path, root):
                 include_unconfirmed=bool(info.get('include_open_orders_for_review', False)))
             from dsm_billing_sync import reconcile_billed_requests
             result['billing'] = await reconcile_billed_requests(db_path)
+            if any(row.get('lifecycle_evidence') for row in snapshot):
+                from dsm_request_lifecycle import apply_native_snapshot
+                result['lifecycle']=await asyncio.to_thread(apply_native_snapshot,db_path,snapshot)
+                from request_archive_policy import synchronize as archive_finished
+                result['archive']=await asyncio.to_thread(archive_finished,db_path)
             info.update(status='success', last_success_day=now.date().isoformat(), last_finished=datetime.now(ROMANIA).isoformat(), result=result)
             info.pop('retry_after', None)
             info.pop('error', None)

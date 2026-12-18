@@ -125,6 +125,14 @@ async def read_snapshot(previous_ids):
     missing = parents - payloads.keys()
     if missing:
         payloads.update(await read_offer_details(sorted(missing)))
+    # Keep cancellation/closure evidence even when a document is no longer an active offer.
+    related_orders={str(c.get('transaction_id') or '') for p in payloads.values()
+                    for c in p.get('transaction_head_childs') or []
+                    if str(c.get('transaction_head__type'))=='2' and str(c.get('transaction_id') or '').isdigit()}
+    missing_orders=related_orders-payloads.keys()
+    if len(payloads)+len(missing_orders)>1500:
+        raise ValueError('Prea multe documente legate pentru verificarea completă.')
+    if missing_orders:payloads.update(await read_offer_details(sorted(missing_orders)))
     descriptors = classify(payloads)
     wanted = sorted({str(i) for r in descriptors if r['reason'] in {'accepted','accepted_open_order','offered'}
                      for i in [r['detail_id'], *r['extra'].get('order_ids', [])]})
@@ -149,7 +157,12 @@ async def read_snapshot(previous_ids):
                 # Use current work-order operations while preserving the original quote identity.
                 detail = {**details[str(orders[0])], 'transaction_id': row['id'], 'document_code': row['code']}
             detail = {**detail, **row['extra']}
-        result.append(dict(id=row['id'], code=row['code'], reason=row['reason'], signature=row['signature'], detail=detail))
+        native=payloads[row['id']]
+        children={str(c.get('transaction_id') or '') for c in native.get('transaction_head_childs') or []
+                  if str(c.get('transaction_head__type'))=='2'}
+        evidence={key:payloads[key] for key in {row['id'],*children} if key in payloads}
+        result.append(dict(id=row['id'], code=row['code'], reason=row['reason'], signature=row['signature'],
+                           detail=detail,lifecycle_evidence=evidence))
     return result
 
 

@@ -231,6 +231,7 @@ function esc(value) {
 }
 
 function requestDateRaw(row) {
+    if (!isArchiveView && ['ofertat','oferte_acceptate'].includes(activeStatusFilter)) return String(row.offer_queue_date || '');
     if (row.source === 'dsm_accepted_offer') return String(row.accepted_at || "");
     return String(value(row, "request_datetime", "created_at", "created", "timestamp", "date_created") || "");
 }
@@ -381,14 +382,23 @@ function setFinalizedFilter() {
     render();
 }
 
-function isAcceptedOffer(row){return rowStatus(row)==='acceptat'&&!row.dsm_requires_review&&(row.source!=='dsm_accepted_offer'||row.dsm_signature_confirmed===true)}
+function isAcceptedOffer(row){return isArchiveView ? rowStatus(row)==='acceptat' : row.offer_queue_accepted===true;}
+function queueRows(filter=activeStatusFilter){
+    if(isArchiveView)return requests;
+    const offers=['ofertat','oferte_acceptate'].includes(filter);
+    return requests.filter(row=>offers ? row.offer_queue_visible===true : row.dashboard_visible===true);
+}
+function statusRows(filter){
+    const rows=queueRows(filter);
+    return filter==='oferte_acceptate' ? rows.filter(isAcceptedOffer) : filter ? rows.filter(r=>rowStatus(r)===filter) : rows;
+}
 
 function getFiltered() {
     const query = document.getElementById("search").value.trim().toLowerCase();
     const priority = document.getElementById("priorityFilter").value;
     const month = document.getElementById("monthFilter").value;
 
-    return requests.filter(row => {
+    return queueRows().filter(row => {
         if (query && !allText(row).includes(query)) {
             return false;
         }
@@ -418,17 +428,17 @@ function getFiltered() {
 }
 
 function renderStats() {
-    document.getElementById("navRequestCount").textContent = requests.length;
-    document.querySelectorAll('[data-count]').forEach(el=>{el.textContent=el.dataset.count==='all'?requests.length:el.dataset.count==='oferte_acceptate'?requests.filter(isAcceptedOffer).length:requests.filter(row=>rowStatus(row)===el.dataset.count).length;});
-    document.getElementById("totalCount").textContent = requests.length;
+    document.getElementById("navRequestCount").textContent = queueRows('').length;
+    document.querySelectorAll('[data-count]').forEach(el=>{el.textContent=statusRows(el.dataset.count==='all'?'':el.dataset.count).length;});
+    document.getElementById("totalCount").textContent = queueRows('').length;
     document.getElementById("newCount").textContent =
-        requests.filter(r => rowStatus(r) === "nou").length;
+        statusRows('nou').length;
     document.getElementById("urgentCount").textContent =
-        requests.filter(r => rowStatus(r) === "urgent").length;
+        statusRows('urgent').length;
     document.getElementById("offeredCount").textContent =
-        requests.filter(r => rowStatus(r) === "ofertat").length;
+        statusRows('ofertat').length;
     document.getElementById("acceptedCount").textContent =
-        requests.filter(isAcceptedOffer).length;
+        statusRows('oferte_acceptate').length;
 }
 
 function yardSearchText(text) {
@@ -627,7 +637,7 @@ function render() {
     const filtered=getFiltered();
     syncFilterUI();
     empty.hidden=filtered.length>0;
-    document.getElementById('visibleCount').textContent=`${filtered.length} din ${requests.length} cereri`;
+    document.getElementById('visibleCount').textContent=`${filtered.length} din ${queueRows().length} cereri`;
     const fragment=document.createDocumentFragment();
     filtered.forEach((row,index)=>{
         const id=requestId(row,index),status=rowStatus(row),tr=document.createElement('tr');

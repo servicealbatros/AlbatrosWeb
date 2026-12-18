@@ -1,5 +1,6 @@
 from contextlib import closing
 from copy import deepcopy
+from datetime import datetime,timedelta
 import gc
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock,patch
 import database
 from dsm_accepted_offers import init_links
 from dsm_request_lifecycle import bindings
-from dsm_offer_queue import document_date,earlier,proof,decorate,projections,reconcile
+from dsm_offer_queue import document_date,earlier,proof,decorate,projections,reconcile,membership,queue_dates,remember_sent
 
 VIN='WBA00000000000001'
 
@@ -92,6 +93,66 @@ class OfferQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.run_check(True)
         with closing(sqlite3.connect(self.db)) as c,c:c.execute("UPDATE service_requests SET symptom='Lucrare nouă' WHERE id=1")
         self.assertEqual(projections(self.db),{})
+
+    async def test_native_quote_date_persists_even_without_later_order_and_invalidates_on_edit(self):
+        self.details['101']['transaction']['transaction_head__status']='canceled'
+        await self.run_check(True)
+        dates,sent,linked=queue_dates(self.db)
+        self.assertEqual(dates[1]['value'],'2026-11-01');self.assertEqual(sent,{})
+        self.assertEqual(linked[1]['document_type'],'1')
+        with closing(sqlite3.connect(self.db)) as c,c:c.execute("UPDATE service_requests SET symptom='New job' WHERE id=1")
+        self.assertEqual(queue_dates(self.db)[0],{})
+
+    def test_sent_age_boundary_and_drafts_do_not_count(self):
+        now=datetime(2026,12,18,15)
+        row=dict(source='dashboard',status='nou',desktop_status='ofertat',offer_draft_saved=True)
+        self.assertFalse(membership(dict(row),now=now)['offer_queue_visible'])
+        for days,visible in [(9,True),(10,True),(11,False)]:
+            stamp=(now-timedelta(days=days)).isoformat()
+            result=membership(dict(row),sent_at=stamp,now=now)
+            self.assertEqual(result['offer_queue_visible'],visible)
+            self.assertTrue(result['dashboard_visible'])
+        self.assertFalse(membership(dict(row),sent_at=(now+timedelta(days=1)).isoformat(),now=now)['offer_queue_visible'])
+
+    def test_native_accepted_age_uses_document_not_acceptance_or_import_date(self):
+        now=datetime(2026,12,18,15)
+        row=dict(source='dsm_accepted_offer',status='acceptat',desktop_status='acceptat',created_at='2026-12-18')
+        record=dict(signature_state='signed',eligibility='accepted',payload_json=json.dumps(dict(document_type='1',accepted_at='2026-12-18')))
+        recent=dict(value='2026-12-08',precision='date')
+        result=membership(dict(row),record,quote_date=recent,now=now)
+        self.assertTrue(result['offer_queue_visible']);self.assertTrue(result['offer_queue_accepted'])
+        self.assertFalse(result['dashboard_visible'])
+        old=dict(value='2026-12-07',precision='date')
+        result=membership(dict(row),record,quote_date=old,now=now)
+        self.assertFalse(result['offer_queue_visible']);self.assertEqual(result['offer_queue_exclusion'],'expired')
+
+    def test_open_orders_stay_in_work_queue_but_out_of_both_offer_views(self):
+        now=datetime(2026,12,18)
+        for state in ('ofertat','acceptat'):
+            row=dict(source='dsm_accepted_offer',status=state,desktop_status=state,dsm_has_open_order=True)
+            for kind in ('1','2'):
+                record=dict(signature_state='signed',eligibility='accepted',payload_json=json.dumps(dict(document_type=kind,order_ids=['101'])))
+                result=membership(dict(row),record,quote_date=dict(value='2026-12-17',precision='date'),now=now)
+                self.assertTrue(result['dashboard_visible']);self.assertFalse(result['offer_queue_visible'])
+                self.assertFalse(result['offer_queue_accepted'])
+        result=membership(dict(source='whatsapp+dsm-read-only',status='nou',desktop_status='ofertat'),
+                          sent_at='2026-12-17',now=now,binding=dict(document_type='2'))
+        self.assertTrue(result['dashboard_visible']);self.assertFalse(result['offer_queue_visible'])
+
+    def test_conversion_removes_imported_old_quote_from_both_lists_without_mutating_business_status(self):
+        row=dict(source='dsm_accepted_offer',status='ofertat',desktop_status='ofertat')
+        result=membership(row,conversion=dict(order_id='101'),sent_at='2026-12-17',now=datetime(2026,12,18))
+        self.assertFalse(result['dashboard_visible']);self.assertFalse(result['offer_queue_visible'])
+        self.assertEqual(result['status'],'ofertat')
+
+    def test_sends_remembered_per_request_and_closed_work_cannot_reappear(self):
+        now=datetime(2026,12,18)
+        remember_sent(self.db,1,now);remember_sent(self.db,2,now)
+        self.assertEqual(set(queue_dates(self.db)[1]),{1,2})
+        for state in ('anulat','programat','rezolvat'):
+            row=dict(source='whatsapp',status=state,desktop_status=state)
+            result=membership(row,sent_at=now.isoformat(),now=now)
+            self.assertFalse(result['dashboard_visible']);self.assertFalse(result['offer_queue_visible'])
 
 
 if __name__=='__main__':unittest.main()

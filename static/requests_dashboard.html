@@ -272,8 +272,8 @@ function statusLabel(status) {
         "nou": "Nou",
         "urgent": "Urgent",
         "asteptare": "În așteptare accept",
-        "ofertat": "Ofertat",
-        "acceptat": "Acceptate — în așteptarea programării",
+        "ofertat": "Ofertată",
+        "acceptat": "De programat",
         "programat": "Programat",
         "rezolvat": "Rezolvat",
         "anulat": "Anulată",
@@ -290,9 +290,18 @@ function statusClass(status) {
     if (status === "asteptare") return "status-waiting";
     if (status === "ofertat") return "status-blue";
     if (status === "acceptat") return "status-accepted";
+    if (status === "deviz_deschis") return "status-open-order";
+    if (status === "deviz_de_verificat") return "status-waiting";
     if (status === "programat") return "status-green";
     if (status === "rezolvat") return "status-gray";
     return "status-new";
+}
+
+function statusBadgeClass(row) {
+    const status = rowStatus(row);
+    if (status === 'deviz_deschis') return statusClass(status);
+    if (row.dsm_requires_review && !['anulat','programat','rezolvat','finalizat'].includes(status)) return 'status-waiting';
+    return statusClass(status);
 }
 
 async function updateStatus(requestId, status) {
@@ -641,7 +650,7 @@ function render() {
             <td class="request-id">#${esc(id)}</td>
             <td class="vehicle-cell"><div class="vehicle-title"><span class="plate">${esc(registration||'Fără număr')}</span><span class="vehicle-name" title="${esc(vehicle)}">${esc(vehicle)}</span></div><span class="request-subline" title="${esc(customer)}">${esc(customer||'Client nespecificat')}</span></td>
             <td class="work-cell"><div class="work-title" title="${esc(symptom)}">${esc(symptom||'Lucrare de completat')}</div><div class="work-meta"><span>${esc(metadata)}</span>${flag}${row.replaces_request_id?`<span>Completare #${esc(row.replaces_request_id)}</span>`:''}${row.replacement_request_id?`<span>Înlocuită de #${esc(row.replacement_request_id)}</span>`:''}</div></td>
-            <td class="status-cell"><span class="status-badge ${row.dsm_requires_review?'status-waiting':statusClass(status)}" title="${esc(row.dsm_lifecycle_label||statusLabel(status))}">${esc(compactStatus(row))}</span></td>
+            <td class="status-cell"><span class="status-badge ${statusBadgeClass(row)}" title="${esc(row.dsm_lifecycle_label||statusLabel(status))}">${esc(compactStatus(row))}</span></td>
             <td class="offer-cell"><span class="offer-state ${offer.tone}" title="${esc(row.offer_validity_message||offer.text)}">${smallIcon(offer.icon)}${esc(offer.text)}</span></td>
             <td class="date-cell">${esc(date.date)}<span class="request-subline">${esc(date.time)}</span></td>
             <td class="actions-cell"><div class="action-cell"><button class="menu-opener" title="Acțiuni cerere #${esc(id)}" aria-label="Acțiuni cerere #${esc(id)}" aria-expanded="false">${smallIcon('more')}</button></div></td>`;

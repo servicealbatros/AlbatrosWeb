@@ -16,3 +16,6 @@ td{height:60px;padding-top:10px;padding-bottom:10px}
 .accepted-offers-stat .stat-icon{background:#edf3ff;color:#507cc5}.accepted-offers-stat.active{background:#f2f6ff}.accepted-offers-stat .label{white-space:normal;line-height:1.35}
 
 body[data-request-view="active"] [data-status-filter="programat"]{display:none}
+
+/* Workshop stages: open order green, awaiting booking red, sent offer blue. */
+.status-badge.status-open-order{color:#176c45;background:#e5f5ec}.status-badge.status-accepted{color:#b4232f;background:#fff0f1}.status-badge.status-blue{color:#2458b8;background:#e8f0ff}.stat.accepted-offers-stat .stat-icon{color:#b4232f;background:#fff0f1}.stat.accepted-offers-stat.active .value{color:#b4232f}.status-filter[data-status-filter="acceptat"].active,.status-filter[data-status-filter="oferte_acceptate"].active{color:#b4232f;background:#fff0f1}

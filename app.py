@@ -11895,7 +11895,7 @@ async def _route_buffered_message(
         await send_whatsapp_text(
             sender,
             "Mulțumesc, am înregistrat acceptul pentru oferta curentă. "
-            "Cererea a fost trecută în starea «Acceptate — în așteptarea programării». "
+            "Cererea a fost trecută în starea «De programat». "
             "Verificăm programatorul service-ului și vă comunicăm noi primul interval disponibil."
         )
         return
@@ -11921,7 +11921,7 @@ async def _route_buffered_message(
         await send_whatsapp_text(
             sender,
             "Mulțumesc, am înregistrat acceptul pentru oferta curentă. "
-            "Cererea a fost trecută în starea «Acceptate — în așteptarea programării». "
+            "Cererea a fost trecută în starea «De programat». "
             "Verificăm disponibilitatea service-ului și revenim cu primul interval disponibil."
         )
         return
@@ -11955,7 +11955,7 @@ async def _route_buffered_message(
 
         await send_whatsapp_text(
             sender,
-            "Cererea rămâne «Acceptate — în așteptarea programării». "
+            "Cererea rămâne «De programat». "
             "Verificăm programatorul service-ului și vă comunicăm noi primul interval disponibil."
         )
         return
@@ -11971,7 +11971,7 @@ async def _route_buffered_message(
             await send_whatsapp_text(
                 sender,
                 "Mulțumesc, am înregistrat acceptul pentru oferta curentă. "
-                "Cererea existentă a fost trecută în starea «Acceptate — în așteptarea programării». "
+                "Cererea existentă a fost trecută în starea «De programat». "
                 "Verificăm disponibilitatea service-ului și revenim cu primul interval disponibil."
             )
             return

@@ -72,7 +72,7 @@ class CompletionTests(IsolatedAsyncioTestCase):
 
     async def test_vague_negative_partial_or_combined_replies_cannot_complete(self):
         check = await self.ask()
-        for body in ('DA','NU','Nu am verificat','Am verificat roțile',
+        for body in ('NU','Nu am verificat','Am verificat roțile',
                      f"NU CONFIRM V-{check['id']}", f"CONFIRM V-{check['id']} nu am verificat piesele"):
             self.assertTrue(await app._route_mechanic_message(self.sender,body))
             self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
@@ -86,6 +86,41 @@ class CompletionTests(IsolatedAsyncioTestCase):
         for _ in range(2):
             await app._route_mechanic_message(self.sender,f"CONFIRM V-{check['id']}")
         self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"), [(1,)])
+
+    async def test_da_confirms_single_question_and_preserves_exact_reply_in_audit(self):
+        check = await self.ask()
+        self.assertIn('răspunde DA', self.send.await_args.args[1])
+        self.assertTrue(await app._route_mechanic_message(self.sender,'Da!'))
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'finalizat')
+        self.assertEqual(self.read('SELECT id,wheels_checked,worked_parts_checked,confirmation_message FROM scheduler_completion_checks'),
+                         [(check['id'],1,1,'Da!')])
+        self.assertEqual([row['id'] for row in listing(self.db)],[self.booking['id']])
+
+    async def test_da_cannot_confirm_expired_or_changed_job(self):
+        await self.ask()
+        self.write("UPDATE scheduler_completion_checks SET created_at=datetime('now','-31 minutes')")
+        await app._route_mechanic_message(self.sender,'DA')
+        self.assertEqual(self.read('SELECT status FROM scheduler_completion_checks'),[('expired',)])
+        await self.ask()
+        self.write("UPDATE scheduler_appointments SET operations='Altă lucrare' WHERE id=?",(self.booking['id'],))
+        await app._route_mechanic_message(self.sender,'DA')
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(0,)])
+
+    async def test_parallel_da_replies_complete_once(self):
+        await self.ask()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:confirm_check(self.db,None,self.sender,'DA',self.tech['id']),range(2)))
+        self.assertEqual(sorted(row['status'] for row in results),['confirmed','no_pending'])
+        self.assertEqual(self.read("SELECT COUNT(*) FROM scheduler_mechanic_messages WHERE action='completed'"),[(1,)])
+
+    async def test_da_from_another_sender_or_without_question_cannot_complete(self):
+        self.assertFalse(await app._route_mechanic_message(self.sender,'DA'))
+        await self.ask()
+        other=scheduler.save_technician(self.db,{'name':'Alt mecanic','phone':'40700100035','skills':{'frane':5}})
+        self.assertFalse(await app._route_mechanic_message(other['phone'],'DA'))
+        self.assertFalse(await app._route_mechanic_message('40700100036','DA'))
+        self.assertEqual(scheduler.get_appointment(self.db,self.booking['id'])['status'],'programat')
 
     async def test_other_sender_or_unregistered_customer_cannot_confirm(self):
         check = await self.ask()

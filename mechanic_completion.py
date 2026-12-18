@@ -41,12 +41,16 @@ def confirmation_id(text):
     return None
 
 
+def is_yes(text):
+    return bool(re.fullmatch(r'\s*da[.!]?\s*', str(text), re.I))
+
+
 def question(check, appointment):
     label = ' · '.join(str(appointment.get(key) or '') for key in ('registration', 'job_number')).strip(' ·')
     return (f'Înainte să marchez GATA: {label}.\n'
             'Ai verificat strângerea roților și strângerea tuturor pieselor și prinderilor la care ai intervenit?\n'
-            'Efectuează ambele verificări, apoi răspunde exact:\n'
-            f'CONFIRM V-{check["id"]}\n'
+            'Efectuează ambele verificări, apoi răspunde DA.\n'
+            f'Dacă ai mai multe mașini în așteptare, folosește CONFIRM V-{check["id"]}.\n'
             'Până la confirmare, mașina nu apare GATA. Confirmarea este valabilă 30 de minute.')
 
 
@@ -103,12 +107,25 @@ def pending_for_sender(db, sender, technician_id=None):
 
 
 def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False):
-    if confirmation_id(text) != ident:
+    yes = is_yes(text)
+    if not yes and (ident is None or confirmation_id(text) != ident):
         raise ValueError('Confirmă explicit ambele verificări folosind codul primit.')
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute('BEGIN IMMEDIATE')
         schema(conn)
+        if yes:
+            # Resolve and confirm in the same transaction, so DA cannot race a
+            # second question or accidentally select a different pending job.
+            pending = conn.execute('''SELECT id FROM scheduler_completion_checks
+                WHERE sender=? AND status='awaiting_confirmation' ''', (sender,)).fetchall()
+            if not pending:
+                return {'status': 'no_pending'}
+            if len(pending) != 1:
+                return {'status': 'ambiguous'}
+            if ident is not None and ident != pending[0]['id']:
+                return {'status': 'stale'}
+            ident = pending[0]['id']
         check = conn.execute('''SELECT *,created_at>=datetime('now','-30 minutes') AS fresh
             FROM scheduler_completion_checks WHERE id=? AND sender=?''', (ident, sender)).fetchone()
         if not check or (technician_id is None and not beta_test) or (

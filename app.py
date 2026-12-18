@@ -9732,15 +9732,24 @@ def _supersede_mechanic_reference(technician_id: int, sender: str) -> None:
 async def _route_mechanic_completion_reply(sender: str, body: str, technician: dict | None, beta_test: bool) -> bool:
     if not technician and not beta_test:
         return False
-    from mechanic_completion import confirmation_id, confirm_check, pending_for_sender, question
+    from mechanic_completion import confirmation_id, confirm_check, is_yes, pending_for_sender, question
     ident = confirmation_id(body)
     technician_id = int(technician['id']) if technician else None
     digits = _conversation_digits(sender)
-    if ident is not None:
+    if ident is not None or is_yes(body):
         try:
             result = confirm_check(DB_PATH, ident, digits, body, technician_id, beta_test)
         except ValueError as exc:
             await send_whatsapp_text(sender, str(exc))
+            return True
+        if result['status'] == 'no_pending':
+            return False
+        if result['status'] == 'ambiguous':
+            checks = pending_for_sender(DB_PATH, digits, technician_id)
+            await send_whatsapp_text(sender,
+                'Ai mai multe mașini în așteptarea verificării. Precizează mașina folosind codul ei:\n' + '\n'.join(
+                    f"{check.get('registration') or ''} · {check.get('job_number') or ''}: CONFIRM V-{check['id']}"
+                    for check in checks))
             return True
         if result['status'] == 'confirmed':
             row = result['appointment']

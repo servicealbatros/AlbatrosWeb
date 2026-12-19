@@ -1013,6 +1013,10 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
     """Reject TecRMI rows for the wrong axle or number of sides."""
     operation_id = str(operation.get("id") or "")
     text = normalize(row_text)
+    # A check/adjustment is not replacement labour, even on the correct part.
+    if operation_id not in {'wheel_alignment_front','wheel_alignment_rear','brake_bleeding'}:
+        if re.search(r'\b(?:verific\w*|control\w*|test\w*|masur\w*|regla\w*)\b',text) and not re.search(r'\b(?:inlocu\w*|schimb\w*|demont\w*|mont\w*)\b',text):
+            return False
     requested = normalize(" ".join(str(operation.get(key) or "")
                                    for key in ("canonical", "matched_alias")))
     from labour_operation_extensions import extra_row_matches
@@ -1031,7 +1035,7 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
         'glow_plugs':lambda t:('buj' in t and 'incandesc' in t) or 'glow plug' in t,
         'clutch':lambda t:'ambreiaj' in t and not any(w in t for w in ('pedala','comutator','cablu','cilindru','senzor','levier','furca','rulment','debreiere')),
         'flywheel':lambda t:'volant' in t and 'fulie' not in t,
-        'radiator':lambda t:'radiator' in t and not any(w in t for w in ('habitaclu','incalzire','aer conditionat','intercooler','ulei','senzor','ventilator','furtun','suport','garnitura','buson')),
+        'radiator':lambda t:'radiator' in t and not any(w in t for w in ('habitaclu','incalzire','aer conditionat','intercooler','aerului de alimentare','supraalimentare','ulei','senzor','ventilator','furtun','suport','garnitura','buson')),
         'ac_compressor':lambda t:'compresor' in t and any(w in t for w in ('conditionat','climatiz','clima')) and 'supapa' not in t,
         'battery':lambda t:any(w in t for w in ('baterie','acumulator')) and not any(w in t for w in ('borna','cablu','senzor','suport','telecomanda','cheie','auxiliar','rezerva')),
         'tie_rod':lambda t:bool(re.search(r'cap(?:at|ete|ul)?\s+(?:de\s+)?bara',t)) and 'caseta' not in t,
@@ -1443,6 +1447,24 @@ def main():
             "message": "Nu am putut asocia suficient de sigur solicitarea cu o operație tehnică standard.",
             "source": "HaynesPro / WorkshopData",
         })
+        return
+
+    if '--intercars' in sys.argv[6:]:
+        from intercars_labour import read_times,SOURCE
+        index=sys.argv.index('--identity-file') if '--identity-file' in sys.argv else -1
+        identity_file=sys.argv[index+1] if index>=0 and index+1<len(sys.argv) else output.with_name('missing_identity.json')
+        try:
+            result=asyncio.run(asyncio.wait_for(read_times(request_id,vin,operations,offer_result_path,identity_file),timeout=90))
+            if result.get('status')=='ready':
+                _save_ready_labour(output,request_id,vin,request_text,operations,result['resolved'],SOURCE,result)
+            else:
+                save(output,dict(request_id=request_id,vin=vin,symptom=request_text,detected_operations=operations,
+                                 resolved_operations=result.get('resolved') or [],unresolved_operations=result.get('unresolved') or operations,
+                                 status=result.get('status') or 'needs_verification',source=SOURCE,message=result.get('message')))
+        except Exception:
+            save(output,dict(request_id=request_id,vin=vin,symptom=request_text,detected_operations=operations,
+                             unresolved_operations=operations,status='error',source=SOURCE,
+                             message='Citirea Haynes din Inter Cars nu s-a încheiat. Verifică sesiunea furnizorului.'))
         return
 
     try:

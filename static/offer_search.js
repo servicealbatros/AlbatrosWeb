@@ -28,6 +28,13 @@
       for(const row of state.sources||[]){
         detail(`${row.name}: ${row.label}${row.message?' — '+row.message:''}`);
       }
+      const labour=(state.sources||[]).find(row=>row.name==='Manoperă');
+      if(labour&&!['ready','complete','completed'].includes(labour.status)){
+        for(const row of state.labour_sources||[]){
+          if(!['not_started','standby','ready','complete','completed'].includes(row.status)&&row.message)
+            detail(`${row.name}: ${row.message}`);
+        }
+      }
       if(active){busy(true);timer=setTimeout(()=>poll(epoch),3500);}
       else{
         busy(false);

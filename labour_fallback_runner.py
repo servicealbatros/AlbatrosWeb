@@ -38,6 +38,8 @@ def run_worker(command, log_path, timeout):
 
 @browser_operation
 async def haynes_on_demand(command, log_path, timeout):
+    if '--intercars' in command:
+        return await asyncio.to_thread(run_worker,command,log_path,timeout)
     from playwright.async_api import async_playwright
     from provider_sessions import ProviderLoginVault, reconnect, provider_url
     async with async_playwright() as playwright:
@@ -98,6 +100,8 @@ def run(request_id, vin, symptom, haynes_output, offer_result, tecrmi_output,
     if not write_worker_result(haynes_output, started, token):
         return  # A newer request run superseded this one.
     command = [sys.executable, str(haynes_worker), str(request_id), vin, symptom, str(haynes_output), str(offer_result)]
+    from labour_vehicle import identity_path
+    command += ['--intercars','--identity-file',str(identity_path(tecrmi_output))]
     if standalone:
         command.append('--standalone')
     try:

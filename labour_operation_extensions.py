@@ -75,7 +75,7 @@ EXTRA_OPERATIONS=[
 
 def extra_row_matches(operation_id,text):
     rules={
-        'coolant':lambda t:any(w in t for w in ('antigel','lichid de racire','coolant')) and not any(w in t for w in ('pompa','termostat','radiator','senzor','ventilator','vas','expansiune','furtun','conducta','buson')),
+        'coolant':lambda t:any(w in t for w in ('antigel','lichid de racire','agent de racire','coolant')) and not any(w in t for w in ('pompa','termostat','radiator','senzor','ventilator','vas','expansiune','furtun','conducta','buson')),
         'brake_fluid':lambda t:('lichid' in t and 'fran' in t) or 'brake fluid' in t,
         'brake_bleeding':lambda t:('aeris' in t and 'fran' in t) or 'brake bleeding' in t,
         'brake_shoes_rear':lambda t:('sabot' in t or 'brake shoes' in t) and 'spate' in t and 'fata' not in t and not any(w in t for w in ('parcare','mana','arcuri','cablu')),

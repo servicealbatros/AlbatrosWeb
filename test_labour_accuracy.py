@@ -7,6 +7,7 @@ from unittest.mock import patch
 from labour_benchmark_cases import CASES
 from labour_result_policy import structured
 import technician_request_worker_v6_time_parse_fix as worker
+from unittest.mock import AsyncMock
 
 
 def source(wanted,found,**extra):
@@ -15,6 +16,18 @@ def source(wanted,found,**extra):
 
 
 class LabourAccuracyTests(unittest.TestCase):
+    def test_intercars_mode_never_uses_supplier_quote_creation_or_unrelated_haynes_tab(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'result.json'
+            argv=['worker','1','TESTVIN','Schimb termostat',str(path),str(Path(folder)/'parts.json'),'--intercars']
+            with patch.object(worker.sys,'argv',argv), \
+                 patch('intercars_labour.read_times',AsyncMock(return_value=dict(status='unavailable',message='Acces de verificat'))), \
+                 patch.object(worker,'intercars_revision_maintenance') as create, \
+                 patch.object(worker,'sync_playwright') as external:
+                worker.main()
+            create.assert_not_called();external.assert_not_called()
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['status'],'unavailable')
+
     def test_customer_phrasings_preserve_exact_work_scope(self):
         for case in CASES:
             with self.subTest(text=case['text']):
@@ -38,6 +51,10 @@ class LabourAccuracyTests(unittest.TestCase):
                   ('ball_joint_front','Brat de suspensie axa fata stanga inlocuire'),
                   ('coolant','Vas de expansiune lichid de racire inlocuire'),
                   ('brake_caliper_front','Suport etrier de frana axa fata stanga inlocuire')]
+        cases += [('radiator','Radiator pentru racirea aerului de alimentare inlocuire'),
+                  ('coolant','Continut de antigel in lichidul de racire verificare'),
+                  ('water_pump','Pompa de apa verificare'),
+                  ('clutch','Ambreiaj reglare')]
         for ident,text in cases:
             with self.subTest(ident=ident,text=text):
                 self.assertFalse(worker.tecrmi_row_matches_request(dict(id=ident),text))
@@ -87,6 +104,33 @@ class LabourAccuracyTests(unittest.TestCase):
                     dict(id=1,vin='OLDVIN',symptom='Schimb ulei motor si ambreiaj')]:
             with patch.object(app,'_load_robot_jobs',return_value=[job]),patch.object(app,'_request_by_id',return_value=row):
                 self.assertIsNone(app._dsm_history_labour_fallback(1))
+
+
+class InterCarsRowsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adjacent_operations_do_not_borrow_each_others_time(self):
+        from playwright.async_api import async_playwright
+        from intercars_labour import ROWS_JS,resolve
+        async with async_playwright() as p:
+            browser=await p.chromium.launch()
+            try:
+                page=await browser.new_page()
+                await page.set_content('<table><tr><td>Înlocuire termostat</td><td>+ 0,50</td></tr>'
+                                       '<tr><td>Înlocuire radiator răcire</td><td>+ 2,10</td></tr></table>')
+                snapshot=await page.evaluate(ROWS_JS)
+                r=resolve(worker.detect_operations('Schimb termostat'),snapshot)
+                self.assertEqual(r['unresolved'],[])
+                self.assertEqual(r['resolved'][0]['technical_hours'],.5)
+                self.assertEqual(len(snapshot),2)
+            finally:await browser.close()
+
+    async def test_wrong_identity_never_opens_supplier(self):
+        from intercars_labour import read_times
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);identity=root/'identity.json'
+            identity.write_text(json.dumps(dict(request_id=1,vin='OTHER',vehicle=dict(autototal_type_id='123'))))
+            with patch('playwright.async_api.async_playwright') as browser:
+                result=await read_times(1,'TESTVIN',worker.detect_operations('Termostat'),root/'parts.json',identity)
+            browser.assert_not_called();self.assertEqual(result['status'],'needs_vehicle_data')
 
 
 if __name__=='__main__':unittest.main()

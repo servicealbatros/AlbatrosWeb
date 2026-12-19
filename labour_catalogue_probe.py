@@ -26,32 +26,36 @@ async def inspect(request_row,parts_path,autototal_path,identity_file,inspect_ve
         contexts=list(browser.contexts);isolated=None
         if inspect_vehicle and str(result.get('tecdoc_type_id') or '').isdigit():
             isolated=await browser.new_context(storage_state=await browser.contexts[0].storage_state())
-            from intercars_labour import copy_session_storage
-            await copy_session_storage(browser,isolated)
-            page=await isolated.new_page()
-            async def readonly(route):
-                path=urlsplit(route.request.url).path.lower()
-                if route.request.method not in {'GET','HEAD','OPTIONS'}:
-                    entry=dict(method=route.request.method,host=urlsplit(route.request.url).hostname,path=path)
-                    if path=='/api':
-                        try:
-                            payload=route.request.post_data_json
-                            if isinstance(payload,dict):
-                                entry['keys']=list(payload)[:15]
-                                entry['operation']=str(payload.get('operationName') or '')[:100]
-                                if isinstance(payload.get('method'),str):entry['method_name']=payload['method'][:100]
-                        except (ValueError,TypeError):pass
-                    if entry not in result.setdefault('blocked_non_read_requests',[]):result['blocked_non_read_requests'].append(entry)
-                    await route.abort();return
-                await route.continue_()
-            await page.route('**/*',readonly)
-            await page.goto('https://ro.e-cat.intercars.eu/ro/vehicle/CAR_'+str(result['tecdoc_type_id'])+'?vin='+vin+'&vinProvider=BTR5',wait_until='domcontentloaded',timeout=30000)
-            await page.wait_for_timeout(2000)
-            technical=page.locator('.tabs__tab--haynes:visible').first
-            if await technical.count():
-                result['technical_trigger']=await technical.evaluate("""el=>Object.fromEntries([...el.attributes].filter(a=>/^(?:href|data-(?:url|target|tab|content))$/.test(a.name)).map(a=>[a.name,a.value.startsWith('http')?new URL(a.value).pathname:a.value.split('?')[0]]))""")
-                await technical.click()
-                await page.wait_for_timeout(2500)
+            try:
+                from intercars_labour import copy_session_storage
+                await copy_session_storage(browser,isolated)
+                page=await isolated.new_page()
+                async def readonly(route):
+                    path=urlsplit(route.request.url).path.lower()
+                    if route.request.method not in {'GET','HEAD','OPTIONS'}:
+                        entry=dict(method=route.request.method,host=urlsplit(route.request.url).hostname,path=path)
+                        if path=='/api':
+                            try:
+                                payload=route.request.post_data_json
+                                if isinstance(payload,dict):
+                                    entry['keys']=list(payload)[:15]
+                                    entry['operation']=str(payload.get('operationName') or '')[:100]
+                                    if isinstance(payload.get('method'),str):entry['method_name']=payload['method'][:100]
+                            except (ValueError,TypeError):pass
+                        if entry not in result.setdefault('blocked_non_read_requests',[]):result['blocked_non_read_requests'].append(entry)
+                        await route.abort();return
+                    await route.continue_()
+                await page.route('**/*',readonly)
+                await page.goto('https://ro.e-cat.intercars.eu/ro/vehicle/CAR_'+str(result['tecdoc_type_id'])+'?vin='+vin+'&vinProvider=BTR5',wait_until='domcontentloaded',timeout=30000)
+                await page.wait_for_timeout(2000)
+                technical=page.locator('.tabs__tab--haynes:visible').first
+                if await technical.count():
+                    result['technical_trigger']=await technical.evaluate("""el=>Object.fromEntries([...el.attributes].filter(a=>/^(?:href|data-(?:url|target|tab|content))$/.test(a.name)).map(a=>[a.name,a.value.startsWith('http')?new URL(a.value).pathname:a.value.split('?')[0]]))""")
+                    await technical.click()
+                    await page.wait_for_timeout(2500)
+            except BaseException:
+                await isolated.close()
+                raise
             contexts=[isolated]
         try:
           for context in contexts:

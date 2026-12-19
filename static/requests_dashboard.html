@@ -52,7 +52,7 @@
     <div class="status-help"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg> Detaliile, documentele și pregătirea ofertei sunt în interiorul fiecărei cereri.</div>
   </main>
 </div>
-<div class="row-menu" id="requestMenu" hidden role="group" aria-label="Acțiuni cerere"><strong id="menuTitle"></strong><a id="menuOfferLink" class="link-button">Deschide cererea și ofertarea →</a><label for="menuStatus" style="margin-top:13px">Schimbă starea</label><select id="menuStatus"></select><button class="archive-action" id="menuArchive">Arhivează cererea</button><button onclick="closeRequestMenu()">Închide</button></div>
+<div class="row-menu" id="requestMenu" hidden role="group" aria-label="Acțiuni cerere"><strong id="menuTitle"></strong><a id="menuOfferLink" class="link-button">Deschide cererea și ofertarea →</a><a id="menuConversationLink" class="link-button" target="_blank" rel="noopener noreferrer">Conversație WhatsApp →</a><label for="menuStatus" style="margin-top:13px">Schimbă starea</label><select id="menuStatus"></select><button class="archive-action" id="menuArchive">Arhivează cererea</button><button onclick="closeRequestMenu()">Închide</button></div>
 <div class="modal-shell" id="newRequestPanel" onclick="if(event.target===this)toggleNewRequest()"><section class="modal-window" role="dialog" aria-modal="true" aria-labelledby="newRequestTitle"><header class="modal-head"><div><h2 id="newRequestTitle">Cerere nouă</h2><div class="subtitle">Completează mașina și lucrarea solicitată.</div></div><button class="modal-close" onclick="toggleNewRequest()" aria-label="Închide cererea nouă">×</button></header><div class="modal-body">        <div class="new-request-grid">
             <div class="new-request-field span2">
                 <label for="newRegistration">Număr înmatriculare *</label>
@@ -616,6 +616,7 @@ function offerState(row) {
     return {text:'Neîncepută',tone:'',icon:'file'};
 }
 const dashboardIcons={"file": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5\"/>", "check": "<path d=\"m5 12 4 4L19 6\"/>", "clock": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/>", "alert": "<path d=\"M12 8v5M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z\"/>", "more": "<circle cx=\"5\" cy=\"12\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/>"};
+dashboardIcons.chat='<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 10 10 0 0 1-4-.8L3 21l1.8-5.5a10 10 0 0 1-.8-4A8.5 8.5 0 0 1 12.5 3 8.5 8.5 0 0 1 21 11.5Z"/><path d="M8 10h8M8 14h5"/>';
 function smallIcon(name){return '<svg viewBox="0 0 24 24" aria-hidden="true">'+(dashboardIcons[name]||'')+'</svg>';}
 function syncFilterUI(){
     document.querySelectorAll('.status-filter').forEach(button=>{
@@ -659,7 +660,7 @@ function render() {
         tr.innerHTML=`
             <td class="request-id">#${esc(id)}</td>
             <td class="vehicle-cell"><div class="vehicle-title"><span class="plate">${esc(registration||'Fără număr')}</span><span class="vehicle-name" title="${esc(vehicle)}">${esc(vehicle)}</span></div><span class="request-subline" title="${esc(customer)}">${esc(customer||'Client nespecificat')}</span></td>
-            <td class="work-cell"><div class="work-title" title="${esc(symptom)}">${esc(symptom||'Lucrare de completat')}</div><div class="work-meta"><span>${esc(metadata)}</span>${flag}${row.replaces_request_id?`<span>Completare #${esc(row.replaces_request_id)}</span>`:''}${row.replacement_request_id?`<span>Înlocuită de #${esc(row.replacement_request_id)}</span>`:''}</div></td>
+            <td class="work-cell"><div class="work-title" title="${esc(symptom)}">${esc(symptom||'Lucrare de completat')}</div><div class="work-meta"><a class="conversation-link" href="/conversatie/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer" aria-label="Conversație WhatsApp pentru cererea ${esc(id)}">${smallIcon('chat')}Conversație WhatsApp</a><span>${esc(metadata)}</span>${flag}${row.replaces_request_id?`<span>Completare #${esc(row.replaces_request_id)}</span>`:''}${row.replacement_request_id?`<span>Înlocuită de #${esc(row.replacement_request_id)}</span>`:''}</div></td>
             <td class="status-cell"><span class="status-badge ${statusBadgeClass(row)}" title="${esc(row.dsm_lifecycle_label||statusLabel(status))}">${esc(compactStatus(row))}</span></td>
             <td class="offer-cell"><span class="offer-state ${offer.tone}" title="${esc(row.offer_validity_message||offer.text)}">${smallIcon(offer.icon)}${esc(offer.text)}</span></td>
             <td class="date-cell">${esc(date.date)}<span class="request-subline">${esc(date.time)}</span></td>
@@ -679,6 +680,7 @@ function openRequestMenu(id,button){
     const row=requests.find(row=>String(requestId(row))===String(id));if(!row)return;
     document.getElementById('menuTitle').textContent=`Cererea #${id} · ${value(row,'registration')}`;
     document.getElementById('menuOfferLink').href='/oferta/'+encodeURIComponent(id);
+    document.getElementById('menuConversationLink').href='/conversatie/'+encodeURIComponent(id);
     const status=document.getElementById('menuStatus');
     status.replaceChildren(...['nou','urgent','asteptare','ofertat','acceptat','programat','rezolvat'].map(value=>{const option=document.createElement('option');option.value=value;option.textContent=statusLabel(value);option.selected=value===rowStatus(row);return option;}));
     if(['deviz_deschis','deviz_de_verificat','oferta_anterioara_devizului'].includes(rowStatus(row))){const current=document.createElement('option');current.value=rowStatus(row);current.textContent=statusLabel(current.value);current.disabled=true;current.selected=true;status.prepend(current);}

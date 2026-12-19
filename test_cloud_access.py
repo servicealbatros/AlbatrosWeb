@@ -224,6 +224,9 @@ class CloudAccessTests(unittest.TestCase):
         with patch.dict(os.environ, {'DASHBOARD_DEVICE_APPROVAL': 'false', 'MASTER_DASHBOARD_USER': 'master',
                 'MASTER_DASHBOARD_PASSWORD': 'distinct-master-password', 'RECEPTION_BRIDGE_URL': '', 'ALBATROS_PROVIDER_TEST_CONSOLE':'true'}):
             client = TestClient(app, base_url='https://app.servicealbatros.ro')
+            with patch.object(core, '_load_conversation_for_request') as history:
+                self.assertIn(client.get('/conversatie/42', follow_redirects=False).status_code, (303, 401))
+                history.assert_not_called()
             self.assertEqual(client.post('/receptie/login', data={'username': 'test-user', 'password': 'wrong'}).status_code, 401)
             result = client.post('/receptie/login', data={'username': 'test-user', 'password': 'test-password'}, follow_redirects=False)
             self.assertEqual(result.status_code, 303)
@@ -238,6 +241,12 @@ class CloudAccessTests(unittest.TestCase):
             self.assertNotIn('<script src="/static/vehicle_ready_advisor_alerts.js">', dashboard.text)
             self.assertIn('data-summary="oferte_acceptate"', dashboard.text)
             self.assertIn('id="dsm-reception-card"', dashboard.text)
+            self.assertIn('id="menuConversationLink"', dashboard.text)
+            with patch.object(core, '_request_by_id', return_value={'id':42,'registration':'B101TST'}), patch.object(
+                    core, '_load_conversation_for_request', return_value=([{'direction':'client','text':'Fixture history'}], True)):
+                conversation = client.get('/conversatie/42')
+                self.assertEqual(conversation.status_code, 200)
+                self.assertIn('Fixture history', conversation.text)
             scheduler = client.get('/programator')
             self.assertIn('window.AlbatrosReadyAlerts = {refresh}', scheduler.text)
             self.assertIn('data-ready-advisor-alert', scheduler.text)

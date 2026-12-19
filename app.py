@@ -1491,8 +1491,14 @@ def _has_open_whatsapp_window(phone: str, *, hours: int = 24) -> bool:
 def _load_conversation_for_request(request_row: dict) -> tuple[list[dict], bool]:
     if not CONVERSATION_LOG_FILE.exists():
         return [], False
-    phone = _conversation_digits(request_row.get("phone") or request_row.get("telefon") or "")
-    session_id = str(request_row.get("session_id") or "").strip()
+    def phone_key(value):
+        try:
+            return _normalize_whatsapp_phone(value)
+        except HTTPException:
+            return ''
+    phone = phone_key(request_row.get("phone") or request_row.get("telefon") or "")
+    session_ids = list(dict.fromkeys(str(request_row.get(key) or '').strip()
+                                   for key in ('session_id', 'conversation_id')))
     all_rows = []
     try:
         for line in CONVERSATION_LOG_FILE.read_text(encoding="utf-8").splitlines():
@@ -1502,14 +1508,17 @@ def _load_conversation_for_request(request_row: dict) -> tuple[list[dict], bool]
                 item = json.loads(line)
             except Exception:
                 continue
-            all_rows.append(item)
+            if isinstance(item, dict):
+                all_rows.append(item)
     except Exception:
         return [], False
-    if session_id:
+    for session_id in filter(None, session_ids):
         strict = [r for r in all_rows if str(r.get("case_id") or "").strip() == session_id]
         if strict:
             return strict, True
-    rows = [r for r in all_rows if _conversation_digits(r.get("phone")) == phone]
+    if not phone:
+        return [], False
+    rows = [r for r in all_rows if phone_key(r.get("phone")) == phone]
     return rows, False
 
 
@@ -7174,7 +7183,7 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
       <h1 style="margin:0">Ofertă editabilă #{request_id}</h1>
       <div style="color:#64748b">Robotul completează ce poate. Consilierul verifică și completează ce lipsește.</div>
     </div>
-    <a class="back" href="/cereri">Înapoi la Centrala Cereri</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="back" href="/conversatie/{request_id}" target="_blank" rel="noopener noreferrer" style="background:#176c45">Conversație WhatsApp</a><a class="back" href="/cereri">Înapoi la Centrala Cereri</a></div>
   </div>
 
   <div class="card">
@@ -7925,7 +7934,7 @@ summary{{cursor:pointer;color:#2563eb;font-weight:700}}
 <div class="wrap">
 <div class="top">
 <div><h1>Ofertare cerere #{request_id}</h1><div class="muted">Robot Inter Cars automat · VIN + solicitare preluate din Recepționer AI · trimiterea este blocată până la VERDE.</div></div>
-<a class="back" href="/cereri">Inapoi la Centrala Cereri</a>
+<div style="display:flex;gap:8px;flex-wrap:wrap"><a class="back" href="/conversatie/{request_id}" target="_blank" rel="noopener noreferrer" style="background:#176c45">Conversație WhatsApp</a><a class="back" href="/cereri">Inapoi la Centrala Cereri</a></div>
 </div>
 <div class="case"><div class="case-grid">
 <div class="field"><b>Client</b>{_escape_html(customer)}</div>

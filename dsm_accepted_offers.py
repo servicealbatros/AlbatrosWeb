@@ -557,13 +557,15 @@ def offer_html(record, request_row):
     validity = dashboard_dates(record)
     escape = lambda x: html.escape(str('—' if x is None or x == '' else x))
     signed_label = validity['dsm_lifecycle_label']
+    request_id = str(request_row.get('id') or record.get('request_id') or '')
+    conversation_link = (' · <a href="/conversatie/'+request_id+'" target="_blank" rel="noopener noreferrer">Conversație WhatsApp</a>') if request_id.isascii() and request_id.isdigit() else ''
     rows = []
     for kind, label in (('parts', 'Piesă'), ('labors', 'Manoperă'), ('other_rows', 'Altele')):
         for row in detail.get(kind) or []:
             rows.append('<tr>'+''.join('<td>'+escape(x)+'</td>' for x in (label, row.get('code'), row.get('name'), row.get('quantity'), row.get('historical_price_ron')) )+'</tr>')
     return f'''<!doctype html><html lang="ro"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>{escape(record['document_code'])} — ALBATROS A</title><style>body{{font:16px system-ui;background:#f3f6fa;color:#17253a;margin:0;padding:24px}}main{{max-width:1100px;margin:auto;background:white;padding:24px;border-radius:16px}}a{{color:#1858a0}}.badge{{background:#fff0cc;padding:10px;border-radius:10px}}table{{border-collapse:collapse;width:100%;margin-top:24px}}td,th{{text-align:left;padding:12px;border-bottom:1px solid #dde3ed}}.scroll{{overflow:auto}}p{{white-space:pre-wrap}}</style>
-    <main><nav><a href="/cereri">← Dashboard</a> · <a href="/programator">Deschide programatorul</a></nav>
+    <main><nav><a href="/cereri">← Dashboard</a> · <a href="/programator">Deschide programatorul</a>{conversation_link}</nav>
     <h1>{escape(record['document_code'])} · {escape(detail.get('registration'))}</h1>
     <div class="badge">{escape(signed_label)} · {escape('Acceptată — în așteptarea programării' if request_row.get('status') == 'acceptat' else request_row.get('status'))}</div>
     <p>Data acceptării: {escape(detail.get('accepted_at') or 'indisponibilă în DSM')}</p>

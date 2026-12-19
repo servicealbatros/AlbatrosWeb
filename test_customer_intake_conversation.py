@@ -204,5 +204,23 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         row,=self.requests()
         self.assertEqual(row['customer_name'],'Client Exemplu')
 
+    async def test_unfamiliar_mechanical_description_is_recorded_without_a_vocabulary_loop(self):
+        await self.say(PLATE)
+        before=len(self.replies())
+        await self.say('Actuator wastegate blocat')
+        row,=self.requests()
+        self.assertEqual(row['symptom'],'Actuator wastegate blocat')
+        self.assertEqual(row['customer_name'],'Client Exemplu')
+        self.assertFalse(any('ce lucrare' in r.lower() for r in self.replies()[before:]))
+        self.assertTrue(self.flow()['work_requires_advisor'])
+
+    async def test_legacy_unfamiliar_description_is_recovered_without_asking_again(self):
+        app._save_new_vehicle_states({PHONE:{'stage':'awaiting_registration','case_id':'current-case'}})
+        app.CONVERSATION_LOG_FILE.write_text(json.dumps({'case_id':'current-case','direction':'client','text':'Actuator wastegate blocat'}),encoding='utf-8')
+        await self.say(PLATE)
+        row,=self.requests()
+        self.assertEqual(row['symptom'],'Actuator wastegate blocat')
+        self.assertFalse(any('ce lucrare' in r.lower() for r in self.replies()))
+
 
 if __name__=='__main__':unittest.main()

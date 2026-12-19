@@ -10712,6 +10712,18 @@ def _intake_history_answer(body):
     return None
 
 
+def _intake_free_description(body,flow):
+    """Record unfamiliar customer wording for the advisor instead of imposing a vocabulary."""
+    text=_intake_plain(body).strip(' .!?')
+    if not text or not any(c.isalpha() for c in text) or _looks_like_greeting_only(body):return False
+    if text in {'da','nu','sigur','multumesc','merci','ok','bine','service','mecanica','mecanica 1','meniu','optiuni','nu stiu','nu inteleg'}:return False
+    if _extract_plate(body) or _looks_like_scheduling_message(body):return False
+    if flow.get('customer_name') and text==_intake_plain(flow['customer_name']):return False
+    if re.search(r'\b(?:ma numesc|numele|sunt|am mai fost|prima vizita|mai sus|am spus|am scris)\b',text):return False
+    if re.match(r'^(?:care|ce optiuni|unde|cand|cat|cum|pot|programul|orar|adresa)\b',text):return False
+    return True
+
+
 def _intake_contact_name(body):
     explicit=re.search(r'\b(?:m[aă]\s+numesc|numele(?:\s+meu)?\s*(?:este|e|:))\s*([^,.;!?\n]+)',str(body),re.I)
     text = explicit.group(1) if explicit else re.sub(r'\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b',' ',str(body),flags=re.I)
@@ -10790,6 +10802,11 @@ def _restore_intake_work(flow):
             text=str(row.get('text') or '')
             if flow.get('pending_symptom') and _intake_plain(text) in {'diagnoza','mecanica','service','meniu'}:continue
             _remember_pending_work(flow,text)
+    if not flow.get('pending_symptom'):
+        descriptions=[str(r.get('text') or '') for r in messages if r.get('direction')=='client'
+                      and _intake_free_description(str(r.get('text') or ''),flow)]
+        if descriptions:
+            flow.update(pending_symptom='; '.join(dict.fromkeys(descriptions)),work_requires_advisor=True)
 
 
 def _vehicle_intake_fields(vehicle: dict) -> dict:
@@ -11181,7 +11198,11 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
 
         if not has_concrete_work:
             # Do not mistake an unfamiliar mechanical description for a name.
-            return await _ask_missing_intake_work(sender,states,flow,body)
+            if _intake_free_description(body,flow):
+                flow.update(pending_symptom=body,work_requires_advisor=True)
+                has_concrete_work=True
+            else:
+                return await _ask_missing_intake_work(sender,states,flow,body)
 
         if _is_vague_revision_request(body) and not flow.get('work_requires_advisor'):
             flow["stage"] = "awaiting_revision_scope"

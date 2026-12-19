@@ -43,12 +43,20 @@ def compact_schedule(appointments):
     raise ValueError('Programul este prea mare pentru șablonul WhatsApp; verificare la recepție necesară.')
 
 
+def has_chassis(car):
+    """Format/presence check only; this does not claim a VIN decode."""
+    value = str(car.get('car_body_series') or '').strip().upper()
+    return bool(re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', value) and len(set(value)) > 1)
+
+
 def label(car):
     make = ' '.join(str(car.get('car_brand__name') or '').split())
     model = ' '.join(str(car.get('car_model__name') or '').split())
     if not make or not model:
         raise ValueError('Marca și modelul nu sunt confirmate în fișa DSM.')
     result = model if model.casefold().startswith(make.casefold()+' ') else make+' '+model
+    if not has_chassis(car):
+        return result+' · date DSM de verificat (serie lipsă/incompletă)'
     year = str(car.get('car_manufacture_year') or '')
     if re.fullmatch(r'\d{4}', year) and 1886 <= int(year) <= 2100:
         result += ', '+year
@@ -74,18 +82,24 @@ async def read_vehicle(native_id, registration, code=''):
     expected_vin = str(detail.get('carVin') or detail.get('car_body_series') or '').strip().upper()
     if expected_vin and expected_vin != str(car.get('car_body_series') or '').strip().upper():
         raise ValueError('Identitatea mașinii necesită verificare.')
-    return {'vehicle': label(car), 'car_id': car_id}
+    return {'vehicle': label(car), 'car_id': car_id, 'vin_present': has_chassis(car),
+            'vehicle_status': 'native_profile' if has_chassis(car) else 'missing_chassis'}
 
 
-async def enrich(rows):
+async def enrich(rows, *, refresh=False):
     cache, warnings = {}, []
     semaphore = asyncio.Semaphore(3)
     async def resolve(row):
-        if row.get('status') == 'anulat' or known_label(row.get('vehicle'), row.get('registration')):
+        if row.get('status') == 'anulat' or not refresh and known_label(row.get('vehicle'), row.get('registration')):
             return
         key = (str(row.get('dsm_native_appointment_id') or ''), str(row.get('registration') or ''),
                str(row.get('_vehicle_lookup_code') or row.get('dsm_appointment_id') or '').split('@')[0])
         if not key[0].isdigit():
+            if refresh:
+                row['vehicle_status'] = 'unconfirmed'
+                row['vin_present'] = None
+                if row.get('vehicle') and 'date DSM neverificate' not in row['vehicle']:
+                    row['vehicle'] += ' · date DSM neverificate'
             return
         async def read():
             async with semaphore:
@@ -98,17 +112,23 @@ async def enrich(rows):
         result = await cache[key]
         if result:
             row['vehicle'] = result['vehicle']
+            row['vehicle_status'] = result.get('vehicle_status', 'native_profile')
+            row['vin_present'] = result.get('vin_present')
         else:
+            if refresh:
+                row['vehicle'] = 'Marcă/model neconfirmate · verificare la recepție'
+                row['vehicle_status'] = 'unconfirmed'
+                row['vin_present'] = None
             warnings.append({'appointment': key[2], 'vehicle_status': 'unconfirmed'})
     await asyncio.gather(*(resolve(row) for row in rows))
     return warnings
 
 
-async def enrich_appointments(db, appointments, *, persist=True):
+async def enrich_appointments(db, appointments, *, persist=True, refresh=False):
     """Fill only vehicle labels; times, assignments, messages and updated_at stay intact."""
     before = {row['id']: (str(row.get('vehicle') or ''), str(row.get('dsm_native_appointment_id') or '')) for row in appointments}
     for row in appointments:
-        if not known_label(row.get('vehicle'), row.get('registration')) and row.get('continued_from_id'):
+        if (refresh or not known_label(row.get('vehicle'), row.get('registration'))) and row.get('continued_from_id') and not row.get('dsm_native_appointment_id'):
             parent_id, seen = row['continued_from_id'], {row['id']}
             with closing(sqlite3.connect(db)) as conn:
                 conn.row_factory = sqlite3.Row
@@ -120,7 +140,7 @@ async def enrich_appointments(db, appointments, *, persist=True):
                     if not parent or plate(parent['registration']) != plate(row.get('registration')):
                         break
                     parent = dict(parent)
-                    if known_label(parent.get('vehicle'), row.get('registration')):
+                    if not refresh and known_label(parent.get('vehicle'), row.get('registration')):
                         row['vehicle'] = parent['vehicle']
                         break
                     if parent.get('dsm_native_appointment_id'):
@@ -143,13 +163,13 @@ async def enrich_appointments(db, appointments, *, persist=True):
                     request = conn.execute('SELECT registration,vehicle FROM service_requests WHERE id=?', (row['request_id'],)).fetchone()
                     if request and plate(request[0]) == plate(row.get('registration')) and known_label(request[1], request[0]):
                         row['vehicle'] = request[1]
-    warnings = await enrich(appointments)
+    warnings = await enrich(appointments, refresh=refresh)
     if not persist:
         return warnings
     with closing(sqlite3.connect(db)) as conn, conn:
         for row in appointments:
             old, native_id = before[row['id']]
-            if known_label(row.get('vehicle'), row.get('registration')) and row['vehicle'] != old:
+            if row.get('vehicle') and (known_label(row['vehicle'], row.get('registration')) or refresh) and row['vehicle'] != old:
                 changed = conn.execute('''UPDATE scheduler_appointments SET vehicle=? WHERE id=? AND registration=?
                     AND COALESCE(dsm_native_appointment_id,'')=? AND COALESCE(vehicle,'')=?''',
                     (row['vehicle'], row['id'], row.get('registration'), native_id, old)).rowcount

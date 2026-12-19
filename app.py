@@ -8232,7 +8232,7 @@ def scheduler_appointment_details(appointment_id: int):
 async def refresh_scheduler_vehicle_identities(request: Request):
     _master_access(request)
     body = await request.json()
-    if (not isinstance(body, dict) or type(body.get('apply', False)) is not bool
+    if (not isinstance(body, dict) or type(body.get('apply', False)) is not bool or type(body.get('refresh', False)) is not bool
             or not isinstance(body.get('appointment_ids'), list) or not 1 <= len(body['appointment_ids']) <= 60
             or any(type(i) is not int or i <= 0 for i in body['appointment_ids'])):
         raise HTTPException(422, 'Selectează cel mult 60 de programări pentru verificarea mașinii.')
@@ -8243,10 +8243,11 @@ async def refresh_scheduler_vehicle_identities(request: Request):
         raise HTTPException(404, 'O programare nu mai există.')
     before = {row['id']: row.get('vehicle') for row in rows}
     from dsm_schedule_vehicles import enrich_appointments
-    warnings = await enrich_appointments(DB_PATH, rows, persist=body.get('apply', False))
+    warnings = await enrich_appointments(DB_PATH, rows, persist=body.get('apply', False), refresh=body.get('refresh', False))
     return {'ok': True, 'applied': body.get('apply', False), 'warnings': warnings,
             'appointments': [{'id': row['id'], 'registration': row.get('registration'),
-                              'before': before[row['id']], 'vehicle': row.get('vehicle')} for row in rows]}
+                              'before': before[row['id']], 'vehicle': row.get('vehicle'),
+                              'vehicle_status': row.get('vehicle_status'), 'vin_present': row.get('vin_present')} for row in rows]}
 
 
 @app.post('/api/dashboard/master/technicians/{technician_id}/vehicle-info-test')
@@ -8445,7 +8446,7 @@ async def scheduler_send_technician_schedule(
         raise HTTPException(status_code=400, detail="Completează numărul de WhatsApp al mecanicului.")
     from dsm_schedule_vehicles import enrich_appointments
     try:
-        await enrich_appointments(DB_PATH, appointments)
+        await enrich_appointments(DB_PATH, appointments, refresh=True)
         message = _technician_schedule_message(technician, appointments, start)
         template_payload = _technician_schedule_template_payload(appointments)
         meta_response = await send_whatsapp_notification(
@@ -8541,7 +8542,7 @@ async def _send_all_technician_schedules_unlocked(
             continue
         from dsm_schedule_vehicles import enrich_appointments
         try:
-            await enrich_appointments(DB_PATH, appointments)
+            await enrich_appointments(DB_PATH, appointments, refresh=True)
             message = _technician_schedule_message(technician, appointments, start)
             template_payload = _technician_schedule_template_payload(appointments)
             meta_response = await send_whatsapp_notification(

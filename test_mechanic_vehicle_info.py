@@ -55,6 +55,38 @@ class NativeVehicleTests(unittest.IsolatedAsyncioTestCase):
         read.assert_awaited_once()
         self.assertTrue(all(row['vehicle'] == 'BMW Seria 3' for row in rows))
 
+    async def test_missing_or_incomplete_chassis_does_not_confirm_engine_or_year(self):
+        for value in ('', None, 'incomplet', '0'*17, 'WBA0000000000000I'):
+            car = {**self.car, 'car_body_series': value}
+            with self.subTest(value=value):
+                # All-zero placeholders must also remain unconfirmed.
+                text = vehicles.label(car)
+                self.assertIn('Volkswagen Passat B8', text)
+                self.assertIn('de verificat', text)
+                self.assertNotIn('2018', text)
+                self.assertNotIn('2.0 TDI', text)
+
+    async def test_refresh_replaces_cached_identity_and_never_returns_chassis(self):
+        rows = [dict(dsm_native_appointment_id='700', dsm_appointment_id='APP-700',
+                     registration='B700TST', vehicle='Old model, 2006, OLDENGINE')]
+        with patch('dsm_booking_reconciliation.read_appointment', AsyncMock(return_value=self.detail)), \
+             patch('dsm_pre_reception.call', AsyncMock(return_value={**self.car, 'car_body_series': ''})):
+            await vehicles.enrich(rows, refresh=True)
+        self.assertIn('de verificat', rows[0]['vehicle'])
+        self.assertNotIn('OLDENGINE', rows[0]['vehicle'])
+        self.assertFalse(rows[0]['vin_present'])
+        self.assertEqual(rows[0]['vehicle_status'], 'missing_chassis')
+        self.assertNotIn('car_body_series', rows[0])
+
+    async def test_failed_fresh_lookup_does_not_reuse_stale_engine(self):
+        rows = [dict(dsm_native_appointment_id='700', dsm_appointment_id='APP-700',
+                     registration='B700TST', vehicle='Old model, OLDENGINE')]
+        with patch.object(vehicles, 'read_vehicle', AsyncMock(side_effect=RuntimeError('offline'))):
+            warnings = await vehicles.enrich(rows, refresh=True)
+        self.assertEqual(rows[0]['vehicle_status'], 'unconfirmed')
+        self.assertNotIn('OLDENGINE', rows[0]['vehicle'])
+        self.assertTrue(warnings)
+
 
 class MechanicVehicleInfoTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -169,6 +201,21 @@ class MechanicVehicleInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Volkswagen Passat B8', template)
         self.assertIn('Detalii', message)
         self.assertNotIn('\n', template)
+
+    async def test_all_mechanics_refresh_existing_labels_without_moving_their_jobs(self):
+        second = scheduler.save_technician(self.db, {'name': 'SECOND STAFF', 'phone': '0700100005', 'skills': {'revizie': 5}})
+        booking = scheduler.create_appointment(self.db, dict(technician_id=second['id'], registration='B701TST',
+            vehicle='Wrong cached model', job_number='APP-701', operations='Revizie',
+            start_at=self.day+'T08:30', end_at=self.day+'T09:30'))
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE scheduler_appointments SET dsm_native_appointment_id='701',dsm_appointment_id='APP-701' WHERE id=?", (booking['id'],))
+        for tech_id, booking_id, reference in ((self.tech['id'], self.booking['id'], 'APP-700'), (second['id'], booking['id'], 'APP-701')):
+            before = scheduler.get_appointment(self.db, booking_id)
+            reply = await info.answer(self.db, tech_id, 'Detalii '+reference, reference, app._appointment_matches_reference)
+            self.assertIn('Volkswagen Passat B8', reply)
+            after = scheduler.get_appointment(self.db, booking_id)
+            self.assertEqual(before['technician_id'], after['technician_id'])
+            self.assertEqual(before['start_at'], after['start_at'])
 
     def test_long_program_keeps_all_vehicle_identities_within_whatsapp_template_limit(self):
         rows = [dict(id=i, registration=f'B{i}TST', job_number=f'B{i}TST / APP-{i}',

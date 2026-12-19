@@ -63,7 +63,7 @@ async def answer(db, technician_id, text, reference, matches_reference):
         choices = '\n'.join(f"• {r['start_at'][:10]} · {r.get('job_number') or '#'+str(r['id'])}" for r in rows[:5])
         return 'Am găsit mai multe programări. Trimite codul APP pentru mașina dorită:\n'+choices
     row = rows[0]
-    await enrich_appointments(db, rows)
+    await enrich_appointments(db, rows, refresh=True)
     vehicle = str(row.get('vehicle') or '').strip()
     if not vehicle or plate(vehicle) == plate(row.get('registration')):
         vehicle = 'Marca și modelul nu sunt confirmate în fișă; verificare la recepție necesară.'

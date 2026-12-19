@@ -11238,8 +11238,8 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
             return True
         await send_whatsapp_text(
             sender,
-            f"Am notat pentru {flow.get('registration')}: {symptom}. "
-            "Consilierul verifică solicitarea și revine cu oferta și disponibilitatea pentru programare.",
+            f"Mulțumesc! Am înregistrat cererea pentru {flow.get('registration')}. "
+            "Consilierul va verifica lucrările solicitate și vă va comunica oferta și disponibilitatea pentru programare.",
         )
         print(f"DSM VEHICLE REQUEST CREATED: request_id={request_id}, registration={flow.get('registration')}")
         return True

@@ -208,12 +208,14 @@ class CloudAccessTests(unittest.TestCase):
                 jobs = [{'id':1,'technician_id':1,'start_at':'2026-10-15T08:30:00','end_at':'2026-10-15T10:30:00','operations':'Revizie','registration':'TEST','vehicle':'Fixture'}]
                 with patch.object(core,'DB_PATH',db), patch.object(core,'scheduler_list_technicians',return_value=[employee]), patch.object(
                         core,'scheduler_list_appointments',return_value=jobs), patch.object(core,'send_whatsapp_notification',AsyncMock(return_value={'messages':[{'id':'fixture-message'}]})) as send, patch.object(
-                        core.asyncio,'sleep',AsyncMock()), patch.dict(core.WHATSAPP_DELIVERY_STATUS,{},clear=True):
+                        core.asyncio,'sleep',AsyncMock()), patch.dict(core.WHATSAPP_DELIVERY_STATUS,{},clear=True), patch(
+                        'dsm_schedule_vehicles.enrich_appointments', AsyncMock()) as vehicles:
                     first = await core._send_all_technician_schedules_for_date(datetime(2026,10,15),automatic=True)
                     second = await core._send_all_technician_schedules_for_date(datetime(2026,10,15),automatic=True)
                     self.assertEqual(send.await_count,1)
                     self.assertEqual(len(first['sent']),1)
                     self.assertEqual(second['skipped'][0]['reason'],'deja trimis astăzi')
+                    vehicles.assert_awaited_once_with(db, jobs, refresh=True)
         asyncio.run(run())
 
     def test_password_login_without_device_approval_and_separate_master_access(self):

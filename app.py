@@ -1512,7 +1512,8 @@ def _load_conversation_for_request(request_row: dict, *, all_client: bool = Fals
                 all_rows.append(item)
     except Exception:
         return [], False
-    session_ids.append(f"request:{request_row['id']}")
+    if request_row.get('id') is not None:
+        session_ids.append(f"request:{request_row['id']}")
     for session_id in ([] if all_client else filter(None, session_ids)):
         strict = [r for r in all_rows if str(r.get("case_id") or "").strip() == session_id]
         if strict:

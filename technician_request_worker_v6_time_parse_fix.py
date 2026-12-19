@@ -1132,7 +1132,8 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
         if "dreapta" in requested:
             return "dreapta" in text and not any(token in text for token in ("ambele", "ambelor"))
     if operation_id == "wheel_alignment_front":
-        return "spate" not in text and "posterio" not in text
+        return (bool(re.search(r'geometr|converg|unghi.*(?:directie|punte)|aliniere.*(?:roti|directie)',text))
+                and not any(w in text for w in ('spate','posterio','senzor','far','camera')))
     return True
 
 def save(path: Path, data: dict):

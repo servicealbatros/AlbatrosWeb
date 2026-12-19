@@ -55,6 +55,11 @@ class LabourAccuracyTests(unittest.TestCase):
                   ('coolant','Continut de antigel in lichidul de racire verificare'),
                   ('water_pump','Pompa de apa verificare'),
                   ('clutch','Ambreiaj reglare')]
+        cases += [('spring_rear','Set de senzori pentru asistentul de parcare spate inlocuire'),
+                  ('spring_front','Set senzori parcare fata inlocuire'),
+                  ('spring_rear','Arc saboti frana spate inlocuire'),
+                  ('wheel_alignment_rear','Far spate reglaj'),
+                  ('wheel_alignment_front','Senzor unghi directie punte fata reglare')]
         for ident,text in cases:
             with self.subTest(ident=ident,text=text):
                 self.assertFalse(worker.tecrmi_row_matches_request(dict(id=ident),text))

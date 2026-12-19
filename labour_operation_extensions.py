@@ -81,9 +81,9 @@ def extra_row_matches(operation_id,text):
         'brake_shoes_rear':lambda t:('sabot' in t or 'brake shoes' in t) and 'spate' in t and 'fata' not in t and not any(w in t for w in ('parcare','mana','arcuri','cablu')),
         'brake_drums_rear':lambda t:('tambur' in t or 'brake drum' in t) and 'spate' in t and 'fata' not in t,
         'brake_caliper_front':lambda t:'etrier' in t and 'fata' in t and 'spate' not in t and not any(w in t for w in ('suport','piston','garnitura','cablu','motoras','kit repar')),
-        'wheel_alignment_rear':lambda t:any(w in t for w in ('geometr','converg','aliniere','reglaj')) and 'spate' in t,
-        'spring_front':lambda t:'arc' in t and 'fata' in t and 'spate' not in t and 'amortizor' not in t,
-        'spring_rear':lambda t:'arc' in t and 'spate' in t and 'fata' not in t and 'amortizor' not in t,
+        'wheel_alignment_rear':lambda t:bool(re.search(r'geometr|converg|unghi.*(?:directie|punte)|aliniere.*(?:roti|directie)',t)) and 'spate' in t and not any(w in t for w in ('senzor','far','camera')),
+        'spring_front':lambda t:bool(re.search(r'\barc(?:uri|ul|ulor)?\b',t)) and any(w in t for w in ('elicoidal','suspens','spiral','lamelar','foi')) and 'fata' in t and not any(w in t for w in ('spate','amortizor','frana','etrier','sabot')),
+        'spring_rear':lambda t:bool(re.search(r'\barc(?:uri|ul|ulor)?\b',t)) and any(w in t for w in ('elicoidal','suspens','spiral','lamelar','foi')) and 'spate' in t and not any(w in t for w in ('fata','amortizor','frana','etrier','sabot')),
         'shock_mount_front':lambda t:any(w in t for w in ('suport','flans','rulment sarcina')) and 'amortiz' in t and 'fata' in t and 'spate' not in t,
         'shock_mount_rear':lambda t:any(w in t for w in ('suport','flans','rulment sarcina')) and 'amortiz' in t and 'spate' in t and 'fata' not in t,
     }

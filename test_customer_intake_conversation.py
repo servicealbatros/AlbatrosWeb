@@ -222,5 +222,15 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['symptom'],'Actuator wastegate blocat')
         self.assertFalse(any('ce lucrare' in r.lower() for r in self.replies()))
 
+    async def test_generic_offer_request_does_not_replace_the_missing_work(self):
+        await self.say('Vreau o oferta')
+        case=self.flow()['case_id']
+        app.CONVERSATION_LOG_FILE.write_text(json.dumps({'case_id':case,'direction':'client','text':'Vreau o oferta'}),encoding='utf-8')
+        await self.say('Da');await self.say(PLATE)
+        self.assertEqual(self.requests(),[])
+        await self.say('Actuator wastegate blocat')
+        row,=self.requests()
+        self.assertIn('Actuator wastegate blocat',row['symptom'])
+
 
 if __name__=='__main__':unittest.main()

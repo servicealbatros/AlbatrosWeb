@@ -10716,6 +10716,8 @@ def _intake_free_description(body,flow):
     """Record unfamiliar customer wording for the advisor instead of imposing a vocabulary."""
     text=_intake_plain(body).strip(' .!?')
     if not text or not any(c.isalpha() for c in text) or _looks_like_greeting_only(body):return False
+    intro=re.sub(r'^(?:buna ziua|buna seara|salut)[,! .]*','',text)
+    if re.fullmatch(r'(?:(?:vreau|doresc|as dori|as vrea|ma intereseaza)\s+)?(?:(?:o|un)\s+)?(?:oferta|pret|estimare|informatii)(?:\s+va rog)?',intro):return False
     if text in {'da','nu','sigur','multumesc','merci','ok','bine','service','mecanica','mecanica 1','meniu','optiuni','nu stiu','nu inteleg'}:return False
     if _extract_plate(body) or _looks_like_scheduling_message(body):return False
     if flow.get('customer_name') and text==_intake_plain(flow['customer_name']):return False

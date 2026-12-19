@@ -1,5 +1,6 @@
 """Read-only evidence from supplier sessions; never create a quote or order."""
 import json
+import re
 from urllib.parse import urlsplit,parse_qs
 from labour_vehicle import matching
 from browser_resources import browser_operation
@@ -35,6 +36,10 @@ async def inspect(request_row,parts_path,autototal_path,identity_file,inspect_ve
             await page.route('**/*',readonly)
             await page.goto('https://ro.e-cat.intercars.eu/ro/vehicle/CAR_'+str(result['tecdoc_type_id'])+'?vin='+vin+'&vinProvider=BTR5',wait_until='domcontentloaded',timeout=30000)
             await page.wait_for_timeout(2000)
+            technical=page.locator('.tabs__tab--haynes:visible').first
+            if await technical.count():
+                await technical.click()
+                await page.wait_for_timeout(2500)
             contexts=[isolated]
         try:
           for context in contexts:
@@ -45,6 +50,13 @@ async def inspect(request_row,parts_path,autototal_path,identity_file,inspect_ve
                          frames=[dict(host=urlsplit(f.url).hostname,path=urlsplit(f.url).path) for f in page.frames])
                 row['links']=await page.locator('a,button,[role=button]').evaluate_all("""nodes=>nodes.map(e=>({text:(e.innerText||e.title||'').trim().slice(0,100),path:e.href?new URL(e.href,location.href).pathname:'',class:String(e.className)})).filter(e=>/haynes|timpi|repair|repara|tehnic|maintenance/i.test(e.text+' '+e.path+' '+e.class)).slice(0,40)""")
                 row['time_rows']=await page.locator('body').evaluate(r"""b=>b.innerText.split('\n').map(s=>s.trim()).filter(s=>s.length<300&&/(?:\+\s*\d+[,.]\d+|\d+[,.]\d+\s*h\b)/i.test(s)).slice(0,30)""")
+                row['technical_panels']=[]
+                for frame in page.frames:
+                    panels=frame.locator('.haynes, [class*=haynes], .repair-times, .js-maintenance-service-popup')
+                    row['technical_panels']+=await panels.evaluate_all("""nodes=>nodes.filter(n=>n.getBoundingClientRect().height>0).map(n=>({tag:n.tagName,class:String(n.className),text:(n.innerText||'').trim().slice(0,2500)})).slice(0,8)""")
+                for panel in row['technical_panels']:
+                    panel['text']=re.sub(r'\b[A-HJ-NPR-Z0-9]{17}\b','[VIN]',panel['text'].replace(vin,'[VIN]'),flags=re.I)
+                row['frames']=[dict(host=urlsplit(f.url).hostname,path=urlsplit(f.url).path) for f in page.frames]
                 result['intercars'].append(row)
         finally:
             if isolated:await isolated.close()

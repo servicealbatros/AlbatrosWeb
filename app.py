@@ -1162,6 +1162,21 @@ async def labour_catalogue_evidence(request_id: int, request: Request, inspect_v
         raise HTTPException(502,'Dovezile din cataloage nu au putut fi citite.') from None
 
 
+@app.post('/api/dashboard/master/labour-catalogue-audit/{request_id}')
+async def labour_catalogue_audit(request_id: int, request: Request):
+    _master_access(request)
+    row=_request_by_id(request_id)
+    if not row:raise HTTPException(404,'Cererea nu există.')
+    if any(job.get('status') in {'QUEUED','RUNNING'} for job in _load_robot_jobs()):
+        raise HTTPException(409,'Așteaptă terminarea căutării active înainte de verificarea catalogului.')
+    from labour_vehicle import identity_path
+    from labour_catalogue_audit import audit
+    try:
+        return await audit(row,_offer_result_file(request_id),_autototal_result_file(request_id),identity_path(_tecrmi_result_file(request_id)))
+    except Exception:
+        raise HTTPException(502,'Verificarea timpilor din catalog nu s-a încheiat. Nicio ofertă nu a fost modificată.') from None
+
+
 @app.get('/api/dashboard/master/provider-tabs')
 async def master_provider_tabs(request: Request):
     """Read the owned worker browser without navigating or closing any tab."""
@@ -1939,6 +1954,10 @@ def _combine_labour_results(haynes: dict, tecrmi: dict) -> dict:
             "time_comparison": comparison,
         }
 
+    from labour_result_policy import structured
+    structured_result=structured(haynes,tecrmi)
+    if structured_result:return structured_result
+
     if ready:
         detected = {}
         for source_row in (haynes, tecrmi):
@@ -2085,6 +2104,15 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
     )
     if not job:
         return None
+    current=_request_by_id(request_id) or {}
+    vin=str(current.get('vin') or '').strip().upper()
+    if not vin or str(job.get('source_vin') or job.get('vin') or '').strip().upper()!=vin:
+        return None
+    from technician_request_worker_v6_time_parse_fix import detect_operations
+    current_operations=detect_operations(str(current.get('symptom') or ''))
+    supported={'engine_oil','oil_filter','air_filter','cabin_filter','fuel_filter'}
+    current_ids={op['id'] for op in current_operations}
+    if not current_ids or not current_ids.issubset(supported):return None
     request_text = _normalize_text(job.get("customer_request") or job.get("technical_request") or "")
     if not request_text:
         return None
@@ -2102,6 +2130,7 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
         requested.append("fuel_filter")
     if not requested:
         return None
+    if set(requested)!=current_ids:return None
 
     operation_rules = (
         ("engine_oil", lambda name: "ulei" in name and "motor" in name),
@@ -2113,7 +2142,8 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
     for row in job.get("dsm_history_labors") or []:
         name = _normalize_text(row.get("name") or "")
         hours = _float_or_zero(row.get("hours") or row.get("quantity"))
-        if hours <= 0:
+        from labour_result_policy import hours as valid_hours
+        if valid_hours(hours) is None or hours <= 0:
             continue
         for operation_id, predicate in operation_rules:
             if operation_id in requested and predicate(name):
@@ -2145,6 +2175,7 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
     expected = round(technical + 0.4, 1)
     return {
         "status": "ready",
+        "request_id":request_id,"vin":vin,"symptom":current.get('symptom') or '',
         "source": "DSM — timpi din deviz anterior pentru același VIN",
         "message": "Cataloagele live nu au răspuns; au fost folosiți timpii aceleiași revizii din istoricul DSM.",
         "detected_operations": [{"id": operation_id} for operation_id in requested],
@@ -2163,8 +2194,16 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
 def _load_technician_result(request_id: int) -> dict:
     haynes = _load_labour_source(_technician_result_file(request_id), "HaynesPro")
     tecrmi = _load_labour_source(_tecrmi_result_file(request_id), "AutoTotal TecRMI")
+    from labour_vehicle import matching
+    row=_request_by_id(request_id) or {}
+    for source in (haynes,tecrmi):
+        if source.get('status')!='not_started' and not matching(source,request_id,str(row.get('vin') or '')):
+            source.update(status='needs_vehicle_data',technical_hours=0,resolved_operations=[],
+                          message='Rezultatul nu aparține mașinii acestei cereri. Reia identificarea după VIN.')
     combined = _combine_labour_results(haynes, tecrmi)
-    if combined.get("status") != "ready":
+    original=expand_technical_request(str(row.get('symptom') or ''))
+    changed_query=any(s.get('symptom') and _normalize_text(s['symptom'])!=_normalize_text(original) for s in (haynes,tecrmi))
+    if combined.get("status") != "ready" and not changed_query:
         fallback = _dsm_history_labour_fallback(request_id)
         if fallback:
             fallback["haynes_result"] = haynes
@@ -3083,7 +3122,7 @@ def _catalog_vin_candidate(vin: str, vehicle_hints: dict) -> tuple[str, str | No
 
 
 def _start_offer_worker(request_id: int, request_row: dict, search_query: str | None = None) -> dict:
-    _require_brake_axle(request_row)
+    _require_brake_axle({**request_row,'symptom':search_query} if search_query else request_row)
     if _crawler_task and not _crawler_task.done():
         return {'ok':False,'message':'Așteaptă terminarea crawlerului înainte de repornirea workerului.'}
     """
@@ -4580,7 +4619,7 @@ def request_technician_start(request_id: int, live_catalogues: bool = False, sta
     if not request_row:
         raise HTTPException(status_code=404, detail="Cererea nu a fost gasita.")
 
-    _require_brake_axle(request_row)
+    _require_brake_axle({**request_row,'symptom':query} if query else request_row)
     vin = str(request_row.get("vin") or "").strip()
     symptom = str(
         query or request_row.get("symptom")
@@ -4619,7 +4658,7 @@ def request_technician_start(request_id: int, live_catalogues: bool = False, sta
     # only delay the offer.  Reuse those read-only historical times.  A new or
     # additional operation makes this fallback incomplete, so the normal
     # HaynesPro + TecRMI search continues for that request.
-    dsm_time_result = None if live_catalogues else _dsm_history_labour_fallback(request_id)
+    dsm_time_result = None if live_catalogues or (query and _normalize_text(query)!=_normalize_text(request_row.get('symptom') or '')) else _dsm_history_labour_fallback(request_id)
     if dsm_time_result:
         output_path.write_text(
             json.dumps(dsm_time_result, ensure_ascii=False, indent=2),

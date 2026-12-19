@@ -33,7 +33,7 @@
         busy(false);
         if(state.finished){
           const button=document.createElement('button');button.type='button';button.className='blue small';
-          button.textContent='Afișează rezultatele';button.onclick=()=>window.AlbatrosAI?.whenIdle().then(()=>location.reload())||location.reload();
+          button.textContent='Afișează rezultatele';button.onclick=async()=>{if(window.AlbatrosAI?.whenIdle)await window.AlbatrosAI.whenIdle();location.reload();};
           box.append(button);detail('Rezultatele sunt salvate. Modificările nesalvate din ofertă rămân pe ecran.');
         }
       }

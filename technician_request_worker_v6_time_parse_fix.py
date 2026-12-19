@@ -14,6 +14,7 @@ import time
 from urllib.request import urlopen
 import websockets
 from automotive_vocabulary import expand_technical_request
+from labour_result_policy import hours as valid_hours
 
 CDP_URL = "http://127.0.0.1:9222"
 HOURLY_RATE_RON = 200.0
@@ -333,6 +334,9 @@ OPERATION_LIBRARY = [
 ]
 
 # Expresii care nu sunt operații de manoperă și trebuie ignorate.
+from labour_operation_extensions import EXTRA_OPERATIONS
+OPERATION_LIBRARY.extend(EXTRA_OPERATIONS)
+
 NOISE_PHRASES = [
     "doar manopera", "numai manopera", "piese client", "piesele clientului",
     "piesele sunt furnizate de client", "clientul aduce piesele",
@@ -347,13 +351,16 @@ def normalize(text: str) -> str:
     text = re.sub(r"[^a-z0-9]+", " ", text)
     return " ".join(text.split())
 
-def clean_request(text: str) -> str:
-    s = normalize(expand_technical_request(text))
+def clean_request(text: str, *, expand=True) -> str:
+    s = normalize(expand_technical_request(text) if expand else text)
     for old, new in {
         "inlocuirea": "inlocuire",
         "discurilor": "discuri",
         "placutelor": "placute",
         "franelor": "frane",
+        "discurile":"discuri", "filtrul":"filtru", "filtrele":"filtre", "uleiul":"ulei",
+        "etrierul":"etrier", "lichidului":"lichid", "lichidul":"lichid", "tamburii":"tamburi",
+        "puntea":"punte", "aerisirea":"aerisire",
     }.items():
         s = re.sub(rf"\b{old}\b", new, s)
     s = re.sub(r"\bstg\b", "stanga", s)
@@ -388,9 +395,14 @@ def request_contains_alias(request: str, alias: str) -> float:
 
 def detect_operations(request: str) -> list[dict]:
     cleaned = clean_request(request)
+    from timing_chain_policy import chain_replacement
+    original=re.split(r'\|\s*termeni tehnici\s*:',request,maxsplit=1,flags=re.I)[0]
+    intent_text=cleaned if chain_replacement(request) else clean_request(original,expand=False)
     matches = []
 
     for op in OPERATION_LIBRARY:
+        from labour_operation_extensions import operation_intent
+        if not operation_intent(op['id'],intent_text):continue
         scored_aliases = []
         for alias in [op["canonical"], *op["aliases"]]:
             scored_aliases.append((request_contains_alias(cleaned, alias), alias))
@@ -400,7 +412,7 @@ def detect_operations(request: str) -> list[dict]:
 
         # Pentru expresii foarte scurte cerem un scor mai mare.
         alias_tokens = len(normalize(best_alias).split())
-        threshold = 0.78 if alias_tokens <= 2 else 0.62
+        threshold = 0.50  # Physical component and axle evidence is mandatory above.
 
         if best_score >= threshold:
             matches.append({
@@ -419,6 +431,8 @@ def detect_operations(request: str) -> list[dict]:
             unique[item["id"]] = item
 
     result = list(unique.values())
+    if any(op['id']=='glow_plugs' for op in result):
+        result=[op for op in result if op['id']!='spark_plugs']
     from timing_chain_policy import chain_replacement
     if chain_replacement(request):
         result = [op for op in result if op['id'] != 'timing_belt']
@@ -445,7 +459,7 @@ def detect_operations(request: str) -> list[dict]:
         "full service",
     )
     from transmission_service_policy import engine_service_requested, drivetrain_operations
-    engine_context = engine_service_requested(request)
+    engine_context = engine_service_requested(intent_text)
     transmission_ops = drivetrain_operations(request)
     wants_all_filters = engine_context and any(normalize(p) in s for p in all_filters_phrases)
 
@@ -525,6 +539,7 @@ def detect_operations(request: str) -> list[dict]:
     for family_name, axes in requested_axes.items():
         for axle in axes:
             opid = f"{family_name}_{axle}"
+            if not operation_intent(opid,intent_text):continue
             if not any(x["id"] == opid for x in result):
                 op = next(x for x in OPERATION_LIBRARY if x["id"] == opid)
                 result.append({
@@ -940,6 +955,8 @@ def extract_candidates_for_operation(snapshot: list[str], op: dict) -> list[dict
 
 
 def choose_safe_candidate(candidates: list[dict], operation_id: str = "") -> dict | None:
+    from labour_result_policy import hours
+    candidates=[r for r in candidates if hours(r.get('technical_hours')) is not None and hours(r.get('technical_hours'))>0]
     if not candidates:
         return None
 
@@ -970,8 +987,11 @@ def choose_safe_candidate(candidates: list[dict], operation_id: str = "") -> dic
         exact = [item for item in candidates if rule(normalize(item.get("operation") or ""))]
         if exact:
             candidates = exact
-        elif operation_id in {"tie_rod", "lower_arm_front", "brake_caliper_rear"}:
+        else:
             return None
+
+    candidates=[row for row in candidates if tecrmi_row_matches_request({'id':operation_id},row.get('operation') or '')]
+    if not candidates:return None
 
     best = candidates[0]
     second = candidates[1] if len(candidates) > 1 else None
@@ -995,10 +1015,27 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
     text = normalize(row_text)
     requested = normalize(" ".join(str(operation.get(key) or "")
                                    for key in ("canonical", "matched_alias")))
+    from labour_operation_extensions import extra_row_matches
+    extended=extra_row_matches(operation_id,text)
+    if extended is not None and not extended:return False
     # Fuzzy similarity alone is unsafe for workshop operations (for example,
     # "bieleta" previously matched "ventilatie").  Require the physical part
     # and the requested axle to be present in the TecRMI description.
     strict_terms = {
+        'thermostat':lambda t:'termostat' in t and not any(w in t for w in ('senzor','garnitura','furtun')),
+        'water_pump':lambda t:'pompa' in t and any(w in t for w in ('racire','apa')) and 'combustibil' not in t,
+        'timing_belt':lambda t:'curea' in t and 'distribut' in t and 'lant' not in t,
+        'alternator':lambda t:any(w in t for w in ('alternator','generator')) and not any(w in t for w in ('fulie','curea','regulator','rulment')),
+        'starter':lambda t:any(w in t for w in ('demaror','electromotor','starter motor')) and 'releu' not in t,
+        'spark_plugs':lambda t:('buj' in t or 'spark plug' in t) and 'incandesc' not in t and 'glow' not in t,
+        'glow_plugs':lambda t:('buj' in t and 'incandesc' in t) or 'glow plug' in t,
+        'clutch':lambda t:'ambreiaj' in t and not any(w in t for w in ('pedala','comutator','cablu','cilindru','senzor')),
+        'flywheel':lambda t:'volant' in t and 'fulie' not in t,
+        'radiator':lambda t:'radiator' in t and not any(w in t for w in ('habitaclu','incalzire','aer conditionat','intercooler','ulei')),
+        'ac_compressor':lambda t:'compresor' in t and any(w in t for w in ('conditionat','climatiz','clima')) and 'supapa' not in t,
+        'battery':lambda t:any(w in t for w in ('baterie','acumulator')) and not any(w in t for w in ('borna','cablu','senzor','suport')),
+        'wheel_bearing_front':lambda t:any(w in t for w in ('rulment','butuc')) and 'fata' in t and not any(w in t for w in ('spate','amortiz','sarcina')),
+        'wheel_bearing_rear':lambda t:any(w in t for w in ('rulment','butuc')) and 'spate' in t and not any(w in t for w in ('fata','amortiz','sarcina')),
         'automatic_transmission_service': lambda t: 'automat' in t and bool(re.search(r'\b(?:baia|baie|baii)\b', t)) and 'filtr' in t,
         'automatic_transmission_oil': lambda t: 'ulei' in t and 'automat' in t and 'filtr' not in t,
         'transfer_case_oil': lambda t: 'ulei' in t and any(w in t for w in ('transfer', 'cutia de distribut', 'cutie de distribut')),
@@ -1256,7 +1293,8 @@ async def _autototal_repair_times(request_id: int, offer_result_path: str,
             rows = json.loads(reply.get("result", {}).get("result", {}).get("value") or "[]")
             safe_rows = [
                 row for row in rows
-                if float(row.get("workTimeField") or 0) > 0
+                if valid_hours(row.get('workTimeField')) is not None
+                and valid_hours(row.get('workTimeField')) > 0
                 and tecrmi_row_matches_request(
                     op, row.get("full_text") or row.get("workTextField") or leaf["text"]
                 )
@@ -1305,6 +1343,20 @@ def _deduplicate_overlapping_operations(resolved: list[dict]) -> list[dict]:
 def _save_ready_labour(output: Path, request_id: int, vin: str, request_text: str,
                        operations: list[dict], resolved: list[dict], source: str,
                        technical_details: dict | None = None) -> None:
+    from labour_result_policy import hours
+    wanted={r['id'] for r in operations}
+    valid=[dict(r,technical_hours=hours(r.get('technical_hours'))) for r in resolved
+           if r.get('id') in wanted and hours(r.get('technical_hours')) is not None]
+    positive={r['id'] for r in valid if r['technical_hours']>0}
+    valid=[r for r in valid if r['technical_hours']>0 or r.get('included_in') in positive]
+    found={r['id'] for r in valid}
+    if wanted-found or not positive:
+        save(output,dict(status='needs_verification',request_id=request_id,vin=vin,symptom=request_text,
+                         source=source,detected_operations=operations,resolved_operations=valid,
+                         unresolved_operations=[r for r in operations if r['id'] not in found],
+                         message='Lipsesc timpi valizi pentru o parte dintre operațiile solicitate.'))
+        return
+    resolved=valid
     resolved_for_sum = _deduplicate_overlapping_operations(resolved)
     technical_total = round(sum(x["technical_hours"] for x in resolved_for_sum), 2)
     expected = round(technical_total + ALBATROS_BUFFER_HOURS, 1)

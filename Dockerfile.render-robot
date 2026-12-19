@@ -21,6 +21,7 @@ RUN python -m unittest test_vehicle_ready.py test_vehicle_recheck.py test_rechec
 RUN python -m unittest test_request_archive_policy.py test_request_conversation.py test_offer_send_evidence.py
 RUN python -m unittest test_request_urgency.py
 RUN python -m unittest test_dsm_request_lifecycle.py
+RUN python -m unittest test_dsm_request_resolution.py
 RUN python -m unittest test_dsm_offer_queue.py
 RUN python -m unittest test_mechanic_completion.py test_mechanic_split_command.py
 RUN python -m unittest test_dsm_reception_audit.py test_dsm_reception_review.py test_dsm_reception_photos.py

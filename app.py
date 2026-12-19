@@ -1079,6 +1079,28 @@ async def reconcile_dsm_request_lifecycle(request: Request):
         raise HTTPException(502,'Citirea stărilor DSM nu a fost completă. Cererile au fost păstrate.') from None
 
 
+@app.post('/api/dashboard/master/requests/{request_id}/dsm-closure')
+async def resolve_request_from_native_order(request_id: int, request: Request):
+    _master_access(request)
+    body = await request.json()
+    if not isinstance(body, dict) or type(body.get('apply', False)) is not bool or type(body.get('confirm_same_work', False)) is not bool:
+        raise HTTPException(422, 'Date invalide.')
+    if body.get('apply') and request.headers.get('X-Human-Action') != 'resolve-request-from-dsm':
+        raise HTTPException(403, 'Asociere explicită cu devizul verificat necesară.')
+    from dsm_request_resolution import reconcile
+    try:
+        result = await reconcile(DB_PATH, request_id, body.get('document_id'), apply=body.get('apply', False),
+                                 expected_plan_hash=body.get('expected_plan_hash'), confirm_same_work=body.get('confirm_same_work', False))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except Exception:
+        raise HTTPException(502, 'Devizul DSM nu a putut fi verificat complet. Cererea a fost păstrată.') from None
+    if result.get('changed_request_ids'):
+        REQUEST_STATUS[request_id] = 'rezolvat'
+        save_request_status()
+    return result
+
+
 @app.post('/api/dashboard/master/dsm-offer-queue')
 async def reconcile_dsm_offer_queue(request: Request):
     _master_access(request)

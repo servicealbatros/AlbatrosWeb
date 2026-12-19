@@ -23,6 +23,7 @@ class RequestConversationTests(unittest.TestCase):
         self.request = {'id': 42, 'session_id': 'whatsapp:fixture:42', 'phone': '0700100003', 'registration': 'B101TST'}
         self.env = {'CONVERSATION_LOG_FILE': self.log, 'json': json, 're': re, 'HTTPException': HTTPException,
                     '_request_by_id': lambda ident: self.request if ident == 42 else None,
+                    '_request_offer_send_status': lambda row: dict(registered=False, status='unconfirmed', draft_saved=True),
                     '_escape_html': lambda value: html.escape(str(value or ''))}
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), 'app.py', 'exec'), self.env)
 
@@ -44,6 +45,25 @@ class RequestConversationTests(unittest.TestCase):
         rows, strict = self.load(conversation_id='conversation:42')
         self.assertTrue(strict)
         self.assertEqual([r['text'] for r in rows], ['Linked request'])
+
+    def test_explicit_client_scope_recovers_unbound_messages_without_changing_request_scope(self):
+        self.save({'case_id': 'whatsapp:fixture:42', 'phone': '40700100003', 'text': 'This request'},
+                  {'case_id': '', 'phone': '0700100003', 'text': 'Older offer'},
+                  {'case_id': '', 'phone': '40700100004', 'text': 'Other client'})
+        self.assertEqual(len(self.load()[0]), 1)
+        page = self.env['request_conversation_page'](42, scope='client')
+        self.assertIn('Older offer', page)
+        self.assertNotIn('Other client', page)
+        self.assertIn('Pot include alte cereri', page)
+        self.assertIn('Trimiterea ofertei nu este confirmată', page)
+
+    def test_explicit_request_id_binds_future_offers_without_session(self):
+        self.save({'case_id': 'request:42', 'text': 'Offer'})
+        self.assertEqual(self.load(session_id='', phone='')[0][0]['text'], 'Offer')
+
+    def test_unknown_scope_rejected(self):
+        with self.assertRaises(HTTPException):
+            self.env['request_conversation_page'](42, scope='other')
 
     def test_legacy_number_lookup_accepts_national_and_international_formats(self):
         self.save({'phone': '+40 700 100 003', 'text': 'Legacy message'},

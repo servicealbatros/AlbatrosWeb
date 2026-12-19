@@ -1488,7 +1488,7 @@ def _has_open_whatsapp_window(phone: str, *, hours: int = 24) -> bool:
             continue
     return False
 
-def _load_conversation_for_request(request_row: dict) -> tuple[list[dict], bool]:
+def _load_conversation_for_request(request_row: dict, *, all_client: bool = False) -> tuple[list[dict], bool]:
     if not CONVERSATION_LOG_FILE.exists():
         return [], False
     def phone_key(value):
@@ -1512,7 +1512,8 @@ def _load_conversation_for_request(request_row: dict) -> tuple[list[dict], bool]
                 all_rows.append(item)
     except Exception:
         return [], False
-    for session_id in filter(None, session_ids):
+    session_ids.append(f"request:{request_row['id']}")
+    for session_id in ([] if all_client else filter(None, session_ids)):
         strict = [r for r in all_rows if str(r.get("case_id") or "").strip() == session_id]
         if strict:
             return strict, True
@@ -4449,13 +4450,21 @@ async def set_request_status(
 # ISTORIC CONVERSAȚIE
 # ---------------------------------------------------------
 
+def _request_offer_send_status(request_row: dict) -> dict:
+    from offer_send_evidence import read
+    return read(DB_PATH, LAST_SENT_OFFER_FILE, request_row,
+                draft_saved=bool(_draft_for_request(int(request_row['id']))))
+
+
 @app.get("/conversatie/{request_id}", response_class=HTMLResponse)
-def request_conversation_page(request_id: int):
+def request_conversation_page(request_id: int, scope: str = "request"):
     request_row = _request_by_id(request_id)
     if not request_row:
         raise HTTPException(status_code=404, detail="Cererea nu a fost găsită.")
 
-    messages, strict_match = _load_conversation_for_request(request_row)
+    if scope not in {'request', 'client'}:
+        raise HTTPException(status_code=422, detail="Alege istoricul cererii sau al clientului.")
+    messages, strict_match = _load_conversation_for_request(request_row, all_client=scope == 'client')
     customer = request_row.get("customer_name") or request_row.get("name") or request_row.get("client") or "—"
     customer_phone = request_row.get("phone") or request_row.get("telefon") or ""
     phone = request_row.get("phone") or request_row.get("telefon") or "—"
@@ -4475,6 +4484,31 @@ def request_conversation_page(request_id: int):
 
     history_html = "".join(bubbles) if bubbles else '<div class="empty">Nu există încă mesaje salvate pentru această cerere.</div>'
     note = "Istoric pe sesiunea cererii." if strict_match else "Istoric după numărul de telefon; pentru cererile noi se salvează și sesiunea."
+    if scope == 'client':
+        note = "Toate mesajele salvate pentru acest număr. Pot include alte cereri ale clientului; nu confirmă singure trimiterea ofertei acestei cereri."
+    history_link = (f'<a href="/conversatie/{request_id}">Doar această cerere</a>' if scope == 'client' else
+                    f'<a href="/conversatie/{request_id}?scope=client">Vezi toate mesajele acestui client</a>')
+    evidence = _request_offer_send_status(request_row)
+    if evidence['registered']:
+        evidence_title = 'Trimiterea ofertei este înregistrată'
+        evidence_note = 'Înregistrarea este făcută după acceptarea trimiterii de către serviciul WhatsApp. Livrarea și citirea nu sunt confirmate în această evidență.'
+        if evidence.get('sent_at'):
+            evidence_note += ' Moment înregistrat: ' + str(evidence['sent_at']) + '.'
+        else:
+            evidence_note += ' Înregistrarea veche nu păstrează data trimiterii.'
+        if evidence.get('recipient_matches_current') is False:
+            evidence_note += ' Atenție: numărul destinatarului înregistrat diferă de numărul actual al cererii.'
+        if evidence.get('labour_amount') is not None:
+            basis = 'cu TVA' if evidence.get('labour_amount_basis') == 'gross' else 'fără TVA'
+            evidence_note += f" Manoperă la trimitere: {evidence['labour_amount']:.2f} RON ({basis})."
+    elif evidence['status'] == 'unavailable':
+        evidence_title = 'Evidența trimiterii nu poate fi citită acum'
+        evidence_note = 'Nu putem confirma trimiterea până la verificarea evidenței.'
+    else:
+        evidence_title = 'Trimiterea ofertei nu este confirmată'
+        evidence_note = 'Nu există o înregistrare de trimitere pentru această cerere în evidența disponibilă. Verifică și mesajele mai vechi ale clientului.'
+        if evidence.get('draft_saved'):
+            evidence_note += ' Există o ciornă salvată; aceasta nu confirmă trimiterea.'
 
     return f"""
 <!doctype html><html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -4489,6 +4523,7 @@ body{{font-family:Arial;background:#f4f6f8;color:#18212b;margin:0}}.wrap{{width:
 .empty{{background:#fff;border:1px dashed #cbd5e1;border-radius:10px;padding:18px;color:#64748b}}@media(max-width:650px){{.grid{{grid-template-columns:1fr}}.bubble{{max-width:92%}}}}
 </style></head><body><div class="wrap"><div class="top"><div><h1>Conversație cerere #{request_id}</h1><div style="color:#6b7280">Pentru verificare de către consilier.</div></div><a class="back" href="/cereri">Înapoi</a></div>
 <div class="card"><div class="grid"><div><div class="label">Client</div><div class="value">{_escape_html(customer)}</div></div><div><div class="label">Telefon</div><div class="value">{_escape_html(phone)}</div></div><div><div class="label">Nr. auto</div><div class="value">{_escape_html(registration)}</div></div><div><div class="label">Solicitare</div><div class="value">{_escape_html(symptom)}</div></div></div><div class="note">{_escape_html(note)}</div></div>
+<div class="card" id="offer-send-evidence"><div class="value">{_escape_html(evidence_title)}</div><p>{_escape_html(evidence_note)}</p><a href="/oferta/{request_id}">Deschide oferta</a> · {history_link}</div>
 <div style="margin-top:18px">{history_html}</div></div></body></html>
 """
 
@@ -5169,6 +5204,7 @@ async def _send_reviewed_offer_draft(request_id: int, data: WhatsAppDestinationI
         subject=f"oferta #{request_id}",
         recipient_name=str(request_row.get("customer_name") or "client"),
         template_text=compact_template_message,
+        case_id=str(request_row.get('session_id') or request_row.get('conversation_id') or f'request:{request_id}'),
     )
 
     remembered_product = {
@@ -6406,6 +6442,7 @@ def request_offer_products(request_id: int):
         raise HTTPException(status_code=404, detail="Cererea nu a fost gasita.")
     result = _load_request_offer_result(request_id)
     result["request"] = request_row
+    result["send_evidence"] = _request_offer_send_status(request_row)
     return result
 
 

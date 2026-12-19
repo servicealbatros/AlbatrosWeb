@@ -100,7 +100,8 @@ class QuoteDeliveryTests(unittest.IsolatedAsyncioTestCase):
                              additional_hours=0.2, additional_operation='Măsurare')
                 mocks = {
                     '_confirm_local_dashboard_click': None,
-                    '_request_by_id': dict(id=999, symptom='Rulment', phone='0700000000'),
+                    '_request_by_id': dict(id=999, symptom='Rulment', phone='0700000000',
+                                          session_id='fixture:999' if long_description else ''),
                     '_draft_for_request': draft, '_require_advisor_labour_review': None,
                     '_load_offer_selections': {}, '_remember_last_sent_offer': None,
                     '_set_offer_flow_state': None, 'save_request_status': None,
@@ -114,6 +115,7 @@ class QuoteDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 result = await app.send_offer_draft_whatsapp(999, MagicMock())
                 message = send.call_args.args[1]
                 template = send.call_args.kwargs['template_text']
+                self.assertEqual(send.call_args.kwargs['case_id'], 'fixture:999' if long_description else 'request:999')
                 for text in (message, template):
                     self.assertIn('cu TVA', text)
                     self.assertIn('532,40 RON', text)

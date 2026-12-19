@@ -559,15 +559,30 @@ def offer_html(record, request_row):
     signed_label = validity['dsm_lifecycle_label']
     request_id = str(request_row.get('id') or record.get('request_id') or '')
     conversation_link = (' · <a href="/conversatie/'+request_id+'" target="_blank" rel="noopener noreferrer">Conversație WhatsApp</a>') if request_id.isascii() and request_id.isdigit() else ''
+    order_ids = detail.get('order_ids') or []
+    order_codes = detail.get('order_codes') or []
+    if str(detail.get('document_type')) == '2':
+        order_ids, order_codes = [record['transaction_id']], [record['document_code']]
+    order_links = []
+    seen = set()
+    for index, ident in enumerate(order_ids):
+        ident = str(ident)
+        if not ident.isdigit() or int(ident) <= 0 or ident in seen:
+            continue
+        seen.add(ident)
+        code = str(order_codes[index]) if index < len(order_codes) else ''
+        label = 'Deschide devizul în DSM' + (' · ' + code if code else '')
+        order_links.append(f'<a class="dsm-order-link" href="https://s.servicemanager.q-service.ro/special/transaction/index/{ident}" target="_blank" rel="noopener noreferrer">{escape(label)} ↗</a>')
     rows = []
     for kind, label in (('parts', 'Piesă'), ('labors', 'Manoperă'), ('other_rows', 'Altele')):
         for row in detail.get(kind) or []:
             rows.append('<tr>'+''.join('<td>'+escape(x)+'</td>' for x in (label, row.get('code'), row.get('name'), row.get('quantity'), row.get('historical_price_ron')) )+'</tr>')
     return f'''<!doctype html><html lang="ro"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{escape(record['document_code'])} — ALBATROS A</title><style>body{{font:16px system-ui;background:#f3f6fa;color:#17253a;margin:0;padding:24px}}main{{max-width:1100px;margin:auto;background:white;padding:24px;border-radius:16px}}a{{color:#1858a0}}.badge{{background:#fff0cc;padding:10px;border-radius:10px}}table{{border-collapse:collapse;width:100%;margin-top:24px}}td,th{{text-align:left;padding:12px;border-bottom:1px solid #dde3ed}}.scroll{{overflow:auto}}p{{white-space:pre-wrap}}</style>
+    <title>{escape(record['document_code'])} — ALBATROS A</title><style>body{{font:16px system-ui;background:#f3f6fa;color:#17253a;margin:0;padding:24px}}main{{max-width:1100px;margin:auto;background:white;padding:24px;border-radius:16px}}a{{color:#1858a0}}.badge{{background:#fff0cc;padding:10px;border-radius:10px}}.document-actions{{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}}.dsm-order-link{{display:inline-flex;align-items:center;padding:12px 18px;border-radius:10px;background:#1858a0;color:white;text-decoration:none;font-weight:650}}.dsm-order-link:hover{{background:#10457e}}.dsm-order-link:focus-visible{{outline:3px solid #e8ad35;outline-offset:3px}}table{{border-collapse:collapse;width:100%;margin-top:24px}}td,th{{text-align:left;padding:12px;border-bottom:1px solid #dde3ed}}.scroll{{overflow:auto}}p{{white-space:pre-wrap}}</style>
     <main><nav><a href="/cereri">← Dashboard</a> · <a href="/programator">Deschide programatorul</a>{conversation_link}</nav>
     <h1>{escape(record['document_code'])} · {escape(detail.get('registration'))}</h1>
     <div class="badge">{escape(signed_label)} · {escape('Acceptată — în așteptarea programării' if request_row.get('status') == 'acceptat' else request_row.get('status'))}</div>
+    {('<div class="document-actions">'+''.join(order_links)+'</div>') if order_links else ''}
     <p>Data acceptării: {escape(detail.get('accepted_at') or 'indisponibilă în DSM')}</p>
     <p><strong>{escape(validity['offer_validity_message'])}</strong></p>
     <h2>{escape(detail.get('vehicle'))}</h2><p>{escape(detail.get('customer_name'))} · {escape(detail.get('customer_phone'))}\nVIN: {escape(detail.get('vin'))}</p>

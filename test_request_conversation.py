@@ -88,10 +88,11 @@ class RequestConversationTests(unittest.TestCase):
     def test_imported_offer_opens_the_local_request_history_not_native_document_id(self):
         from dsm_accepted_offers import offer_html
         record = {'transaction_id':'999', 'request_id':42, 'document_code':'OFERTA-DEMO',
-                  'signature_state':'signed', 'updated_at':'2026-12-19', 'payload_json':json.dumps({'registration':'B101TST'})}
+                  'signature_state':'signed', 'updated_at':'2026-12-19', 'payload_json':json.dumps({'registration':'B101TST','document_type':'2'})}
         page = offer_html(record, {'id':42, 'status':'acceptat'})
         self.assertIn('href="/conversatie/42"', page)
         self.assertNotIn('href="/conversatie/999"', page)
+        self.assertIn('href="https://s.servicemanager.q-service.ro/special/transaction/index/999"', page)
 
 
 if __name__ == '__main__':

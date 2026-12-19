@@ -10482,7 +10482,7 @@ _plate_by_sender: dict[str, str] = {}
 
 def _extract_plate(text: str) -> str | None:
     match = re.search(
-        r"\b([A-Za-z]{1,2})\s?(\d{2,3})\s?([A-Za-z]{3})\b",
+        r"\b([A-Za-z]{1,2})[ \t-]*(\d{2,3})[ \t-]*([A-Za-z]{3})\b",
         text,
         re.IGNORECASE
     )
@@ -10687,7 +10687,54 @@ WORK_REQUEST_PATTERN = re.compile(
 
 
 def _has_concrete_work_request(body: str) -> bool:
-    return bool(WORK_REQUEST_PATTERN.search(_normalize_text(body)))
+    text = unicodedata.normalize('NFKD', str(body).casefold()).encode('ascii','ignore').decode('ascii')
+    return bool(WORK_REQUEST_PATTERN.search(_normalize_text(body)) or re.search(
+        r'termostat|antigel|racir|incalz|supraincalz|temperatur|radiator|pompa|pierder|scurger|'
+        r'alternator|electromotor|baterie|bujii|injector|turbina|egr|dpf|adblue|evacuare|'
+        r'electrovalv|clapet|admis|cataliz|calorifer|furtun|rulment|caseta|cremalier|'
+        r'aer\s+conditionat|climatiz|compresor|cutie\s+(?:de\s+)?viteze|transmis|diferential|'
+        r'martor|zgomot|vibrat|nu\s+(?:mai\s+)?(?:porneste|merge|trage|franeaza)|'
+        r'\b(?:schimb\w*|inlocui\w*|repar\w*|verific\w*)\s+(?!(?:programar|ofert|nume|numar|telefon|date|mesaj))\w+|'
+        r'\b(?:oferta|pret)\s+(?:pentru|la|ptr)\s+\w+', text))
+
+
+def _intake_plain(body):
+    return unicodedata.normalize('NFKD', str(body).casefold()).encode('ascii','ignore').decode('ascii').strip()
+
+
+def _intake_history_answer(body):
+    text = _intake_plain(body)
+    if re.search(r'\b(?:prima (?:data|vizita)|nu am (?:mai )?fost|n-am (?:mai )?fost)\b',text) or re.match(r'^nu\b',text):
+        return False
+    if re.match(r'^(?:da|sigur)\b',text) or re.search(r'\bam mai fost\b',text):
+        return True
+    return None
+
+
+def _intake_contact_name(body):
+    text = re.sub(r'\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b',' ',str(body),flags=re.I)
+    text = re.sub(r'^(?:numele(?: meu)?(?: este)?|ma numesc|mă numesc|sunt)\s*[:,-]?\s*','',text.strip(),flags=re.I).strip(' ,.;')
+    if _has_concrete_work_request(text) or _looks_like_scheduling_message(text):return ''
+    if re.search(r'\b(?:salut|buna|da|nu|sigur|service|mecanica|meniu|optiuni|mai sus|am spus|am scris)\b',_intake_plain(text)):return ''
+    return text if len(text)>=2 and 1 <= len(text.split()) <= 5 and all(c.isalpha() or c in " -'’" for c in text) else ''
+
+
+async def _ask_missing_intake_work(sender,states,flow,body=''):
+    # A clarification has a finite limit; free text must never become a forced category menu.
+    notes=flow.setdefault('work_clarification_replies',[])
+    if body.strip() and body.strip() not in notes:notes.append(body.strip())
+    count=int(flow.get('work_clarifications') or 0)
+    flow['work_clarifications']=count+1
+    states[sender]=flow
+    _save_new_vehicle_states(states)
+    if count>=2:
+        flow['pending_symptom']='Solicitare service — lucrare de clarificat cu consilierul. Mesajele clientului: '+'; '.join(notes)
+        flow['work_requires_advisor']=True
+        _save_new_vehicle_states(states)
+        return await _route_new_vehicle_intake(sender,flow['pending_symptom'])
+    await send_whatsapp_text(sender, 'Ce lucrare doriți sau ce problemă are mașina? Puteți descrie în cuvintele dumneavoastră.' if count==0
+        else 'Nu trebuie să alegeți o categorie. Spuneți-mi pe scurt ce nu funcționează; dacă nu știți, consilierul vă ajută să clarificați.')
+    return True
 
 
 def _work_text_without_plate(body: str) -> str:
@@ -10703,7 +10750,7 @@ def _work_text_without_plate(body: str) -> str:
             # complete sentence (which previously made the bot ask for the
             # already supplied work a second time).
             clean = re.sub(
-                r"\b[A-Za-z]{1,2}\s?\d{2,3}\s?[A-Za-z]{3}\b", " ", clean,
+                r"\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b", " ", clean,
                 count=1, flags=re.IGNORECASE,
             )
             clean = re.sub(
@@ -10726,6 +10773,19 @@ def _remember_pending_work(flow: dict, body: str) -> None:
     if current and _normalize_text(addition) in _normalize_text(current):
         return
     flow["pending_symptom"] = f"{current}; {addition}".strip("; ")
+
+
+def _restore_intake_work(flow):
+    # Recover an interrupted/older intake from its exact conversation only.
+    # Never use another job merely because the WhatsApp number is the same.
+    if flow.get('pending_symptom') or not flow.get('case_id'):return
+    messages,strict=_load_conversation_for_request({'session_id':flow['case_id']})
+    if not strict:return
+    for row in messages:
+        if row.get('direction')=='client':
+            text=str(row.get('text') or '')
+            if flow.get('pending_symptom') and _intake_plain(text) in {'diagnoza','mecanica','service','meniu'}:continue
+            _remember_pending_work(flow,text)
 
 
 def _vehicle_intake_fields(vehicle: dict) -> dict:
@@ -10776,7 +10836,10 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
     flow = states.get(sender) or {}
     normalized = _normalize_text(body)
 
-    if _explicitly_requests_other_car(body):
+    incoming_plate = _extract_plate(body)
+    different_plate=bool(incoming_plate and flow.get('registration') and incoming_plate!=flow['registration']
+                         and flow.get('stage') in {'vehicle_identified','request_created','awaiting_customer_name','awaiting_revision_scope'})
+    if _explicitly_requests_other_car(body) or different_plate:
         previous_flow = _get_offer_flow_state(sender)
         previous_request_id = previous_flow.get("request_id")
         if previous_request_id:
@@ -10787,25 +10850,24 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         case_id = _create_new_case(sender)
         _plate_by_sender.pop(sender, None)
         states[sender] = {"stage": "awaiting_service_history", "case_id": case_id}
+        _remember_pending_work(states[sender],body)
         _save_new_vehicle_states(states)
-        await send_whatsapp_text(sender, "Sigur. Ați mai fost cu această mașină la noi în service?")
-        return True
+        flow=states[sender]
 
     # Dacă numărul este trimis în fluxul general (inclusiv împreună cu „Da” și
     # lucrarea), identificăm mașina imediat în DSM, înainte să răspundă agentul.
-    incoming_plate = _extract_plate(body)
     if not flow and incoming_plate:
-        flow = {'stage':'awaiting_service_history','case_id':_get_or_create_case(sender),'registration':incoming_plate}
+        flow = {'stage':'awaiting_service_history' if _intake_history_answer(body) is False else 'awaiting_registration',
+                'case_id':_get_or_create_case(sender),'registration':incoming_plate}
         _remember_pending_work(flow, body)
         states[sender] = flow
         _save_new_vehicle_states(states)
-        await send_whatsapp_text(sender, 'Sigur. Ați mai fost cu această mașină la noi în service?')
-        return True
 
     # O cerere generică de programare nu înseamnă acceptarea ultimei oferte.
     # Dacă există o ofertă veche, cerem mai întâi alegerea mașinii.
     if not flow and _looks_like_scheduling_message(body) and _accepted_last_sent_request(sender) is not None:
         states[sender] = {"stage": "awaiting_vehicle_choice", "original_message": body}
+        _remember_pending_work(states[sender],body)
         _save_new_vehicle_states(states)
         await send_whatsapp_text(
             sender,
@@ -10813,22 +10875,32 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         )
         return True
 
-    if not flow and _has_concrete_work_request(body):
+    service_intro=bool(re.search(r'\b(?:vreau|doresc|as dori|as vrea).{0,35}\b(?:oferta|pret|service)\b',_intake_plain(body)))
+    if not flow and (_has_concrete_work_request(body) or _looks_like_scheduling_message(body) or _looks_like_greeting_only(body) or _looks_like_new_request(body) or service_intro):
         case_id = _get_or_create_case(sender)
-        flow = {"stage": "awaiting_service_history", "case_id": case_id}
+        flow = {"stage": "awaiting_service_history", "case_id": case_id,'original_message':body}
         _remember_pending_work(flow, body)
         states[sender] = flow
         _save_new_vehicle_states(states)
-        await send_whatsapp_text(
-            sender,
-            "Sigur. Ați mai fost cu această mașină la noi în service?",
-        )
-        return True
+        if _intake_history_answer(body) is None:
+            await send_whatsapp_text(sender,"Bună ziua! Ați mai fost cu această mașină la noi în service?")
+            return True
 
     if not flow:
         return False
 
     stage = flow.get("stage")
+    if stage in {'awaiting_service_history','awaiting_registration','awaiting_registration_document'}:
+        _remember_pending_work(flow,body)
+        if incoming_plate:
+            flow['registration']=incoming_plate
+            name=_intake_contact_name(body)
+            if name and not flow.get('customer_name'):flow['customer_name']=name
+        states[sender]=flow
+        _save_new_vehicle_states(states)
+    if stage=='awaiting_service_history' and incoming_plate and _intake_history_answer(body) is not False:
+        flow['stage']='awaiting_registration'
+        stage='awaiting_registration'
     if stage == 'awaiting_brake_axle':
         from brake_scope import reply_axle, apply_reply, LABELS, question
         answer = re.sub(r'\b' + re.escape(str(flow.get('registration') or '')) + r'\b', '', body, flags=re.I).strip()
@@ -10849,7 +10921,7 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         _save_new_vehicle_states(states)
         await send_whatsapp_text(sender, f'Am notat plăcuțele de frână {LABELS[axle]} la cererea #{flow["request_id"]}. Revenim cu oferta pentru confirmare, după verificarea pieselor și manoperei.', case_id=flow.get('case_id'))
         return True
-    if stage == 'awaiting_registration_document' and incoming_plate:
+    if stage == 'awaiting_registration_document' and incoming_plate and flow.get('returning_customer') is not False:
         flow['stage'] = 'awaiting_registration'
         flow['registration'] = incoming_plate
         states[sender] = flow
@@ -10859,7 +10931,8 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         if _says_other_car(body):
             case_id = _create_new_case(sender)
             _plate_by_sender.pop(sender, None)
-            states[sender] = {"stage": "awaiting_service_history", "case_id": case_id}
+            states[sender] = {"stage": "awaiting_service_history", "case_id": case_id,
+                              'pending_symptom':flow.get('pending_symptom') or ''}
             _save_new_vehicle_states(states)
             await send_whatsapp_text(sender, "Ați mai fost cu această mașină la noi în service?")
             return True
@@ -10897,21 +10970,26 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         return True
 
     if stage == "awaiting_service_history":
-        if re.match(r"^(da|sigur|am mai fost)\b", normalized):
+        answer=_intake_history_answer(body)
+        if answer is True:
             flow["stage"] = "awaiting_registration"
+            flow['returning_customer']=True
             states[sender] = flow
             _save_new_vehicle_states(states)
             if flow.get('registration'):
                 return await _route_new_vehicle_intake(sender, flow['registration'])
             await send_whatsapp_text(sender, "Vă rog să îmi spuneți numărul de înmatriculare.")
             return True
-        if re.match(r"^(nu|nu am|n-am)\b", normalized):
+        if answer is False:
             flow["stage"] = "awaiting_registration_document"
+            flow['returning_customer']=False
             states[sender] = flow
             _save_new_vehicle_states(states)
             await send_whatsapp_text(sender, "Vă rog să trimiteți o poză clară a talonului.")
             return True
-        await send_whatsapp_text(sender, "Ați mai fost cu această mașină la noi în service? Răspundeți cu Da sau Nu.")
+        flow['stage']='awaiting_registration'
+        _save_new_vehicle_states(states)
+        await send_whatsapp_text(sender, "Spuneți-mi numărul de înmatriculare ca să verific mașina. Dacă este prima vizită, puteți trimite direct o poză clară a talonului.")
         return True
 
     if stage == "awaiting_registration":
@@ -10946,29 +11024,51 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
                 "Nu am putut confirma datele mașinii. Pentru acuratețe, vă rog să trimiteți o fotografie clară a talonului.",
             )
             return True
+        supplied_name=flow.get('customer_name')
         flow.update({"stage": "vehicle_identified", "registration": plate,
                      "dsm_transactions": vehicle.get("transactions") or [],
                      **_vehicle_intake_fields(vehicle)})
+        if supplied_name:flow['customer_name']=supplied_name
+        flow['require_customer_name']=not bool(flow.get('customer_name'))
         states[sender] = flow
         _save_new_vehicle_states(states)
         _plate_by_sender[sender] = plate
+        _restore_intake_work(flow)
         pending_symptom = str(flow.get("pending_symptom") or "").strip()
         if pending_symptom:
             return await _route_new_vehicle_intake(sender, pending_symptom)
-        await send_whatsapp_text(
-            sender,
-            f"Am identificat mașina {vehicle.get('vehicle') or plate}, cu numărul {plate}. "
-            "Pentru ce lucrare doriți programarea?",
-        )
-        return True
+        return await _ask_missing_intake_work(sender,states,flow)
 
     if stage == "awaiting_registration_document":
         # Imaginea este procesată de fluxul normal de talon.
         if not body.strip():
             return True
-        return False
+        await send_whatsapp_text(sender,"Am păstrat detaliile transmise. Pentru identificarea mașinii, mai am nevoie de fotografia talonului.")
+        return True
+
+    if stage == 'awaiting_customer_name':
+        name=_intake_contact_name(body)
+        if name:
+            flow.update(customer_name=name,require_customer_name=False,stage='vehicle_identified')
+            _save_new_vehicle_states(states)
+            return await _route_new_vehicle_intake(sender,flow.get('pending_symptom') or '')
+        _remember_pending_work(flow,body)
+        flow['name_clarifications']=int(flow.get('name_clarifications') or 0)+1
+        if flow['name_clarifications']>=2:
+            flow.update(require_customer_name=False,stage='vehicle_identified',contact_requires_advisor=True)
+            _save_new_vehicle_states(states)
+            return await _route_new_vehicle_intake(sender,flow.get('pending_symptom') or '')
+        _save_new_vehicle_states(states)
+        await send_whatsapp_text(sender,'Lucrarea este păstrată. Pe ce nume înregistrăm cererea? Numărul de telefon îl am din această conversație.')
+        return True
 
     if stage == "awaiting_revision_scope":
+        flow['revision_clarifications']=int(flow.get('revision_clarifications') or 0)+1
+        if re.search(r'\b(?:nu stiu|consilier|nu inteleg)\b',_intake_plain(body)) or flow['revision_clarifications']>=2:
+            flow.update(stage='vehicle_identified',work_requires_advisor=True,
+                        pending_symptom=(flow.get('pending_symptom') or 'Revizie')+'; Conținutul reviziei se clarifică împreună cu consilierul. Client: '+body)
+            _save_new_vehicle_states(states)
+            return await _route_new_vehicle_intake(sender,flow['pending_symptom'])
         symptom = _revision_scope_symptom(body)
         if symptom == "Revizie":
             await send_whatsapp_text(
@@ -10994,10 +11094,17 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
             request_id = int(flow.get("request_id") or 0)
         except (TypeError, ValueError):
             request_id = 0
-        if not request_id or not _request_by_id(request_id):
+        current_request=_request_by_id(request_id) if request_id else None
+        if not request_id or not current_request:
             states.pop(sender, None)
             _save_new_vehicle_states(states)
             return False
+        from request_archive_policy import TERMINAL
+        if str(current_request.get('status') or '').strip().lower() in TERMINAL and _has_concrete_work_request(body):
+            states.pop(sender,None)
+            _save_new_vehicle_states(states)
+            _create_new_case(sender)
+            return await _route_new_vehicle_intake(sender,body)
 
         mileage_match = re.fullmatch(r"\s*(\d{1,3}(?:[ .]\d{3})+|\d{3,7})\s*(?:km|kilometri)?[.!]?\s*", body, re.I)
         if mileage_match:
@@ -11047,47 +11154,29 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         return False
 
     if stage == "vehicle_identified":
+        _restore_intake_work(flow)
         normalized_body = _normalize_text(body)
         pending_symptom = str(flow.get("pending_symptom") or "").strip()
         refers_to_previous = bool(re.search(
             r"(scris|spus|trimis).*(mai sus|anterior)|tocmai ce|cum am (scris|spus)",
             normalized_body,
         ))
-        if refers_to_previous and pending_symptom:
-            body = pending_symptom
-            normalized_body = _normalize_text(body)
-        has_concrete_work = _has_concrete_work_request(body)
-        greeting_prefix = bool(re.match(r"^(buna ziua|bună ziua|salut|buna|bună)\b", normalized_body))
-
+        # The original work and requested dates survive names, identity replies
+        # and later generic labels such as "diagnoză". Never replace that text.
+        if pending_symptom:
+            if _has_concrete_work_request(body) and not refers_to_previous:
+                _remember_pending_work(flow,body)
+            body=str(flow.get('pending_symptom') or pending_symptom)
+            normalized_body=_normalize_text(body)
+        has_concrete_work = _has_concrete_work_request(body) or bool(flow.get('work_requires_advisor'))
         if _looks_like_scheduling_message(body) and not has_concrete_work:
-            if greeting_prefix:
-                flow["stage"] = "awaiting_vehicle_choice"
-                states[sender] = flow
-                _save_new_vehicle_states(states)
-                await send_whatsapp_text(
-                    sender,
-                    f"Programarea este pentru {flow.get('vehicle') or flow.get('registration')} "
-                    f"({flow.get('registration')}) sau pentru altă mașină?",
-                )
-            else:
-                await send_whatsapp_text(sender, "Pentru ce lucrare doriți programarea?")
-            return True
+            return await _ask_missing_intake_work(sender,states,flow,body)
 
         if not has_concrete_work:
-            # A name or a reference to an earlier message must never become the
-            # repair description. Keep it as intake metadata and ask only for
-            # the missing work list.
-            possible_name = " ".join(body.split()).strip()
-            if (2 <= len(possible_name.split()) <= 5
-                    and not re.search(r"\d", possible_name)
-                    and not refers_to_previous):
-                flow["customer_name"] = possible_name[:120]
-            states[sender] = flow
-            _save_new_vehicle_states(states)
-            await send_whatsapp_text(sender, "Pentru ce lucrare doriți programarea?")
-            return True
+            # Do not mistake an unfamiliar mechanical description for a name.
+            return await _ask_missing_intake_work(sender,states,flow,body)
 
-        if _is_vague_revision_request(body):
+        if _is_vague_revision_request(body) and not flow.get('work_requires_advisor'):
             flow["stage"] = "awaiting_revision_scope"
             states[sender] = flow
             _save_new_vehicle_states(states)
@@ -11098,12 +11187,23 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
             )
             return True
 
+        flow['pending_symptom']=body
+        if flow.get('require_customer_name') and not flow.get('customer_name'):
+            flow['stage']='awaiting_customer_name'
+            states[sender]=flow
+            _save_new_vehicle_states(states)
+            await send_whatsapp_text(sender,'Am notat lucrarea. Pe ce nume înregistrăm cererea?')
+            return True
+
         case_id = str(flow.get("case_id") or _create_new_case(sender))
         symptom_lines = [
             line.strip() for line in body.splitlines()
             if line.strip() and not _looks_like_greeting_only(line.strip())
         ]
         symptom = " ".join(symptom_lines).strip() or body.strip()
+        original=str(flow.get('original_message') or '').strip()
+        if original and not _looks_like_greeting_only(original) and _normalize_text(original) not in _normalize_text(symptom):
+            symptom=original+'; '+symptom
         category = ("TINICHIGERIE–VOPSITORIE" if scheduler_department_for_operations(symptom) == 'tinichigerie_vopsitorie'
                     else "ÎNTREȚINERE" if re.search(r"revizie|filtr|ulei", _normalize_text(symptom)) else "MECANICĂ")
         request_id = create_request({
@@ -11116,6 +11216,7 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
             "vehicle": flow.get("vehicle"),
             "mileage": str(flow.get("mileage_km") or ""),
             "symptom": symptom,
+            "requested_operations": json.dumps([symptom],ensure_ascii=False),
             "category": category,
             "priority": "normală",
             "source": "whatsapp+talon-local" if flow.get('identification_source')=='talon' else "whatsapp+dsm-read-only",
@@ -11137,9 +11238,8 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
             return True
         await send_whatsapp_text(
             sender,
-            f"Am înregistrat cererea pentru {symptom.lower()}, la mașina "
-            f"{flow.get('vehicle') or flow.get('registration')} ({flow.get('registration')}). "
-            "Verificăm cererea și revenim cu oferta pentru confirmare.",
+            f"Am notat pentru {flow.get('registration')}: {symptom}. "
+            "Consilierul verifică solicitarea și revine cu oferta și disponibilitatea pentru programare.",
         )
         print(f"DSM VEHICLE REQUEST CREATED: request_id={request_id}, registration={flow.get('registration')}")
         return True
@@ -11912,7 +12012,8 @@ async def _route_buffered_message(
     if await pre_reception_text(DATA_DIR, sender, body, send_whatsapp_text, _pre_reception_write,
                                 refresh_policy=document_requirements, agreement=prepare_gdpr):
         return
-    if _is_beta_test_phone(sender) and _starts_beta_test_conversation(body):
+    if (_is_beta_test_phone(sender) and _starts_beta_test_conversation(body)
+            and (_new_vehicle_states().get(sender) or {}).get('stage') in {None,'request_created'}):
         _reset_beta_test_conversation(sender)
     current_case_id = _get_or_create_case(sender)
     _log_conversation(sender, "client", body, current_case_id)
@@ -12447,14 +12548,14 @@ async def _remember_talon_vehicle(sender: str, data: dict) -> bool:
     if flow.get('stage')=='request_created':
         return False
     flow.update({'stage':'vehicle_identified','case_id':flow.get('case_id') or _get_or_create_case(sender),'registration':identity['registration'],'identification_source':'talon','dsm_transactions':[],**_vehicle_intake_fields(identity)})
+    flow['require_customer_name']=not bool(flow.get('customer_name'))
     states[sender]=flow
     _save_new_vehicle_states(states)
     _plate_by_sender[sender]=str(identity['registration'])
     pending=str(flow.get('pending_symptom') or '').strip()
     if pending:
         return await _route_new_vehicle_intake(sender,pending)
-    await send_whatsapp_text(sender,'Am identificat mașina. Ce lucrare doriți să faceți?')
-    return True
+    return await _ask_missing_intake_work(sender,states,flow)
 
 
 async def process_whatsapp_image(

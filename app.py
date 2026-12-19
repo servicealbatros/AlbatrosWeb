@@ -8249,6 +8249,38 @@ async def refresh_scheduler_vehicle_identities(request: Request):
                               'before': before[row['id']], 'vehicle': row.get('vehicle')} for row in rows]}
 
 
+@app.post('/api/dashboard/master/technicians/{technician_id}/vehicle-info-test')
+async def send_technician_vehicle_info_test(technician_id: int, request: Request):
+    _master_access(request)
+    body = await request.json()
+    if not isinstance(body, dict) or type(body.get('appointment_id')) is not int or type(body.get('apply', False)) is not bool:
+        raise HTTPException(422, 'Date de test invalide.')
+    if body.get('apply') and request.headers.get('X-Human-Action') != 'test-technician-vehicle-info':
+        raise HTTPException(403, 'Trimiterea testului necesită o acțiune explicită.')
+    from mechanic_vehicle_test import prepare, send
+    try:
+        if not body.get('apply'):
+            plan = prepare(DB_PATH, technician_id, body['appointment_id'])
+            return {'message': plan['message'], 'reference': plan['reference'], 'sent': False}
+        async def sender(plan):
+            return await send_whatsapp_notification(plan['target'], plan['message'], kind='mechanic_schedule',
+                subject='TEST identificare auto', recipient_name=plan['technician']['name'],
+                template_text=plan['message'], case_id=plan['case_id'])
+        return await send(DB_PATH, technician_id, body['appointment_id'], body.get('test_id'), sender)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@app.get('/api/dashboard/master/technicians/{technician_id}/vehicle-info-test/{test_id}')
+def technician_vehicle_info_test_conversation(technician_id: int, test_id: str, request: Request):
+    _master_access(request)
+    from mechanic_vehicle_test import conversation
+    try:
+        return conversation(DB_PATH, CONVERSATION_LOG_FILE, technician_id, test_id, WHATSAPP_DELIVERY_STATUS)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
 @app.get("/api/scheduler/calendar-capacity")
 def scheduler_calendar_capacity(year: int, month: int, department: str = "mecanica"):
     try:
@@ -10200,6 +10232,11 @@ async def _route_mechanic_message(sender: str, body: str, reply_to: str | None =
             normalized = _normalize_text(body)
             staff_command = True
     if technician and not staff_command and vehicle_query(body):
+        if reply_to and not job_reference and not re.search(r'\d', body):
+            from mechanic_vehicle_test import reply_context
+            quoted = reply_context(DB_PATH, int(technician['id']), reply_to)
+            if quoted:
+                job_reference = _extract_mechanic_job_reference(quoted.get('job_number') or '')
         message = await vehicle_answer(DB_PATH, int(technician['id']), body, job_reference, _appointment_matches_reference)
         _log_conversation(sender, 'mechanic', body, 'mechanic-info:'+str(technician['id']))
         await send_whatsapp_text(sender, message, case_id='mechanic-info:'+str(technician['id']))

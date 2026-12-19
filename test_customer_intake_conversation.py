@@ -232,5 +232,175 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         row,=self.requests()
         self.assertIn('Actuator wastegate blocat',row['symptom'])
 
+    def test_registration_spaces_are_shared_by_plate_name_and_work_parsing(self):
+        for value in ('B191TST','B 191 TST','B 191 TS T','B-191-T-S-T','b 191 t s t'):
+            with self.subTest(value=value):
+                self.assertEqual(app._extract_plate(value+' Client Exemplu'),PLATE)
+                self.assertEqual(app._intake_contact_name(value+' Client Exemplu'),'Client Exemplu')
+                self.assertNotIn('191',app._work_text_without_plate(value+' schimb termostat'))
+        self.assertIsNone(app._extract_plate('B191TS Client Exemplu'))
+        self.assertIsNone(app._extract_plate('PREB191TSTPOST'))
+        for work in ('Inele la injectoare','Saibe injectoare','Etansari injectoare','Problema injectie'):
+            self.assertTrue(app._has_concrete_work_request(work))
+            self.assertEqual(app._intake_contact_name(work),'')
+
+    def unconfirmed(self):
+        return dict(found=True,confirmed=False,transactions=[dict(vin=None)],source='DSM read-only')
+
+    def legacy_request(self):
+        case=app._get_or_create_case(PHONE)
+        ident=database.create_request(dict(session_id=case,phone='+'+PHONE,registration='B 191 TS T',
+                                          customer_name='Client Exemplu',vehicle='Test vehicle',
+                                          symptom='Inelele de etansare la injectoare'))
+        return ident,case
+
+    async def test_reported_incomplete_dsm_conversation_never_claims_identified_or_reasks_identity(self):
+        self.lookup.return_value=self.unconfirmed()
+        for text in ['Astept oferta','Da astazi acum o jumatate de ora',PLATE+' Client Exemplu',
+                     'Da cu inele la injectoare','Skoda Octavia adineauri am fost la diagnoza',
+                     'Vi l-am trimis','B 191 TS T','CLIENT EXEMPLU']:
+            await self.say(text)
+        self.assertEqual(self.flow()['stage'],'awaiting_registration_document')
+        self.assertEqual(self.flow()['dsm_lookup_status'],'incomplete')
+        self.assertEqual(self.flow()['registration'],PLATE)
+        self.assertEqual(self.flow()['customer_name'],'Client Exemplu')
+        self.assertIn('inele la injectoare',self.flow()['pending_symptom'])
+        self.assertNotIn('diagnoza',self.flow()['pending_symptom'])
+        self.assertEqual(self.requests(),[]);self.lookup.assert_awaited_once()
+        self.assertEqual(sum('Ați mai fost' in r for r in self.replies()),1)
+        self.assertFalse(any('am identificat' in r.lower() or 'care este numele' in r.lower() for r in self.replies()))
+        self.assertIn('Am păstrat numele',self.replies()[-1])
+
+    async def test_pending_document_acknowledgements_do_not_repeat_questions_or_deny_received_photo(self):
+        ident,_=self.legacy_request();self.lookup.return_value=self.unconfirmed()
+        await self.say('Astept oferta')
+        await self.say('Ok')
+        self.assertIn('Continuăm identificarea',self.replies()[-1])
+        self.assertNotIn('trimiteți',self.replies()[-1])
+        with patch.object(app,'_registration_attachment_for_request',return_value=dict(image_path='received-photo')):
+            await self.say('V-am trimis talonul')
+        self.assertIn('Fotografia este înregistrată',self.replies()[-1])
+        self.assertNotIn('nevoie de',self.replies()[-1]);self.assertEqual(self.requests()[0]['id'],ident)
+
+    async def test_bad_confirmed_flag_without_vin_is_not_vehicle_evidence(self):
+        self.lookup.return_value=dict(self.unconfirmed(),confirmed=True)
+        await self.say(PLATE+' schimb termostat')
+        self.assertEqual(self.flow()['stage'],'awaiting_registration_document')
+        self.assertEqual(self.requests(),[])
+
+    async def test_repeat_plate_does_not_repeat_failed_lookup_but_corrected_plate_does(self):
+        self.lookup.return_value=self.unconfirmed()
+        await self.say(PLATE+' schimb termostat')
+        await self.say('B 191 T S T')
+        self.lookup.assert_awaited_once()
+        self.lookup.return_value={**self.vehicle,'registration':'B192TST'}
+        await self.say('Corect este B192TST')
+        self.assertEqual(self.lookup.await_count,2)
+        self.assertEqual(self.requests()[0]['registration'],'B192TST')
+        self.assertIn('termostat',self.requests()[0]['symptom'])
+
+    async def test_legacy_request_gets_document_without_a_duplicate_or_losing_work(self):
+        ident,case=self.legacy_request();self.lookup.return_value=self.unconfirmed()
+        await self.say('Astept oferta')
+        self.assertEqual(self.flow()['request_id'],ident)
+        self.assertEqual(self.flow()['stage'],'awaiting_registration_document')
+        with patch('dsm_history_cache.store_vehicle_identity',return_value=True):
+            await app._remember_talon_vehicle(PHONE,dict(vin=VIN,registration=PLATE,make='Test',model='vehicle'))
+        row,=self.requests()
+        self.assertEqual(row['id'],ident);self.assertEqual(row['session_id'],case)
+        self.assertEqual(row['vin'],VIN);self.assertEqual(row['registration'],PLATE)
+        self.assertEqual(row['symptom'],'Inelele de etansare la injectoare')
+        self.assertEqual(row['customer_name'],'Client Exemplu')
+
+    async def test_a_different_car_cannot_inherit_an_incomplete_legacy_request(self):
+        ident,case=self.legacy_request()
+        self.lookup.return_value={**self.vehicle,'registration':'B192TST'}
+        await self.say('B192TST schimb termostat')
+        old,new=self.requests()
+        self.assertIsNone(old['vin']);self.assertNotEqual(new['session_id'],case)
+        self.assertEqual(old['id'],ident);self.assertNotIn('injectoare',new['symptom'])
+
+    async def test_agent_cannot_claim_identified_after_a_name_only_reply(self):
+        ident,case=self.legacy_request()
+        with patch.object(app,'chat',AsyncMock(return_value='Multumesc, am identificat masina. Pentru ce lucrare doriti oferta?')), \
+             patch.object(app,'lookup_vehicle_async',AsyncMock(return_value=self.unconfirmed())), \
+             patch.object(app,'_last_sent_offer_context',return_value=''), \
+             patch.object(app,'_latest_offer_context_for_sender',return_value=''):
+            await app._send_to_agent(PHONE,case,'Client Exemplu')
+        self.assertIn('talon',self.replies()[-1]);self.assertNotIn('am identificat',self.replies()[-1].lower())
+        self.assertEqual(self.flow()['stage'],'awaiting_registration_document')
+        self.assertEqual(self.flow()['request_id'],ident)
+        self.assertEqual(len(self.requests()),1)
+
+    async def test_agent_claim_without_any_verified_request_is_blocked(self):
+        case=app._get_or_create_case(PHONE)
+        with patch.object(app,'chat',AsyncMock(return_value='Am identificat masina.')), \
+             patch.object(app,'lookup_vehicle_async',AsyncMock()) as lookup, \
+             patch.object(app,'_last_sent_offer_context',return_value=''), \
+             patch.object(app,'_latest_offer_context_for_sender',return_value=''):
+            await app._send_to_agent(PHONE,case,'Client Exemplu')
+        lookup.assert_not_awaited()
+        self.assertIn('talon',self.replies()[-1]);self.assertNotIn('am identificat',self.replies()[-1].lower())
+
+    async def test_live_confirmed_vin_allows_truthful_identification(self):
+        ident,case=self.legacy_request()
+        with patch.object(app,'chat',AsyncMock(return_value='Am identificat masina.')), \
+             patch.object(app,'lookup_vehicle_async',AsyncMock(return_value=self.vehicle)), \
+             patch.object(app,'_last_sent_offer_context',return_value=''), \
+             patch.object(app,'_latest_offer_context_for_sender',return_value=''), \
+             patch.object(app,'_dsm_test_by_plate',return_value=None):
+            await app._send_to_agent(PHONE,case,'Client Exemplu')
+        self.assertEqual(self.requests()[0]['vin'],VIN)
+        self.assertEqual(self.replies()[-1],'Am identificat masina.')
+
+    async def test_a_document_for_a_different_car_does_not_replace_the_current_identity(self):
+        self.lookup.return_value=self.unconfirmed()
+        await self.say(PLATE+' schimb termostat')
+        with patch('dsm_history_cache.store_vehicle_identity') as cache:
+            await app._remember_talon_vehicle(PHONE,dict(vin=VIN,registration='B192TST',make='Test',model='vehicle'))
+        cache.assert_not_called();self.assertEqual(self.requests(),[])
+        self.assertEqual(self.flow()['registration'],PLATE)
+        self.assertIn('diferă',self.replies()[-1])
+
+    def test_document_attachment_uses_the_current_case_not_latest_car_on_the_same_phone(self):
+        ident,case=self.legacy_request()
+        database.create_request(dict(session_id='another-case',phone='+'+PHONE,registration='B192TST',symptom='Alta masina'))
+        target=Path(self.tmp.name)/'attachments.json'
+        with patch.object(app,'REGISTRATION_ATTACHMENTS_FILE',target),patch.object(app,'_load_registration_attachments',return_value={}):
+            attached=app._attach_registration_photo_to_request(PHONE,str(Path(self.tmp.name)/'photo.jpg'))
+        self.assertEqual(attached,ident)
+
+    async def test_operator_resume_requires_current_plan_and_never_sends_customer_messages(self):
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        ident,case=self.legacy_request();self.lookup.return_value=self.unconfirmed()
+        def request(body,action=None):
+            return SimpleNamespace(headers={'X-Human-Action':action},json=AsyncMock(return_value=body))
+        with patch.object(app,'_master_access'):
+            plan=await app.resume_vehicle_intake(ident,request(dict(apply=False)))
+            self.assertEqual(app._new_vehicle_states(),{})
+            with self.assertRaises(HTTPException) as no_action:
+                await app.resume_vehicle_intake(ident,request(dict(apply=True,expected_plan_hash=plan['plan_hash'])))
+            self.assertEqual(no_action.exception.status_code,403)
+            with self.assertRaises(HTTPException) as exc:
+                await app.resume_vehicle_intake(ident,request(dict(apply=True,expected_plan_hash='stale'),'resume-vehicle-intake'))
+            self.assertEqual(exc.exception.status_code,409)
+            result=await app.resume_vehicle_intake(ident,request(dict(apply=True,expected_plan_hash=plan['plan_hash']),'resume-vehicle-intake'))
+        self.assertTrue(result['applied']);self.send.assert_not_awaited()
+        self.assertEqual(self.flow()['case_id'],case)
+        self.assertEqual(self.flow()['request_id'],ident)
+        self.assertEqual(self.flow()['stage'],'awaiting_registration_document')
+
+    async def test_operator_resume_never_replaces_another_active_conversation(self):
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        ident,_=self.legacy_request();self.lookup.return_value=self.unconfirmed()
+        app._save_new_vehicle_states({PHONE:dict(case_id='different-case',stage='awaiting_service_history')})
+        request=SimpleNamespace(headers={},json=AsyncMock(return_value=dict(apply=False)))
+        with patch.object(app,'_master_access'),self.assertRaises(HTTPException) as exc:
+            await app.resume_vehicle_intake(ident,request)
+        self.assertEqual(exc.exception.status_code,409)
+        self.assertEqual(self.flow()['case_id'],'different-case');self.send.assert_not_awaited()
+
 
 if __name__=='__main__':unittest.main()

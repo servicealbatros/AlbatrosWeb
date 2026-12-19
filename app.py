@@ -1177,6 +1177,66 @@ async def labour_catalogue_audit(request_id: int, request: Request):
         raise HTTPException(502,'Verificarea timpilor din catalog nu s-a încheiat. Nicio ofertă nu a fost modificată.') from None
 
 
+@app.get('/api/dashboard/master/requests/{request_id}/intake-evidence')
+def intake_evidence(request_id: int, request: Request):
+    _master_access(request)
+    row=_request_by_id(request_id)
+    if not row:raise HTTPException(404,'Cererea nu există.')
+    from intake_identity import has_vin
+    sender=re.sub(r'\D','',str(row.get('phone') or ''))
+    flow=_new_vehicle_states().get(sender) or {}
+    bound=bool(flow and flow.get('case_id')==row.get('session_id'))
+    return dict(request_id=request_id,request_has_valid_vin=has_vin(row.get('vin')),intake_bound_to_request=bound,
+                stage=flow.get('stage') if bound else None,
+                dsm_lookup_status=flow.get('dsm_lookup_status') if bound else None,
+                customer_name_retained=bool(row.get('customer_name')),
+                work_retained=bool(row.get('symptom')),request_source=row.get('source'))
+
+
+@app.post('/api/dashboard/master/requests/{request_id}/resume-intake')
+async def resume_vehicle_intake(request_id: int, request: Request):
+    """Repair the explicitly selected local conversation; never send or change DSM."""
+    _master_access(request)
+    body=await request.json()
+    if not isinstance(body,dict) or type(body.get('apply',False)) is not bool:raise HTTPException(422,'Opțiune apply invalidă.')
+    apply=body.get('apply',False)
+    if apply and request.headers.get('X-Human-Action')!='resume-vehicle-intake':raise HTTPException(403,'Acțiune explicită necesară.')
+    row=_request_by_id(request_id)
+    if not row:raise HTTPException(404,'Cererea nu există.')
+    sender=re.sub(r'\D','',str(row.get('phone') or ''))
+    if not sender or not _unconfirmed_case_request(sender,row.get('session_id')):raise HTTPException(409,'Cererea nu mai este eligibilă pentru completarea identificării.')
+    try:plate=normalize_registration(row.get('registration') or '')
+    except ValueError:raise HTTPException(409,'Înmatricularea trebuie verificată de consilier.') from None
+    try:vehicle=await _lookup_vehicle_resilient(plate)
+    except DsmReadOnlyError:vehicle=None
+    states=_new_vehicle_states();current=states.get(sender) or {}
+    if current and current.get('case_id')!=row['session_id']:raise HTTPException(409,'Există altă conversație activă; nu o înlocuiesc.')
+    refreshed=_unconfirmed_case_request(sender,row['session_id'])
+    if not refreshed or int(refreshed['id'])!=request_id:raise HTTPException(409,'Cererea s-a schimbat între timp.')
+    row=refreshed
+    from intake_identity import lookup_status
+    status=lookup_status(vehicle) if vehicle is not None else 'unavailable'
+    flow=_pending_identity_flow(row)
+    flow.update(last_lookup_registration=plate,dsm_lookup_status=status)
+    if status=='confirmed':
+        flow.update(stage='vehicle_identified',identification_required=False,identification_source='dsm',
+                    dsm_transactions=vehicle.get('transactions') or [],**_vehicle_intake_fields(vehicle))
+        if row.get('customer_name'):flow['customer_name']=row['customer_name']
+    else:flow['stage']='awaiting_registration_document'
+    import hashlib,hmac
+    fingerprint={k:row.get(k) for k in ('id','session_id','registration','vin','phone','customer_name','symptom','status')}
+    digest=hashlib.sha256(json.dumps(dict(row=fingerprint,current=current,lookup_status=status,vin=(vehicle or {}).get('vin')),
+                                   sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    if apply:
+        if not hmac.compare_digest(str(body.get('expected_plan_hash') or ''),digest):raise HTTPException(409,'Previzualizarea s-a schimbat; verifică din nou.')
+        states[sender]=flow
+        _save_new_vehicle_states(states)
+        _active_case_by_sender[sender]=row['session_id'];_plate_by_sender[sender]=plate
+    return dict(ok=True,request_id=request_id,plan_hash=digest,applied=apply,stage=flow['stage'],
+                dsm_lookup_status=status,customer_name_retained=bool(flow.get('customer_name')),
+                work_retained=flow['pending_symptom']==row.get('symptom'))
+
+
 @app.get('/api/dashboard/master/provider-tabs')
 async def master_provider_tabs(request: Request):
     """Read the owned worker browser without navigating or closing any tab."""
@@ -1361,6 +1421,14 @@ def _attach_registration_photo_to_request(sender: str, image_path: str, extracte
             matching.append(item)
     if not matching:
         return None
+    flow=_new_vehicle_states().get(digits) or {}
+    case_id=flow.get('case_id') or _active_case_by_sender.get(digits)
+    scoped=[r for r in matching if case_id and case_id in {r.get('session_id'),r.get('conversation_id')}]
+    if extracted and _extract_plate(str(extracted.get('registration') or '')):
+        document_plate=_extract_plate(str(extracted['registration']))
+        scoped=[r for r in scoped if not r.get('registration') or normalize_registration(r['registration'])==document_plate]
+    if scoped:matching=scoped
+    elif case_id or len(matching)!=1:return None
     request_id = int(matching[0]["id"])
     attachments = _load_registration_attachments()
     attachments[str(request_id)] = {
@@ -10526,18 +10594,8 @@ _plate_by_sender: dict[str, str] = {}
 
 
 def _extract_plate(text: str) -> str | None:
-    match = re.search(
-        r"\b([A-Za-z]{1,2})[ \t-]*(\d{2,3})[ \t-]*([A-Za-z]{3})\b",
-        text,
-        re.IGNORECASE
-    )
-    if not match:
-        return None
-
-    return (
-        f"{match.group(1)}{match.group(2)}{match.group(3)}"
-        .upper()
-    )
+    from registration_text import extract
+    return extract(text)
 
 
 DSM_TEST_HISTORY_FILE = DATA_DIR / "dsm_history_test.json"
@@ -10735,7 +10793,7 @@ def _has_concrete_work_request(body: str) -> bool:
     text = unicodedata.normalize('NFKD', str(body).casefold()).encode('ascii','ignore').decode('ascii')
     return bool(WORK_REQUEST_PATTERN.search(_normalize_text(body)) or re.search(
         r'termostat|antigel|racir|incalz|supraincalz|temperatur|radiator|pompa|pierder|scurger|'
-        r'alternator|electromotor|baterie|bujii|injector|turbina|egr|dpf|adblue|evacuare|'
+        r'alternator|electromotor|baterie|bujii|inject(?:or|oare|ie|i)|turbina|egr|dpf|adblue|evacuare|'
         r'electrovalv|clapet|admis|cataliz|calorifer|furtun|rulment|caseta|cremalier|'
         r'aer\s+conditionat|climatiz|compresor|cutie\s+(?:de\s+)?viteze|transmis|diferential|'
         r'martor|zgomot|vibrat|nu\s+(?:mai\s+)?(?:porneste|merge|trage|franeaza)|'
@@ -10761,6 +10819,7 @@ def _intake_free_description(body,flow):
     text=_intake_plain(body).strip(' .!?')
     if not text or not any(c.isalpha() for c in text) or _looks_like_greeting_only(body):return False
     intro=re.sub(r'^(?:buna ziua|buna seara|salut)[,! .]*','',text)
+    if re.search(r'\b(?:astept|asteptam).{0,15}\boferta\b',text) or re.search(r'\b(?:v[ -]?(?:am|i)|vi)\s+(?:le\s+|l[ -]?)?(?:trimis|scris)\b',text):return False
     if re.fullmatch(r'(?:(?:vreau|doresc|as dori|as vrea|ma intereseaza)\s+)?(?:(?:o|un)\s+)?(?:oferta|pret|estimare|informatii)(?:\s+va rog)?',intro):return False
     if text in {'da','nu','sigur','multumesc','merci','ok','bine','service','mecanica','mecanica 1','meniu','optiuni','nu stiu','nu inteleg'}:return False
     if _extract_plate(body) or _looks_like_scheduling_message(body):return False
@@ -10771,8 +10830,9 @@ def _intake_free_description(body,flow):
 
 
 def _intake_contact_name(body):
+    from registration_text import remove
     explicit=re.search(r'\b(?:m[aă]\s+numesc|numele(?:\s+meu)?\s*(?:este|e|:))\s*([^,.;!?\n]+)',str(body),re.I)
-    text = explicit.group(1) if explicit else re.sub(r'\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b',' ',str(body),flags=re.I)
+    text = explicit.group(1) if explicit else remove(body)
     if explicit or _extract_plate(body):
         text=re.split(r'\b(?:schimb\w*|inlocu\w*|revizie|termostat|antigel|vreau|doresc|pentru|si|și)\b',text,maxsplit=1,flags=re.I)[0].strip(' ,;')
     text = re.sub(r'^(?:numele(?: meu)?(?: este)?|ma numesc|mă numesc|sunt)\s*[:,-]?\s*','',text.strip(),flags=re.I).strip(' ,.;')
@@ -10800,6 +10860,7 @@ async def _ask_missing_intake_work(sender,states,flow,body=''):
 
 
 def _work_text_without_plate(body: str) -> str:
+    from registration_text import remove
     lines = []
     for line in str(body or "").splitlines():
         clean = line.strip()
@@ -10811,10 +10872,7 @@ def _work_text_without_plate(body: str) -> str:
             # sentence. Remove only the registration instead of discarding the
             # complete sentence (which previously made the bot ask for the
             # already supplied work a second time).
-            clean = re.sub(
-                r"\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b", " ", clean,
-                count=1, flags=re.IGNORECASE,
-            )
+            clean = remove(clean)
             clean = re.sub(
                 r"\b(?:pentru\s+)?(?:auto(?:turism(?:ul)?)?|ma[șs]ina)\s+cu\s+"
                 r"(?:nr\.?|num[aă]r(?:ul)?)\s+(?:de\s+)?[iî]nmatriculare\b",
@@ -10828,6 +10886,11 @@ def _work_text_without_plate(body: str) -> str:
 
 
 def _remember_pending_work(flow: dict, body: str) -> None:
+    text=_intake_plain(body)
+    if re.search(r'\b(?:am fost|am venit|adineauri)\b',text) and not re.search(r'\b(?:vreau|doresc|schimb\w*|inlocu\w*|repar\w*)\b',text):
+        notes=flow.setdefault('visit_context',[])
+        if body not in notes:notes.append(body)
+        return
     addition = _work_text_without_plate(body)
     if not addition or not _has_concrete_work_request(addition):
         return
@@ -10897,6 +10960,31 @@ def _append_request_symptom(request_id: int, addition: str) -> str:
     return combined
 
 
+def _unconfirmed_case_request(sender,case_id):
+    """Recover only this exact case; another car on the same phone is not evidence."""
+    if not case_id:return None
+    from contextlib import closing
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory=sqlite3.Row
+        row=conn.execute('SELECT * FROM service_requests WHERE session_id=? ORDER BY id DESC LIMIT 1',(case_id,)).fetchone()
+    if not row:return None
+    row=dict(row)
+    from intake_identity import has_vin
+    from request_archive_policy import TERMINAL
+    if has_vin(row.get('vin')) or str(row.get('status') or '').lower() in TERMINAL:return None
+    if re.sub(r'\D','',str(row.get('phone') or ''))!=re.sub(r'\D','',str(sender)):return None
+    if int(row['id']) in _archive_ids() or _accepted_last_sent_request(sender)==int(row['id']):return None
+    return row
+
+
+def _pending_identity_flow(row):
+    try:plate=normalize_registration(row.get('registration') or '')
+    except ValueError:plate=''
+    return dict(stage='awaiting_registration',case_id=row['session_id'],request_id=int(row['id']),
+                registration=plate,customer_name=row.get('customer_name'),vehicle=row.get('vehicle'),
+                pending_symptom=row.get('symptom') or '',identification_required=True)
+
+
 async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
     """Deterministic intake for another vehicle; runs before offer acceptance."""
     states = _new_vehicle_states()
@@ -10905,6 +10993,15 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
     explicit_name=(_intake_contact_name(body) if re.search(r'\b(?:m[aă]\s+numesc|numele(?:\s+meu)?\s*(?:este|e|:))',body,re.I) else '')
 
     incoming_plate = _extract_plate(body)
+    if not flow and not _explicitly_requests_other_car(body):
+        legacy=_unconfirmed_case_request(sender,_active_case_by_sender.get(sender))
+        recovered=_pending_identity_flow(legacy) if legacy else {}
+        if legacy and (not incoming_plate or not recovered.get('registration') or incoming_plate==recovered['registration']):
+            flow=recovered
+            states[sender]=flow
+            _save_new_vehicle_states(states)
+        elif legacy and incoming_plate:
+            _create_new_case(sender)
     different_plate=bool(incoming_plate and flow.get('registration') and incoming_plate!=flow['registration']
                          and flow.get('stage') in {'vehicle_identified','request_created','awaiting_customer_name','awaiting_revision_scope'})
     if _explicitly_requests_other_car(body) or different_plate:
@@ -10943,7 +11040,7 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         )
         return True
 
-    service_intro=bool(re.search(r'\b(?:vreau|doresc|as dori|as vrea).{0,35}\b(?:oferta|pret|service)\b',_intake_plain(body)))
+    service_intro=bool(re.search(r'\b(?:vreau|doresc|as dori|as vrea|astept|asteptam).{0,35}\b(?:oferta|pret|service)\b',_intake_plain(body)))
     if not flow and (_has_concrete_work_request(body) or _looks_like_scheduling_message(body) or _looks_like_greeting_only(body) or _looks_like_new_request(body) or service_intro or explicit_name):
         case_id = _get_or_create_case(sender)
         flow = {"stage": "awaiting_service_history", "case_id": case_id,'original_message':body}
@@ -10991,9 +11088,12 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         _save_new_vehicle_states(states)
         await send_whatsapp_text(sender, f'Am notat plăcuțele de frână {LABELS[axle]} la cererea #{flow["request_id"]}. Revenim cu oferta pentru confirmare, după verificarea pieselor și manoperei.', case_id=flow.get('case_id'))
         return True
-    if stage == 'awaiting_registration_document' and incoming_plate and flow.get('returning_customer') is not False:
+    retry_lookup=bool(re.search(r'\b(?:reincearca|incearca din nou|verifica din nou|mai verifica)\b',_intake_plain(body)))
+    changed_lookup_plate=bool(incoming_plate and incoming_plate!=flow.get('last_lookup_registration'))
+    if (stage == 'awaiting_registration_document' and flow.get('returning_customer') is not False
+            and ((incoming_plate and changed_lookup_plate) or (retry_lookup and flow.get('registration')))):
         flow['stage'] = 'awaiting_registration'
-        flow['registration'] = incoming_plate
+        flow['registration'] = incoming_plate or flow['registration']
         states[sender] = flow
         _save_new_vehicle_states(states)
         return await _route_new_vehicle_intake(sender, body)
@@ -11073,29 +11173,33 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         if not plate:
             await send_whatsapp_text(sender, "Spuneți-mi, vă rog, numărul de înmatriculare.")
             return True
+        from intake_identity import lookup_status,document_message
+        flow['last_lookup_registration']=plate
         try:
             vehicle = await _lookup_vehicle_resilient(plate, max_transactions=3)
         except DsmReadOnlyError:
             flow["stage"] = "awaiting_registration_document"
             flow["registration"] = plate
+            flow['dsm_lookup_status']='unavailable'
             states[sender] = flow
             _save_new_vehicle_states(states)
             await send_whatsapp_text(
                 sender,
-                "Pentru a identifica corect mașina, vă rog să trimiteți o fotografie clară a talonului.",
+                document_message(flow),
             )
             return True
-        if not vehicle.get("confirmed"):
+        flow['dsm_lookup_status']=lookup_status(vehicle)
+        if flow['dsm_lookup_status']!='confirmed':
             flow["stage"] = "awaiting_registration_document"
             states[sender] = flow
             _save_new_vehicle_states(states)
             await send_whatsapp_text(
                 sender,
-                "Nu am putut confirma datele mașinii. Pentru acuratețe, vă rog să trimiteți o fotografie clară a talonului.",
+                document_message(flow),
             )
             return True
         supplied_name=flow.get('customer_name')
-        flow.update({"stage": "vehicle_identified", "registration": plate,
+        flow.update({"stage": "vehicle_identified", "registration": plate,'identification_source':'dsm',
                      "dsm_transactions": vehicle.get("transactions") or [],
                      **_vehicle_intake_fields(vehicle)})
         if supplied_name:flow['customer_name']=supplied_name
@@ -11113,7 +11217,9 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         # Imaginea este procesată de fluxul normal de talon.
         if not body.strip():
             return True
-        await send_whatsapp_text(sender,"Am păstrat detaliile transmise. Pentru identificarea mașinii, mai am nevoie de fotografia talonului.")
+        from intake_identity import document_followup
+        attachment=_registration_attachment_for_request(int(flow['request_id'])) if flow.get('request_id') else {}
+        await send_whatsapp_text(sender,document_followup(flow,body,bool(attachment)))
         return True
 
     if stage == 'awaiting_customer_name':
@@ -11224,6 +11330,13 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         return False
 
     if stage == "vehicle_identified":
+        from intake_identity import has_vin,document_message
+        if not has_vin(flow.get('vin')):
+            flow['stage']='awaiting_registration_document'
+            states[sender]=flow
+            _save_new_vehicle_states(states)
+            await send_whatsapp_text(sender,document_message(flow))
+            return True
         _restore_intake_work(flow)
         normalized_body = _normalize_text(body)
         pending_symptom = str(flow.get("pending_symptom") or "").strip()
@@ -11813,6 +11926,9 @@ async def _send_to_agent(
         "Pastreaza firul discutiei din cazul curent. "
         "Nu repeta intrebari la care clientul a raspuns deja si nu uita "
         "datele citite din talon in cadrul aceluiasi caz. "
+        "Numele, modelul si numarul masinii nu confirma singure identificarea. "
+        "Nu spune ca ai identificat masina fara un VIN confirmat de sistem din DSM sau talon. "
+        "Daca fisa DSM exista dar lipsesc datele, explica acest lucru si cere talonul, pastrand datele primite. "
         "Daca clientul spune «parbrizul», «ITP», «revizia», «discurile» "
         "sau continua problema discutata, considera ca vorbeste despre "
         "aceeasi masina din cazul curent, daca nu spune explicit ca este "
@@ -11841,13 +11957,16 @@ async def _send_to_agent(
             (case_id,),
         ).fetchone()
     live_dsm_vehicle = None
+    dsm_lookup_result = None
     if dsm_pending and str(dsm_pending["registration"] or "").strip():
         try:
             dsm_vehicle = await lookup_vehicle_async(dsm_pending["registration"], max_transactions=2)
         except (DsmReadOnlyError, ValueError) as exc:
             print(f"DSM AUTO LOOKUP FAILED: request_id={dsm_pending['id']}, error={exc}")
         else:
-            if dsm_vehicle.get("confirmed"):
+            dsm_lookup_result=dsm_vehicle
+            from intake_identity import lookup_status
+            if lookup_status(dsm_vehicle)=='confirmed':
                 live_dsm_vehicle = dsm_vehicle
                 with sqlite3.connect(DB_PATH) as conn:
                     conn.execute(
@@ -11930,21 +12049,27 @@ async def _send_to_agent(
     # Un numar de inmatriculare fara VIN confirmat nu este suficient
     # pentru compatibilitatea pieselor. Raspunsul se trimite clientului
     # in aceeasi conversatie, fara a astepta un click in Dashboard.
-    supplied_plate = _extract_plate(body)
-    if supplied_plate:
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.row_factory = sqlite3.Row
-            pending_vehicle = conn.execute(
-                "SELECT id,registration,vin FROM service_requests WHERE session_id=? ORDER BY id DESC LIMIT 1",
-                (case_id,),
-            ).fetchone()
-        if (pending_vehicle and not str(pending_vehicle["vin"] or "").strip()
-                and re.sub(r"[^A-Z0-9]", "", str(pending_vehicle["registration"] or "").upper()) == supplied_plate):
-            ai_answer = (
-                f"Am înregistrat cererea pentru {supplied_plate}, dar nu pot confirma automat mașina după acest număr. "
-                "Te rog verifică numărul de înmatriculare sau trimite o poză clară a talonului "
-                "(cu seria de șasiu/VIN), ca să identific corect piesele și să îți trimit oferta."
-            )
+    from intake_identity import has_vin,lookup_status,document_message,claims_vehicle_identified
+    if current_request and not has_vin(current_request['vin']):
+        pending_row=_unconfirmed_case_request(sender,case_id)
+        if pending_row:
+            pending_flow=_pending_identity_flow(pending_row)
+            pending_flow.update(stage='awaiting_registration_document',
+                                last_lookup_registration=pending_flow['registration'],
+                                dsm_lookup_status=lookup_status(dsm_lookup_result) if dsm_lookup_result is not None else 'unavailable')
+            states=_new_vehicle_states()
+            if not states.get(sender) or states[sender].get('case_id')==case_id:
+                states[sender]=pending_flow
+                _save_new_vehicle_states(states)
+            ai_answer=document_message(pending_flow)
+        else:
+            ai_answer=document_message({})
+    elif not live_dsm_vehicle and claims_vehicle_identified(ai_answer):
+        flow=_new_vehicle_states().get(sender) or {}
+        verified=(flow.get('identification_source') in {'dsm','talon'} or flow.get('dsm_lookup_status')=='confirmed')
+        same_vin=not current_request or str(flow.get('vin') or '').upper()==str(current_request['vin'] or '').upper()
+        if flow.get('case_id')!=case_id or not has_vin(flow.get('vin')) or not verified or not same_vin:
+            ai_answer='Am notat datele transmise. Pentru identificarea sigură a mașinii, trimiteți, vă rog, o fotografie clară a talonului.'
 
     print(
         f"ALBATROS AI [{case_id}]: "
@@ -12614,14 +12739,26 @@ async def _remember_talon_vehicle(sender: str, data: dict) -> bool:
     vin=re.sub(r'[^A-Z0-9]','',str(data.get('vin') or '').upper())
     if not valid_vin(vin):
         return False
-    identity={key:data.get(key) for key in ('registration','year','engine_or_variant','power_kw','displacement_cc')}
+    states=_new_vehicle_states()
+    flow=states.get(sender) or {}
+    if not flow:
+        legacy=_unconfirmed_case_request(sender,_active_case_by_sender.get(sender))
+        if legacy:flow=_pending_identity_flow(legacy)
+    try:document_plate=normalize_registration(data.get('registration') or flow.get('registration') or '')
+    except ValueError:return False
+    expected=re.sub(r'[^A-Z0-9]','',str(flow.get('registration') or '').upper())
+    if expected and document_plate!=expected:
+        await send_whatsapp_text(sender,'Numărul din talon diferă de mașina acestei cereri. Consilierul va verifica documentul înainte de asociere.',case_id=flow.get('case_id'))
+        return True
+    identity={key:data.get(key) for key in ('year','engine_or_variant','power_kw','displacement_cc')}
+    identity['registration']=document_plate
     identity.update(vin=vin,vehicle=' '.join(str(data.get(key) or '').strip() for key in ('make','model')).strip(),found=True,confirmed=True,transactions=[],history_complete=False,source='Talon local')
     if not store_vehicle_identity(identity,'Talon local'):
         return False
-    states=_new_vehicle_states()
-    flow=states.get(sender) or {}
     if flow.get('stage')=='request_created':
-        return False
+        row=_unconfirmed_case_request(sender,flow.get('case_id'))
+        if not row:return False
+        flow=_pending_identity_flow(row)
     flow.update({'stage':'vehicle_identified','case_id':flow.get('case_id') or _get_or_create_case(sender),'registration':identity['registration'],'identification_source':'talon','dsm_transactions':[],**_vehicle_intake_fields(identity)})
     flow['require_customer_name']=not bool(flow.get('customer_name'))
     states[sender]=flow

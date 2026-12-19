@@ -1150,14 +1150,14 @@ async def rebuild_dsm_signed_dashboard(request: Request):
 
 
 @app.get('/api/dashboard/master/labour-catalogue-evidence/{request_id}')
-async def labour_catalogue_evidence(request_id: int, request: Request):
+async def labour_catalogue_evidence(request_id: int, request: Request, inspect_vehicle: bool = False):
     _master_access(request)
     row=_request_by_id(request_id)
     if not row:raise HTTPException(404,'Cererea nu există.')
     from labour_vehicle import identity_path
     from labour_catalogue_probe import inspect
     try:
-        return await inspect(row,_offer_result_file(request_id),_autototal_result_file(request_id),identity_path(_tecrmi_result_file(request_id)))
+        return await inspect(row,_offer_result_file(request_id),_autototal_result_file(request_id),identity_path(_tecrmi_result_file(request_id)),inspect_vehicle)
     except Exception:
         raise HTTPException(502,'Dovezile din cataloage nu au putut fi citite.') from None
 

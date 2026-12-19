@@ -13,7 +13,7 @@ def load(path):
 
 
 @browser_operation
-async def inspect(request_row,parts_path,autototal_path,identity_file):
+async def inspect(request_row,parts_path,autototal_path,identity_file,inspect_vehicle=False):
     from playwright.async_api import async_playwright
     ident=int(request_row['id']);vin=str(request_row.get('vin') or '').upper()
     parts=load(parts_path)
@@ -22,8 +22,23 @@ async def inspect(request_row,parts_path,autototal_path,identity_file):
                 parts_identity_confirmed=matching(parts,ident,vin),intercars=[])
     async with async_playwright() as p:
         browser=await p.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
-        for context in browser.contexts:
-            for page in context.pages:
+        contexts=list(browser.contexts);isolated=None
+        if inspect_vehicle and str(result.get('tecdoc_type_id') or '').isdigit():
+            isolated=await browser.new_context(storage_state=await browser.contexts[0].storage_state())
+            page=await isolated.new_page()
+            async def readonly(route):
+                path=urlsplit(route.request.url).path.lower()
+                if route.request.method not in {'GET','HEAD','OPTIONS'}:
+                    result.setdefault('blocked_non_read_requests',[]).append(dict(method=route.request.method,path=path))
+                    await route.abort();return
+                await route.continue_()
+            await page.route('**/*',readonly)
+            await page.goto('https://ro.e-cat.intercars.eu/ro/vehicle/CAR_'+str(result['tecdoc_type_id'])+'?vin='+vin+'&vinProvider=BTR5',wait_until='domcontentloaded',timeout=30000)
+            await page.wait_for_timeout(2000)
+            contexts=[isolated]
+        try:
+          for context in contexts:
+            for page in list(context.pages):
                 if page.is_closed() or urlsplit(page.url).hostname!='ro.e-cat.intercars.eu':continue
                 parsed=urlsplit(page.url)
                 row=dict(path=parsed.path,vin_matches=parse_qs(parsed.query).get('vin',[''])[0].upper()==vin,
@@ -31,4 +46,6 @@ async def inspect(request_row,parts_path,autototal_path,identity_file):
                 row['links']=await page.locator('a,button,[role=button]').evaluate_all("""nodes=>nodes.map(e=>({text:(e.innerText||e.title||'').trim().slice(0,100),path:e.href?new URL(e.href,location.href).pathname:'',class:String(e.className)})).filter(e=>/haynes|timpi|repair|repara|tehnic|maintenance/i.test(e.text+' '+e.path+' '+e.class)).slice(0,40)""")
                 row['time_rows']=await page.locator('body').evaluate(r"""b=>b.innerText.split('\n').map(s=>s.trim()).filter(s=>s.length<300&&/(?:\+\s*\d+[,.]\d+|\d+[,.]\d+\s*h\b)/i.test(s)).slice(0,30)""")
                 result['intercars'].append(row)
+        finally:
+            if isolated:await isolated.close()
     return result

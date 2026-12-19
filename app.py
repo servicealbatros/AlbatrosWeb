@@ -3984,13 +3984,15 @@ def requests():
     from dsm_accepted_offers import reconcile_existing_bookings
     reconcile_existing_bookings(DB_PATH)
     archived_ids = _archive_ids()
-    rows = list_requests(include_dsm_accepted=True,exclude_archived=True)
+    # Old unresolved requests must not disappear behind the default 50-row limit.
+    rows = list_requests(limit=-1,include_dsm_accepted=True,exclude_archived=True)
     rows = [row for row in rows if int(row["id"]) not in archived_ids]
     from request_revisions import metadata as revision_metadata
     revision_links=revision_metadata(DB_PATH)
     from dsm_offer_queue import projections,decorate,queue_dates,membership
     queue_progress=projections(DB_PATH)
     native_dates,sent_dates,document_bindings=queue_dates(DB_PATH)
+    from request_urgency import decorate as urgency
     locally_sent={int(r['request_id']) for r in _load_last_sent_offers().values()
                   if str(r.get('request_id') or '').isdigit()}
 
@@ -4049,6 +4051,7 @@ def requests():
         item=membership(item,imported_offer if item.get('source')=='dsm_accepted_offer' else None,
                         queue_progress.get(int(req_id)),native_dates.get(int(req_id)),sent_dates.get(int(req_id)),
                         binding=document_bindings.get(int(req_id)))
+        item=urgency(item,sent=int(req_id) in locally_sent or bool(sent_dates.get(int(req_id))))
         result.append(item)
 
     if status_map_changed:

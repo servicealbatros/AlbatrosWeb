@@ -1149,6 +1149,19 @@ async def rebuild_dsm_signed_dashboard(request: Request):
     return result
 
 
+@app.get('/api/dashboard/master/labour-catalogue-evidence/{request_id}')
+async def labour_catalogue_evidence(request_id: int, request: Request):
+    _master_access(request)
+    row=_request_by_id(request_id)
+    if not row:raise HTTPException(404,'Cererea nu există.')
+    from labour_vehicle import identity_path
+    from labour_catalogue_probe import inspect
+    try:
+        return await inspect(row,_offer_result_file(request_id),_autototal_result_file(request_id),identity_path(_tecrmi_result_file(request_id)))
+    except Exception:
+        raise HTTPException(502,'Dovezile din cataloage nu au putut fi citite.') from None
+
+
 @app.get('/api/dashboard/master/provider-tabs')
 async def master_provider_tabs(request: Request):
     """Read the owned worker browser without navigating or closing any tab."""
@@ -4558,7 +4571,7 @@ body{{font-family:Arial;background:#f4f6f8;color:#18212b;margin:0}}.wrap{{width:
 # ---------------------------------------------------------
 
 @app.post("/api/requests/{request_id}/technician-start")
-def request_technician_start(request_id: int, live_catalogues: bool = False, standalone: bool | None = None):
+def request_technician_start(request_id: int, live_catalogues: bool = False, standalone: bool | None = None, query: str | None = None):
     try:
         POLICY.require_robot(Action.SEARCH_LABOUR)
     except SecurityViolation as exc:
@@ -4570,7 +4583,7 @@ def request_technician_start(request_id: int, live_catalogues: bool = False, sta
     _require_brake_axle(request_row)
     vin = str(request_row.get("vin") or "").strip()
     symptom = str(
-        request_row.get("symptom")
+        query or request_row.get("symptom")
         or request_row.get("request")
         or request_row.get("solicitare")
         or request_row.get("problem")
@@ -4729,6 +4742,14 @@ def request_technician_result(request_id: int):
     if not request_row:
         raise HTTPException(status_code=404, detail="Cererea nu a fost gasita.")
     return _load_technician_result(request_id)
+
+
+@app.get('/api/requests/{request_id}/search-status')
+def request_search_status(request_id: int, mode: str = 'parts_and_labour'):
+    if not _request_by_id(request_id):raise HTTPException(404,'Cererea nu există.')
+    if mode not in {'parts_and_labour','labour_only'}:raise HTTPException(422,'Tip de căutare invalid.')
+    from offer_search_status import build
+    return build(_load_request_offer_result(request_id),_load_technician_result(request_id),mode)
 
 
 
@@ -6231,8 +6252,9 @@ def request_offer_start(request_id: int, data: OfferSearchInput | None = None, l
     # One dashboard action owns the complete pipeline.  This prevents a
     # restarted parts job from silently retaining old Haynes/TecRMI files.
     try:
-        labour_result = (request_technician_start(request_id, live_catalogues=True)
-                         if live_catalogues else request_technician_start(request_id))
+        labour_result = (request_technician_start(request_id, live_catalogues=True, query=data.query if data else None)
+                         if live_catalogues else request_technician_start(request_id, query=data.query)
+                         if data and data.query else request_technician_start(request_id))
     except HTTPException as exc:
         labour_result = {
             "ok": False,
@@ -6335,12 +6357,13 @@ def request_search_comparison(request_id: int):
 
 
 @app.post("/api/requests/{request_id}/labour-only-start")
-def request_labour_only_start(request_id: int):
+def request_labour_only_start(request_id: int, data: OfferSearchInput | None = None):
     """Start HaynesPro and TecRMI without creating or starting a parts job."""
     request_row = _request_by_id(request_id)
     if not request_row:
         raise HTTPException(status_code=404, detail="Cererea nu a fost găsită.")
-    result = request_technician_start(request_id, standalone=True)
+    result = (request_technician_start(request_id, standalone=True, query=data.query)
+              if data and data.query else request_technician_start(request_id, standalone=True))
     return {
         "ok": bool(result.get("ok", True)),
         "request_id": request_id,
@@ -6725,7 +6748,8 @@ def request_unified_offer_page(request_id: int):
     from timing_chain_policy import default_checklist, chain_replacement
     from transmission_service_policy import engine_service_requested, drivetrain_operations
     drivetrain_only = bool(drivetrain_operations(request_row.get('symptom'))) and not engine_service_requested(request_row.get('symptom'))
-    engine_oil_panel_style = 'display:none' if drivetrain_only else ''
+    engine_oil_visible=engine_service_requested(request_row.get('symptom')) or any(draft.get(k) for k in ('oil_product_name','oil_liters','oil_unit_price_ron'))
+    engine_oil_panel_style = '' if engine_oil_visible else 'display:none'
     parts_checklist_html = render_lines(draft.get('parts_checklist') or default_checklist(request_row.get('symptom')), engine_oil_separate=not drivetrain_only)
     internal_consumables_html = render_internal_materials(draft.get('internal_consumables') or [])
     history_job = next((row for row in _load_robot_jobs()
@@ -6983,11 +7007,11 @@ def request_unified_offer_page(request_id: int):
         <div class="warn">
           <b>Necesită verificare de consilier</b>
           <ul>{warnings_html}</ul>
-          <div>Oferta poate fi continuată și editată manual; robotul nu mai blochează fluxul.</div>
+          <div>Confirmă mașina și datele marcate înainte de a aproba oferta.</div>
         </div>
         """
     else:
-        warning_html = '<div class="okbox"><b>Automatizarea nu raportează câmpuri nesigure.</b></div>'
+        warning_html = ''
 
     resolved_time_rows = tech.get("resolved_operations") or []
     editable_time_rows = draft.get("labour_operations") or [
@@ -7217,6 +7241,7 @@ button:disabled{{cursor:wait;opacity:.72}}
 .blue{{background:#2563eb;color:#fff}} .purple{{background:#7c3aed;color:#fff}}
 .green{{background:#16a34a;color:#fff}} .gray{{background:#475569;color:#fff}} .small{{padding:7px 10px}}
 .searching-button{{background:#f59e0b;color:#111827;box-shadow:0 0 0 4px #fde68a}}
+.search-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}}.search-head h2{{margin:0}}.search-note{{color:#64748b;font-size:14px;margin:10px 0}}.search-feedback{{padding:14px;line-height:1.55;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;margin-top:14px}}.search-feedback[data-tone="error"]{{border-color:#fdba74;background:#fff7ed}}.search-feedback[data-tone="success"]{{border-color:#86efac;background:#ecfdf5}}.search-feedback button{{margin-top:10px}}details.compact-section>summary{{font-size:18px;font-weight:700;cursor:pointer}}details.compact-section[open]>summary{{margin-bottom:14px}}
 table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;border-bottom:1px solid #e5e7eb;text-align:left}} th{{background:#111827;color:#fff}}
 .selected-product td{{background:#dcfce7;border-top:2px solid #22c55e;border-bottom:2px solid #22c55e}}
 .selected-button{{background:#15803d;color:#fff;box-shadow:0 0 0 3px #bbf7d0}}
@@ -7244,7 +7269,7 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
   <div class="top">
     <div>
       <h1 style="margin:0">Ofertă editabilă #{request_id}</h1>
-      <div style="color:#64748b">Robotul completează ce poate. Consilierul verifică și completează ce lipsește.</div>
+      <div style="color:#64748b">Verifică rezultatele și pregătește oferta pentru client.</div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="back" href="/conversatie/{request_id}" target="_blank" rel="noopener noreferrer" style="background:#176c45">Conversație WhatsApp</a><a class="back" href="/cereri">Înapoi la Centrala Cereri</a></div>
   </div>
@@ -7258,28 +7283,21 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
     {warning_html}
   </div>
 
-  <div class="card">
-    <h2 style="margin-top:0">Automatizare</h2>
-    <label for="search_query">Piesele de căutat în aceeași ofertă</label>
+  <section class="card" id="offer-search" data-request-id="{request_id}">
+    <div class="search-head"><h2>Pregătește oferta</h2><a href="/conversatie/{request_id}" target="_blank" rel="noopener noreferrer">Conversație WhatsApp ↗</a></div>
+    <p class="search-note">Caută doar timpii de manoperă sau pregătește oferta cu piese și manoperă.</p>
+    <label for="search_query">Lucrarea și piesele solicitate</label>
     <input id="search_query" style="width:100%;padding:10px;margin:8px 0 12px" value="{_escape_html(search_query)}">
     <div class="actions">
       <button id="all_search_btn" class="{search_button_class}" onclick="startAllSearches()"{' disabled' if search_active else ''}>{search_button_text}</button>
-      <button id="labour_only_btn" class="purple" onclick="startLabourOnly()">Ofertare timpi Haynes + TecRMI</button>
-      <button class="green" id="crawler_search_btn" onclick="startCrawler()">Căutare crawler — piese (test)</button>
-      <button class="gray" onclick="loadSearchComparison()">Compară worker / crawler</button>
-      <a href="/api/requests/{request_id}/catalogue-sources" target="_blank" rel="noopener">Rezultate separate pe surse</a>
-      <button class="gray" onclick="location.reload()">Reîncarcă rezultate</button>
+      <button id="labour_only_btn" class="purple" onclick="startLabourOnly()">Ofertare timpi</button>
     </div>
-    <div class="muted" style="margin-top:12px">
-      <b>Ofertare timpi Haynes + TecRMI</b> pornește exclusiv căutarea timpilor în HaynesPro și TecRMI.
-      Nu pornește AutoTotal/Inter Cars pentru piese și nu adaugă piese în ofertă.
-    </div>
-    <div id="all_search_status" class="muted" style="display:{search_status_display};margin-top:12px" aria-live="polite">{search_status_initial if search_active or search_finished else ''}</div>
-    <div id="search_comparison" class="muted" style="margin-top:12px;display:none" aria-live="polite"></div>
-  </div>
+    <div id="all_search_status" class="search-feedback" role="status" aria-live="polite">Se verifică starea căutării…</div>
+    <details style="margin-top:10px"><summary>Sursele rezultatelor</summary><p>Timpii provin din Haynes prin Inter Cars și TecRMI prin AutoTotal. Consilierul verifică rezultatele înainte de trimitere.</p><a href="/api/requests/{request_id}/catalogue-sources" target="_blank" rel="noopener">Vezi rezultatele pe surse ↗</a></details>
+  </section>
 
-  <div class="card">
-    <h2 style="margin-top:0">Identificare vehicul</h2>
+  <details class="card compact-section"{' open' if identity_review.get('status') not in {None,'ready','confirmed'} or warning_items else ''}>
+    <summary>Identificare vehicul</summary>
     <div class="formgrid">
       <div class="field"><label>Marcă</label><input id="vehicle_make" value="{_escape_html(vehicle_edit.get('make') or '')}"></div>
       <div class="field"><label>Model</label><input id="vehicle_model" value="{_escape_html(vehicle_edit.get('model') or '')}"></div>
@@ -7295,18 +7313,18 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
     </div>
     <div id="vehicle_status" class="muted" style="display:none;margin-top:12px" aria-live="polite"></div>
     {talon_html}
-  </div>
+  </details>
 
   <div class="card">
     <h2 style="margin-top:0">Rezultate piese</h2>
     {parts_checklist_html}
     {internal_consumables_html}
-    {autototal_status_html}
+    <details><summary>Detalii furnizori</summary>{autototal_status_html}</details>
     {partial_notice}
     {products_html}
     <div class="selection-box"><h3 style="margin:0 0 8px">Piese selectate pentru ofertă</h3>{selected_summary_html}</div>
-    <div class="oilbox" id="manual_parts" style="margin-top:14px;background:#f5f3ff;border-color:#7c3aed;scroll-margin-top:24px">
-      <h3 style="margin:0 0 6px">Adaugă piese manual în ofertă</h3>
+    <details class="oilbox compact-section" id="manual_parts" style="margin-top:14px;background:#f5f3ff;border-color:#7c3aed;scroll-margin-top:24px">
+      <summary>Adaugă o piesă în ofertă</summary>
       <div style="margin-bottom:12px"><small>Folosește această secțiune când robotul nu găsește sigur piesa. Codul trebuie verificat de consilier înainte de adăugare.</small></div>
       <div class="formgrid">
         <div class="field"><label for="manual_code">Cod piesă</label><input id="manual_code" placeholder="Cod producător / furnizor"></div>
@@ -7316,7 +7334,7 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
       <div class="formgrid" style="margin-top:12px"><div class="field"><label for="manual_price">Preț unitar (RON)</label><input id="manual_price" type="number" min="0" max="1000000" step="0.01" placeholder="Ex.: 125.50" oninput="updateManualPartTotal()"></div><div class="field"><label>Total piesă</label><output id="manual_total" style="padding:12px;font-weight:700" aria-live="polite">—</output></div></div>
       <div class="actions"><button id="manual_add" type="button" class="purple" onclick="addManualPart()">Adaugă în ofertă</button></div>
       <div id="manual_part_status" class="muted" style="display:none;margin-top:10px" aria-live="polite"></div>
-    </div>
+    </details>
   </div>
 
   <div class="card">
@@ -7452,19 +7470,8 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
   </div>
 </div>
 
+<script src="/static/offer_search.js" defer></script>
 <script>
-async function startCrawler(){{
- const b=document.getElementById('crawler_search_btn'); b.disabled=true;
- try{{const r=await fetch('/api/requests/{request_id}/crawler-start',{{method:'POST',headers:{{'X-Human-Action':'start-crawler'}}}});const d=await r.json();if(!r.ok)throw Error(d.detail||'Crawlerul nu a pornit.');await loadSearchComparison();}}catch(e){{await window.AlbatrosAI.notify(e.message);}}finally{{b.disabled=false;}}
-}}
-async function loadSearchComparison(){{
- const box=document.getElementById('search_comparison');box.style.display='block';box.replaceChildren();
- const r=await fetch('/api/requests/{request_id}/search-comparison',{{cache:'no-store'}});if(!r.ok){{box.textContent='Nu pot citi comparația.';return;}}const d=await r.json();
- const title=document.createElement('h3');title.textContent='Worker / crawler — rezultate separate';box.append(title);
- for(const [name,x] of [['Worker',d.worker],['Crawler',d.crawler]]){{const p=document.createElement('p');p.textContent=name+': '+(x.status||'necunoscut')+' · '+(x.found_kinds?.length||0)+' tipuri de piese · '+(x.priced_products||0)+' prețuri confirmate'+(x.elapsed_seconds!=null?' · '+x.elapsed_seconds+' secunde':' · durata rulării nu a fost înregistrată pentru acest rezultat');box.append(p);if(x.missing_kinds?.length){{const missing=document.createElement('div');missing.textContent='Lipsesc: '+x.missing_kinds.join(', ');box.append(missing);}}for(const [source,result]of Object.entries(x.sources||{{}})){{if(result.error){{const err=document.createElement('p');err.style.color='#b91c1c';err.textContent=source+': '+result.error;box.append(err);}}}}}}
- const note=document.createElement('p');note.textContent=d.labour_comparison+' Acuratețea trebuie verificată; rezultatele crawlerului nu modifică oferta.';box.append(note);
- if(d.crawler?.status==='running')setTimeout(loadSearchComparison,5000);
-}}
 function n(id){{
   const x=parseFloat(document.getElementById(id).value);
   return Number.isFinite(x)?x:0;
@@ -7572,48 +7579,6 @@ document.getElementById("additional_hours").addEventListener("input",recalcLabou
 [...document.querySelectorAll(".labour-operation-hours")].forEach(input=>input.addEventListener("input",recalcLabour));
 updateTotal();
 
-async function startAllSearches(liveCatalogues=false){{
-  const btn=document.getElementById("all_search_btn");
-  const status=document.getElementById("all_search_status");
-  btn.disabled=true; btn.className="searching-button"; btn.textContent="AutoTotal și Inter Cars identifică mașina…";
-  status.style.display="block";
-  status.innerHTML="⏳ AutoTotal: decodare și ofertare independentă.<br>⏳ Inter Cars: decodare și ofertare independentă.<br>⏳ Timpi: caută după prima identificare completă.";
-  const query=document.getElementById("search_query").value;
-  const parts=await fetch("/api/requests/{request_id}/offer-start"+(liveCatalogues?"?live_catalogues=true":""),{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{query}})}});
-  const partData=await parts.json();
-  if(!parts.ok||partData.ok===false){{
-    btn.disabled=false;btn.className="blue";btn.textContent="Reîncearcă pornirea căutării";
-    status.innerHTML="❌ "+(partData.detail||partData.message||"Căutarea nu a pornit.");return;
-  }}
-  const techData=partData.labour||{{}};
-  const messages=[];
-  messages.push("✅ AutoTotal decodează și ofertează independent");
-  messages.push("✅ Inter Cars decodează și ofertează independent");
-  messages.push(techData.ok!==false?"⏳ Haynes/TecRMI așteaptă identificarea":"❌ Timpi: "+(techData.detail||techData.message||"eroare"));
-  status.innerHTML=messages.join("<br>");
-  btn.textContent="Căutare pornită — în lucru…";
-  setTimeout(()=>window.AlbatrosAI.whenIdle().then(()=>location.reload()),3500);
-}}
-async function startLabourOnly(){{
-  const btn=document.getElementById("labour_only_btn");
-  const status=document.getElementById("all_search_status");
-  btn.disabled=true;
-  btn.textContent="Haynes și TecRMI caută timpii…";
-  status.style.display="block";
-  status.innerHTML="⏳ Se caută numai manopera în HaynesPro și TecRMI.<br>✅ Căutarea pieselor rămâne oprită.";
-  try {{
-    const response=await fetch("/api/requests/{request_id}/labour-only-start",{{method:"POST"}});
-    const data=await response.json();
-    if(!response.ok||data.ok===false) throw new Error(data.detail||data.message||data.labour?.message||"Căutarea nu a pornit.");
-    status.innerHTML="✅ Modul doar manoperă a pornit.<br>⏳ TecRMI identifică vehiculul și caută timpii; Haynes este rezervă.<br>✅ Nu a fost pornită nicio căutare de piese.";
-    btn.textContent="Manoperă pornită — în lucru…";
-    setTimeout(()=>window.AlbatrosAI.whenIdle().then(()=>location.reload()),3500);
-  }} catch(error) {{
-    btn.disabled=false;
-    btn.textContent="Reîncearcă doar manopera";
-    status.innerHTML="❌ "+error.message;
-  }}
-}}
 function toggleVariantGroup(groupClass,button){{
   const rows=[...document.querySelectorAll("."+groupClass)];
   const opening=rows.some(row=>row.style.display==="none");
@@ -8094,6 +8059,12 @@ def _with_dashboard_live_refresh(html: str) -> str:
 def dashboard_live_refresh_script():
     return FileResponse(BASE / "static" / "live_refresh.js", media_type="application/javascript",
                         headers={"Cache-Control": "no-cache"})
+
+
+@app.get('/static/offer_search.js')
+def offer_search_script():
+    return FileResponse(BASE/'static'/'offer_search.js',media_type='application/javascript',
+                        headers={'Cache-Control':'no-cache'})
 
 
 @app.get("/api/scheduler/data")

@@ -1,4 +1,4 @@
-"""Explicit advisor association of an intake with an existing closed DSM order.
+"""Explicit advisor association of an intake with an existing closed DSM document.
 
 DSM is read-only. Only the selected local request is linked and archived;
 neither matching a plate alone nor an advance invoice closes a request.
@@ -9,7 +9,7 @@ import re
 
 from dsm_accepted_offers import connection
 from dsm_offer_queue import document_date
-from dsm_request_lifecycle import LOCK, CLOSED, bindings, fingerprint, terminal_evidence, apply_proof, vin
+from dsm_request_lifecycle import LOCK, CLOSED, CANCELLED, bindings, fingerprint, terminal_evidence, apply_proof, vin
 from mechanic_schedule_clock import local_time
 from request_archive_policy import TERMINAL, status
 
@@ -45,9 +45,11 @@ def _date(ref):
 
 def plan(row, ident, refs, payload):
     h = payload.get('transaction') or {}
+    kind = str(h.get('transaction_head__type'))
     plate = lambda value: re.sub('[^A-Z0-9]', '', str(value or '').upper())
-    if (str(h.get('transaction_head__id')) != ident or str(h.get('transaction_head__type')) != '2'
-            or not re.fullmatch(r'PHDEV-\d+', str(h.get('transaction_head__code') or ''))):
+    code_pattern = r'PHDEV-\d+' if kind == '2' else r'OFERTA-\d+'
+    if (str(h.get('transaction_head__id')) != ident or kind not in {'1', '2'}
+            or not re.fullmatch(code_pattern, str(h.get('transaction_head__code') or ''))):
         raise ValueError('Documentul selectat nu este devizul DSM cerut.')
     expected = vin(row.get('vin'))
     if (not expected or vin(h.get('car_body_series')) != expected
@@ -56,11 +58,12 @@ def plan(row, ident, refs, payload):
     car = str(h.get('car_id') or '')
     if not car.isdigit() or int(car) <= 1:
         raise ValueError('Identitatea internă DSM nu este confirmată.')
-    if h.get('transaction_head__status') not in CLOSED:
+    state = h.get('transaction_head__status')
+    if not (kind == '2' and state in CLOSED or kind == '1' and state in CANCELLED):
         raise ValueError('Devizul nu este închis sau facturat. O factură de avans nu închide lucrarea.')
     indexed = {str(r.get('transaction_id') or r.get('id') or ''): r for r in refs}
     ref = indexed.get(ident) or {}
-    if str(ref.get('transaction_type')) != '2':
+    if str(ref.get('transaction_type')) != kind:
         raise ValueError('Devizul nu apare în istoricul actual al mașinii.')
     invoices = []
     for child in payload.get('transaction_head_childs') or []:
@@ -86,6 +89,7 @@ def plan(row, ident, refs, payload):
         raise ValueError('Nu există o dată de deviz sau factură ulterioară înregistrării cererii.')
     return dict(request_id=row['id'], request_created_at=row['created_at'], request_operations=row.get('symptom'),
                 document_id=ident, document_code=h['transaction_head__code'], document_status=h['transaction_head__status'],
+                document_type=kind, resolved_status='anulat' if kind == '1' else 'rezolvat',
                 document_date=stamp, parent_offer_code=h.get('parent_transaction_code'),
                 description=h.get('transaction_head__description') or '', labors=payload.get('labors') or [],
                 invoices=invoices, identity_verified=True, requires_same_work_confirmation=True)
@@ -104,7 +108,7 @@ async def reconcile(db, request_id, document_id, *, apply=False, expected_plan_h
             current = bindings(conn, request_id)
             if status(row['status']) in TERMINAL:
                 raise ValueError('Cererea este deja închisă sau programată; nu este modificată.')
-            if current and any(r['document_id'] != ident or r['document_type'] != '2' for r in current):
+            if current and any(r['document_id'] != ident for r in current):
                 raise ValueError('Cererea are deja alt document DSM asociat.')
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'request_archive' in tables and conn.execute('SELECT 1 FROM request_archive WHERE request_id=?', (request_id,)).fetchone():
@@ -127,8 +131,10 @@ async def reconcile(db, request_id, document_id, *, apply=False, expected_plan_h
                 raise ValueError('Cererea s-a schimbat în timpul verificării.')
             conn.execute('''CREATE TABLE IF NOT EXISTS dsm_request_document_links(
                 request_id INTEGER PRIMARY KEY,document_id TEXT NOT NULL,payload_json TEXT NOT NULL,verified_at TEXT NOT NULL)''')
-            link = dict(document_code=proposal['document_code'], document_type='2', vin=vin(row['vin']),
-                        dsm_car_id=str(payload['transaction']['car_id']), binding_basis='advisor_verified_request_and_native_work_order')
+            basis = ('advisor_verified_request_and_native_work_order' if proposal['document_type'] == '2'
+                     else 'advisor_verified_request_and_cancelled_quote')
+            link = dict(document_code=proposal['document_code'], document_type=proposal['document_type'], vin=vin(row['vin']),
+                        dsm_car_id=str(payload['transaction']['car_id']), binding_basis=basis)
             conn.execute('INSERT OR REPLACE INTO dsm_request_document_links VALUES(?,?,?,?)',
                          (request_id, ident, json.dumps(link), datetime.now(timezone.utc).isoformat()))
             binding = next(iter(bindings(conn, request_id)), None)
@@ -138,5 +144,5 @@ async def reconcile(db, request_id, document_id, *, apply=False, expected_plan_h
             evidence['advisor_association'] = proposal
             if not apply_proof(conn, binding, evidence):
                 raise ValueError('Legătura cererii s-a schimbat; corecția a fost oprită.')
-        result.update(applied=True, changed_request_ids=[request_id], status='rezolvat')
+        result.update(applied=True, changed_request_ids=[request_id], status=proposal['resolved_status'])
         return result

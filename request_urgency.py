@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from request_archive_policy import TERMINAL, status
 
 HOURS = 48
-PROGRESSED = TERMINAL | {'acceptat', 'accepted', 'deviz_deschis', 'deviz_de_verificat',
+PROGRESSED = TERMINAL | {'ofertat', 'acceptat', 'accepted', 'deviz_deschis', 'deviz_de_verificat',
                          'oferta_anterioara_devizului', 'billed', 'facturat', 'closed', 'inchis', 'arhivat'}
 
 

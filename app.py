@@ -1096,7 +1096,7 @@ async def resolve_request_from_native_order(request_id: int, request: Request):
     except Exception:
         raise HTTPException(502, 'Devizul DSM nu a putut fi verificat complet. Cererea a fost păstrată.') from None
     if result.get('changed_request_ids'):
-        REQUEST_STATUS[request_id] = 'rezolvat'
+        REQUEST_STATUS[request_id] = result['status']
         save_request_status()
     return result
 

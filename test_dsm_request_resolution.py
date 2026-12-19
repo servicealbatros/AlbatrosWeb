@@ -80,6 +80,28 @@ class RequestResolutionTests(unittest.IsolatedAsyncioTestCase):
             await self.run_check()
         self.assertEqual(self.state(), 'nou')
 
+    async def test_lost_sale_quote_archives_as_cancelled_never_as_finished_work(self):
+        self.payload['transaction'].update(transaction_head__type='1', transaction_head__code='OFERTA-200',
+                                           transaction_head__status='lost_sale')
+        self.refs[0]['transaction_type'] = '1'
+        preview = await self.run_check()
+        self.assertEqual(preview['resolved_status'], 'anulat')
+        result = await self.run_check(apply=True, expected_plan_hash=preview['plan_hash'], confirm_same_work=True)
+        self.assertEqual(result['status'], 'anulat')
+        self.assertEqual(self.state(), 'anulat')
+        with connection(self.db) as c:
+            self.assertEqual(c.execute('SELECT status FROM service_requests WHERE id=169').fetchone()[0], 'nou')
+            self.assertEqual(c.execute('SELECT status FROM scheduler_appointments WHERE id=1').fetchone()[0], 'programat')
+
+    async def test_unsigned_or_completed_quote_alone_never_closes_work(self):
+        self.payload['transaction'].update(transaction_head__type='1', transaction_head__code='OFERTA-200')
+        self.refs[0]['transaction_type'] = '1'
+        for state in ('working', 'completed'):
+            self.payload['transaction']['transaction_head__status'] = state
+            with self.assertRaises(ValueError):
+                await self.run_check()
+        self.assertEqual(self.state(), 'nou')
+
     async def test_quote_or_wrong_native_document_cannot_close_request(self):
         for key, value in (('transaction_head__type', '1'), ('transaction_head__id', '999'),
                            ('transaction_head__code', 'PHDEV-OTHER'), ('car_id', '1'), ('car_auto_number', 'B169TST')):

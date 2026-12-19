@@ -21,8 +21,8 @@ class RequestUrgencyTests(unittest.TestCase):
         self.assertEqual(late['quote_due_at'], '2026-11-05T06:45:25+00:00')
         self.assertEqual(self.row['desktop_status'], 'asteptare')
 
-    def test_saved_draft_search_results_and_manual_offered_label_do_not_prove_send(self):
-        for state in ('nou', 'urgent', 'asteptare', 'ofertat'):
+    def test_saved_draft_and_search_results_do_not_complete_offering(self):
+        for state in ('nou', 'urgent', 'asteptare'):
             row = {**self.row, 'status': state, 'desktop_status': state,
                    'offer_draft_saved': True, 'offer_status': 'ready'}
             self.assertTrue(decorate(row, now=self.created+timedelta(days=3))['quote_overdue'])
@@ -35,7 +35,7 @@ class RequestUrgencyTests(unittest.TestCase):
         self.assertEqual(sent['desktop_status'], 'ofertat')
 
     def test_accepted_scheduled_closed_billed_and_archived_never_escalate(self):
-        for state in ('acceptat', 'programat', 'rezolvat', 'anulat', 'finalizat', 'facturat', 'closed', 'arhivat'):
+        for state in ('ofertat', 'acceptat', 'programat', 'rezolvat', 'anulat', 'finalizat', 'facturat', 'closed', 'arhivat'):
             for key in ('status', 'desktop_status'):
                 with self.subTest(state=state, key=key):
                     result = decorate({**self.row, key: state}, now=self.created+timedelta(days=100))

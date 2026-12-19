@@ -190,5 +190,19 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('clarifică împreună cu consilierul',row['symptom'])
         self.assertNotIn('combustibil',row['symptom'])
 
+    async def test_name_already_supplied_with_work_is_not_requested_again(self):
+        self.vehicle.pop('customer_name')
+        await self.say('Ma numesc Client Exemplu, doresc schimb termostat si antigel')
+        await self.say('Da');await self.say(PLATE)
+        row,=self.requests()
+        self.assertEqual(row['customer_name'],'Client Exemplu')
+        self.assertFalse(any('ce nume' in r.lower() for r in self.replies()))
+
+    async def test_plate_name_and_work_together_do_not_require_repeating_name(self):
+        self.vehicle.pop('customer_name')
+        await self.say(PLATE+' Client Exemplu schimb termostat')
+        row,=self.requests()
+        self.assertEqual(row['customer_name'],'Client Exemplu')
+
 
 if __name__=='__main__':unittest.main()

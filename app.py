@@ -10713,7 +10713,10 @@ def _intake_history_answer(body):
 
 
 def _intake_contact_name(body):
-    text = re.sub(r'\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b',' ',str(body),flags=re.I)
+    explicit=re.search(r'\b(?:m[aă]\s+numesc|numele(?:\s+meu)?\s*(?:este|e|:))\s*([^,.;!?\n]+)',str(body),re.I)
+    text = explicit.group(1) if explicit else re.sub(r'\b[A-Za-z]{1,2}[ \t-]*\d{2,3}[ \t-]*[A-Za-z]{3}\b',' ',str(body),flags=re.I)
+    if explicit or _extract_plate(body):
+        text=re.split(r'\b(?:schimb\w*|inlocu\w*|revizie|termostat|antigel|vreau|doresc|pentru|si|și)\b',text,maxsplit=1,flags=re.I)[0].strip(' ,;')
     text = re.sub(r'^(?:numele(?: meu)?(?: este)?|ma numesc|mă numesc|sunt)\s*[:,-]?\s*','',text.strip(),flags=re.I).strip(' ,.;')
     if _has_concrete_work_request(text) or _looks_like_scheduling_message(text):return ''
     if re.search(r'\b(?:salut|buna|da|nu|sigur|service|mecanica|meniu|optiuni|mai sus|am spus|am scris)\b',_intake_plain(text)):return ''
@@ -10836,6 +10839,7 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
     states = _new_vehicle_states()
     flow = states.get(sender) or {}
     normalized = _normalize_text(body)
+    explicit_name=(_intake_contact_name(body) if re.search(r'\b(?:m[aă]\s+numesc|numele(?:\s+meu)?\s*(?:este|e|:))',body,re.I) else '')
 
     incoming_plate = _extract_plate(body)
     different_plate=bool(incoming_plate and flow.get('registration') and incoming_plate!=flow['registration']
@@ -10877,9 +10881,10 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         return True
 
     service_intro=bool(re.search(r'\b(?:vreau|doresc|as dori|as vrea).{0,35}\b(?:oferta|pret|service)\b',_intake_plain(body)))
-    if not flow and (_has_concrete_work_request(body) or _looks_like_scheduling_message(body) or _looks_like_greeting_only(body) or _looks_like_new_request(body) or service_intro):
+    if not flow and (_has_concrete_work_request(body) or _looks_like_scheduling_message(body) or _looks_like_greeting_only(body) or _looks_like_new_request(body) or service_intro or explicit_name):
         case_id = _get_or_create_case(sender)
         flow = {"stage": "awaiting_service_history", "case_id": case_id,'original_message':body}
+        if explicit_name:flow['customer_name']=explicit_name
         _remember_pending_work(flow, body)
         states[sender] = flow
         _save_new_vehicle_states(states)
@@ -10892,6 +10897,7 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
 
     stage = flow.get("stage")
     if stage in {'awaiting_service_history','awaiting_registration','awaiting_registration_document'}:
+        if explicit_name and not flow.get('customer_name'):flow['customer_name']=explicit_name
         _remember_pending_work(flow,body)
         if incoming_plate:
             flow['registration']=incoming_plate
@@ -11203,7 +11209,8 @@ async def _route_new_vehicle_intake(sender: str, body: str) -> bool:
         ]
         symptom = " ".join(symptom_lines).strip() or body.strip()
         original=str(flow.get('original_message') or '').strip()
-        if original and not _looks_like_greeting_only(original) and _normalize_text(original) not in _normalize_text(symptom):
+        if (original and (_has_concrete_work_request(original) or _looks_like_scheduling_message(original) or _looks_like_new_request(original))
+                and _normalize_text(original) not in _normalize_text(symptom)):
             symptom=original+'; '+symptom
         category = ("TINICHIGERIE–VOPSITORIE" if scheduler_department_for_operations(symptom) == 'tinichigerie_vopsitorie'
                     else "ÎNTREȚINERE" if re.search(r"revizie|filtr|ulei", _normalize_text(symptom)) else "MECANICĂ")

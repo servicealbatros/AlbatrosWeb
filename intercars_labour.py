@@ -5,6 +5,13 @@ from pathlib import Path
 from browser_resources import browser_operation
 
 SOURCE='HaynesPro integrat în Inter Cars'
+
+
+def catalogue_request_allowed(request):
+    if request.method in {'GET','HEAD','OPTIONS'}:return True
+    parsed=urlsplit(request.url)
+    return (request.method=='POST' and parsed.scheme=='https' and not parsed.username and not parsed.password
+            and parsed.hostname=='auth-proxy.intercars.eu' and parsed.path=='/oauth2/token')
 ROWS_JS=r"""() => {
  const pattern=/(?:\b\d{1,2}:\d{2}\s*\/\s*\d{1,2}[,.]\d{2}\s*h\b|\+\s*\d{1,2}[,.]\d{2}\s*$)/gi;
  const candidates=[...document.querySelectorAll('body *')].filter(e=>{
@@ -63,7 +70,7 @@ async def read_times(request_id,vin,operations,offer_path,identity_file):
             await copy_session_storage(browser,context)
             async def readonly(route):
                 # Technical reads cannot create supplier quotes, change carts or place orders.
-                if route.request.method not in {'GET','HEAD','OPTIONS'}:await route.abort()
+                if not catalogue_request_allowed(route.request):await route.abort()
                 else:await route.continue_()
             await context.route('**/*',readonly)
             page=await context.new_page()

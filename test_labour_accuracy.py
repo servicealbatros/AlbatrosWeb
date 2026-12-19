@@ -16,6 +16,14 @@ def source(wanted,found,**extra):
 
 
 class LabourAccuracyTests(unittest.TestCase):
+    def test_native_authentication_is_allowed_while_supplier_writes_are_blocked(self):
+        from types import SimpleNamespace
+        from intercars_labour import catalogue_request_allowed
+        self.assertTrue(catalogue_request_allowed(SimpleNamespace(method='POST',url='https://auth-proxy.intercars.eu/oauth2/token')))
+        for url in ['https://ro.e-cat.intercars.eu/ro/cart/add','https://ro.e-cat.intercars.eu/ro/create-maintenance-offer',
+                    'https://auth-proxy.intercars.eu/orders','https://unrelated.invalid/oauth2/token']:
+            self.assertFalse(catalogue_request_allowed(SimpleNamespace(method='POST',url=url)))
+
     def test_intercars_mode_never_uses_supplier_quote_creation_or_unrelated_haynes_tab(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'result.json'

@@ -32,7 +32,8 @@ async def inspect(request_row,parts_path,autototal_path,identity_file,inspect_ve
                 page=await isolated.new_page()
                 async def readonly(route):
                     path=urlsplit(route.request.url).path.lower()
-                    if route.request.method not in {'GET','HEAD','OPTIONS'}:
+                    from intercars_labour import catalogue_request_allowed
+                    if not catalogue_request_allowed(route.request):
                         entry=dict(method=route.request.method,host=urlsplit(route.request.url).hostname,path=path)
                         if path=='/api':
                             try:

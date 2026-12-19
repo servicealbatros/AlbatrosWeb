@@ -70,6 +70,17 @@ class LabourAccuracyTests(unittest.TestCase):
         self.assertEqual(r['status'],'needs_verification')
         self.assertEqual(r['unresolved_operations'],[dict(id='coolant')])
 
+    def test_single_wheel_is_not_priced_as_a_pair(self):
+        for text,description in [('Rulment roata spate','Unitate butuc rulment de roata punte spate ambele laturi inlocuire'),
+                                 ('Etrier spate','Etrier frana punte spate ambele laturi inlocuire')]:
+            operation=worker.detect_operations(text)[0]
+            self.assertFalse(worker.tecrmi_row_matches_request(operation,description))
+        pair=worker.detect_operations('Rulmenti roata spate')[0]
+        self.assertTrue(worker.tecrmi_row_matches_request(pair,'Unitate butuc rulment de roata punte spate ambele laturi inlocuire'))
+        right=worker.detect_operations('Etrier dreapta fata')[0]
+        self.assertFalse(worker.tecrmi_row_matches_request(right,'Etrier frana axa fata stanga inlocuire'))
+        self.assertTrue(worker.tecrmi_row_matches_request(right,'Etrier frana axa fata dreapta inlocuire'))
+
     def test_nonfinite_negative_and_unexplained_zero_are_not_catalogue_times(self):
         for invalid in [float('nan'),float('inf'),-1,0,'invalid']:
             with self.subTest(value=invalid):
@@ -87,6 +98,15 @@ class LabourAccuracyTests(unittest.TestCase):
         h=source(['engine_oil','oil_filter'],{'engine_oil':.5,'oil_filter':.4})
         t=source(['engine_oil','oil_filter'],{'engine_oil':.6,'oil_filter':.5})
         self.assertEqual(structured(h,t)['technical_hours'],.6)
+
+    def test_water_pump_requires_its_own_time_unless_catalogue_explicitly_includes_it(self):
+        h=source(['timing_belt','water_pump'],{'timing_belt':3,'water_pump':1})
+        h['resolved_operations'][0]['haynes_operation']='Set curea de distributie inlocuire'
+        self.assertEqual(structured(h,{})['technical_hours'],4)
+        h['resolved_operations'][0]['haynes_operation']='Set curea de distributie si pompa de apa inlocuire'
+        self.assertEqual(structured(h,{})['technical_hours'],3)
+        h['resolved_operations'][0]['haynes_operation']='Set curea de distributie fara pompa de apa inlocuire'
+        self.assertEqual(structured(h,{})['technical_hours'],4)
 
     def test_worker_cannot_publish_incomplete_or_invalid_result_as_ready(self):
         with tempfile.TemporaryDirectory() as folder:

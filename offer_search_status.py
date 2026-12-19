@@ -22,5 +22,7 @@ def build(parts,labour,mode='parts_and_labour'):
              'Căutarea s-a încheiat cu informații lipsă sau erori. Verifică detaliile de mai jos.' if started else
              'Alege ce dorești să ofertezi.')
     return dict(ok=True,status=status,finished=bool(started and not running),message=message,sources=rows,
+                missing_operations=[str(r.get('canonical') or r.get('id') or '')[:160]
+                                    for r in labour.get('unresolved_operations') or [] if isinstance(r,dict)],
                 labour_sources=[source('Haynes · Inter Cars',labour.get('haynes_result') or {}),
                                 source('TecRMI · AutoTotal',labour.get('tecrmi_result') or {})])

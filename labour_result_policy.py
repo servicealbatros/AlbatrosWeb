@@ -1,5 +1,18 @@
 """Combine catalogue operations only when the complete requested scope is supported."""
 import math
+import re
+
+
+def explicit_inclusions(rows):
+    from automotive_vocabulary import normalize_technical_text as vocabulary_normalize
+    # Only an explicitly combined catalogue row proves inclusion.
+    result=[dict(r) for r in rows]
+    belt=next((r for r in result if r.get('id')=='timing_belt'),None)
+    text=vocabulary_normalize(str((belt or {}).get('haynes_operation') or ''))
+    if belt and 'curea' in text and 'distribut' in text and re.search(r'\b(?:si|cu|inclus\w*)\s+pompa.{0,25}(?:racire|apa)',text):
+        for row in result:
+            if row.get('id')=='water_pump':row.update(technical_hours=0,included_in='timing_belt')
+    return result
 
 
 def hours(value):
@@ -24,6 +37,7 @@ def structured(haynes,tecrmi):
             observations.setdefault(ident,[]).append(value)
             if ident not in selected or value>selected[ident]['technical_hours']:
                 selected[ident]={**row,'technical_hours':value,'selected_time_source':row.get('selected_time_source') or source.get('source') or 'Catalog'}
+    selected={r['id']:r for r in explicit_inclusions(list(selected.values()))}
     # Included operations need an actual positive parent in this result.
     for ident,row in list(selected.items()):
         if row['technical_hours']==0 and (row.get('included_in') not in selected or selected[row['included_in']]['technical_hours']<=0):

@@ -35,6 +35,8 @@
             detail(`${row.name}: ${row.message}`);
         }
       }
+      if(!active&&state.missing_operations?.length)
+        detail('Timpi neconfirmați: '+state.missing_operations.join('; ')+'.');
       if(active){busy(true);timer=setTimeout(()=>poll(epoch),3500);}
       else{
         busy(false);

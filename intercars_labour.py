@@ -39,7 +39,7 @@ def resolve(operations,snapshot):
     from technician_request_worker_v6_time_parse_fix import extract_candidates_for_operation,choose_safe_candidate
     found=[];missing=[]
     for op in operations:
-        chosen=choose_safe_candidate(extract_candidates_for_operation(snapshot,op),op['id'])
+        chosen=choose_safe_candidate(extract_candidates_for_operation(snapshot,op),op['id'],op)
         if chosen:
             found.append(dict(op,haynes_operation=chosen['operation'],technical_hours=chosen['technical_hours'],
                               haynes_score=round(chosen['score'],3),selected_time_source=SOURCE))

@@ -7,7 +7,7 @@ def operation_intent(ident,text):
     rules={
         'brake_pads':r'placut|pastil', 'brake_discs':r'\bdisc', 'brake_caliper':r'etrier',
         'brake_shoes':r'sabot|ferodou', 'brake_drums':r'tambur',
-        'timing_belt':r'distribut|timing belt', 'timing_chain':r'lant|timing chain',
+        'timing_belt':r'curea.{0,30}distribut|distribut.{0,30}curea|timing belt|zahnriemen|courroie', 'timing_chain':r'lant|timing chain',
         'oil_filter':r'filtr\w*\s+(?:de\s+)?ulei',
         'air_filter':r'filtr\w*\s+(?:de\s+)?aer(?!\s+habitaclu)',
         'cabin_filter':r'filtr\w*.{0,20}(?:habitaclu|polen|cabina)|filtru de praf',

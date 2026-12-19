@@ -48,6 +48,10 @@ class StatusTests(unittest.TestCase):
     def test_labour_only_does_not_wait_for_parts(self):
         self.assertEqual(build({'status':'not_started'},{'status':'ready'},'labour_only')['status'],'ready')
 
+    def test_missing_work_is_named_in_feedback(self):
+        result=build({},dict(status='needs_verification',unresolved_operations=[dict(id='timing_unknown',canonical='Confirmă curea sau lanț')]),'labour_only')
+        self.assertEqual(result['missing_operations'],['Confirmă curea sau lanț'])
+
     def test_running_partial_and_not_started_are_distinct(self):
         self.assertFalse(build({'status':'not_started'},{'status':'not_started'})['finished'])
         self.assertEqual(build({'status':'running'},{'status':'error'})['status'],'running')

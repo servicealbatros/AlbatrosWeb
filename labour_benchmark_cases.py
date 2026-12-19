@@ -47,6 +47,10 @@ GROUPS={
 }
 CASES=[dict(text=text,expected=[key]) for key,phrases in GROUPS.items() for text in phrases]
 CASES += [
+ dict(text='Curea distributie si pompa apa',expected=['timing_belt','water_pump']),
+ dict(text='Schimb distributie',expected=['timing_unknown']),
+ dict(text='Kit distributie complet',expected=['timing_unknown']),
+ dict(text='Termostat si kit distributie',expected=['thermostat','timing_unknown']),
  dict(text='Termostat și antigel',expected=['thermostat','coolant']),
  dict(text='Discuri și plăcuțe față',expected=['brake_discs_front','brake_pads_front']),
  dict(text='Plăcuțe față și spate',expected=['brake_pads_front','brake_pads_rear']),

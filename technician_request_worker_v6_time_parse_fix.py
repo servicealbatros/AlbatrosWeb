@@ -92,7 +92,7 @@ OPERATION_LIBRARY = [
     },
     {
         "id": "timing_belt",
-        "canonical": "inlocuire set curea de distributie si pompa de lichid de racire",
+        "canonical": "inlocuire set curea de distributie",
         "aliases": [
             "distributie", "kit distributie", "curea distributie",
             "schimb distributie", "distributie cu pompa apa", "kit distributie pompa apa",
@@ -567,8 +567,6 @@ def detect_operations(request: str) -> list[dict]:
 
     # Dacă avem o operație specifică, eliminăm operații mai generale care ar dubla timpul.
     ids = {x["id"] for x in result}
-    if "timing_belt" in ids and "water_pump" in ids:
-        result = [x for x in result if x["id"] != "water_pump"]
 
     if not engine_context and re.search(r'ulei|lubrif|fluid|atf', s):
         result = [op for op in result if op['id'] not in {'engine_oil', 'oil_filter'}]
@@ -576,6 +574,22 @@ def detect_operations(request: str) -> list[dict]:
             r'(?:lant|curea).{0,20}distribut|distribut\w*.{0,15}(?:motor|lant|curea)', s):
         result = [op for op in result if op['id'] not in {'timing_belt', 'timing_chain'}]
     result = [op for op in result if op['id'] not in {row['id'] for row in transmission_ops}] + transmission_ops
+    original_scope=normalize(original_request)
+    if ('distribut' in original_scope and not re.search(r'lant|curea|timing belt|timing chain',original_scope)
+            and not re.search(r'cuti\w*.{0,15}distribut',original_scope)):
+        result.append(dict(id='timing_unknown',canonical='Distribuție — confirmă dacă este pe curea sau lanț',
+                           haynes_queries=[],matched_alias='distributie',intent_score=1))
+    # Keep one-wheel and pair allowances distinct; never infer a pair from a larger time.
+    for row in result:
+        family=re.sub(r'_(?:front|rear)$','',row['id'])
+        plural={'wheel_bearing':r'\brulmenti\b|\bbutuci\b','spring':r'\barcuri\b',
+                'brake_caliper':r'\betrieri\b','lower_arm':r'\bbrate\b|\bbascule\b'}.get(family)
+        if plural:
+            row['quantity_scope']='pair' if re.search(plural,normalize(original_request)) else 'single'
+            noun={'wheel_bearing':r'rulment|butuc','spring':r'\barc','brake_caliper':r'etrier','lower_arm':r'brat|bascul'}[family]
+            clauses=[c for c in re.split(r'[;,]|\bsi\b',normalize(original_request)) if re.search(noun,c)]
+            sides={side for c in clauses for side in re.findall(r'\b(?:stanga|dreapta)\b',c)}
+            if len(sides)==1:row['requested_side']=next(iter(sides))
     return sorted(result, key=lambda x: x["intent_score"], reverse=True)
 
 def find_haynes_page(browser):
@@ -954,7 +968,7 @@ def extract_candidates_for_operation(snapshot: list[str], op: dict) -> list[dict
     return sorted(result, key=lambda x: x["score"], reverse=True)
 
 
-def choose_safe_candidate(candidates: list[dict], operation_id: str = "") -> dict | None:
+def choose_safe_candidate(candidates: list[dict], operation_id: str = "", operation: dict | None = None) -> dict | None:
     from labour_result_policy import hours
     candidates=[r for r in candidates if hours(r.get('technical_hours')) is not None and hours(r.get('technical_hours'))>0]
     if not candidates:
@@ -990,7 +1004,7 @@ def choose_safe_candidate(candidates: list[dict], operation_id: str = "") -> dic
         else:
             return None
 
-    candidates=[row for row in candidates if tecrmi_row_matches_request({'id':operation_id},row.get('operation') or '')]
+    candidates=[row for row in candidates if tecrmi_row_matches_request(operation or {'id':operation_id},row.get('operation') or '')]
     if not candidates:return None
 
     best = candidates[0]
@@ -1012,6 +1026,7 @@ def choose_safe_candidate(candidates: list[dict], operation_id: str = "") -> dic
 def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
     """Reject TecRMI rows for the wrong axle or number of sides."""
     operation_id = str(operation.get("id") or "")
+    if operation_id=='timing_unknown':return False
     text = normalize(row_text)
     # A check/adjustment is not replacement labour, even on the correct part.
     if operation_id not in {'wheel_alignment_front','wheel_alignment_rear','brake_bleeding'}:
@@ -1086,6 +1101,12 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
     rule = strict_terms.get(operation_id)
     if rule and not rule(text):
         return False
+    family=re.sub(r'_(?:front|rear)$','',operation_id)
+    if family in {'wheel_bearing','spring','brake_caliper','lower_arm'}:
+        pair=any(word in text for word in ('ambele','ambelor','ambii','pereche'))
+        if (operation.get('quantity_scope')=='pair')!=pair:return False
+        side=operation.get('requested_side')
+        if side and any(w in text for w in ('stanga','dreapta')) and side not in text:return False
     # Disc and shock requests in the dashboard refer to the pair on the axle.
     # A one-side catalogue row must never be billed as the complete operation.
     if operation_id in {"brake_discs_front", "brake_discs_rear", "shock_front", "shock_rear"}:
@@ -1265,6 +1286,8 @@ async def _autototal_repair_times(request_id: int, offer_result_path: str,
         call_id = 1100
         for op in operations:
             target_text = preferred_text.get(op["id"], op.get("canonical") or "")
+            if op['id']=='timing_belt' and any(r['id']=='water_pump' for r in operations):
+                target_text='set curea de distributie si pompa de lichid de racire inlocuire'
             exact_leaves = [leaf for leaf in leaves
                             if normalize(leaf["text"].split(" > ")[-1]) == normalize(target_text)]
             candidates = exact_leaves or leaves
@@ -1353,6 +1376,8 @@ def _save_ready_labour(output: Path, request_id: int, vin: str, request_text: st
                        operations: list[dict], resolved: list[dict], source: str,
                        technical_details: dict | None = None) -> None:
     from labour_result_policy import hours
+    from labour_result_policy import explicit_inclusions
+    resolved=explicit_inclusions(resolved)
     wanted={r['id'] for r in operations}
     valid=[dict(r,technical_hours=hours(r.get('technical_hours'))) for r in resolved
            if r.get('id') in wanted and hours(r.get('technical_hours')) is not None]

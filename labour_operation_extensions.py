@@ -75,12 +75,12 @@ EXTRA_OPERATIONS=[
 
 def extra_row_matches(operation_id,text):
     rules={
-        'coolant':lambda t:any(w in t for w in ('antigel','lichid de racire','coolant')) and not any(w in t for w in ('pompa','termostat','radiator','senzor','ventilator')),
+        'coolant':lambda t:any(w in t for w in ('antigel','lichid de racire','coolant')) and not any(w in t for w in ('pompa','termostat','radiator','senzor','ventilator','vas','expansiune','furtun','conducta','buson')),
         'brake_fluid':lambda t:('lichid' in t and 'fran' in t) or 'brake fluid' in t,
         'brake_bleeding':lambda t:('aeris' in t and 'fran' in t) or 'brake bleeding' in t,
         'brake_shoes_rear':lambda t:('sabot' in t or 'brake shoes' in t) and 'spate' in t and 'fata' not in t and not any(w in t for w in ('parcare','mana','arcuri','cablu')),
         'brake_drums_rear':lambda t:('tambur' in t or 'brake drum' in t) and 'spate' in t and 'fata' not in t,
-        'brake_caliper_front':lambda t:'etrier' in t and 'fata' in t and 'spate' not in t,
+        'brake_caliper_front':lambda t:'etrier' in t and 'fata' in t and 'spate' not in t and not any(w in t for w in ('suport','piston','garnitura','cablu','motoras','kit repar')),
         'wheel_alignment_rear':lambda t:any(w in t for w in ('geometr','converg','aliniere','reglaj')) and 'spate' in t,
         'spring_front':lambda t:'arc' in t and 'fata' in t and 'spate' not in t and 'amortizor' not in t,
         'spring_rear':lambda t:'arc' in t and 'spate' in t and 'fata' not in t and 'amortizor' not in t,

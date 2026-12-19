@@ -30,6 +30,14 @@ class LabourAccuracyTests(unittest.TestCase):
                ('spring_front','Arc suspensie spate inlocuire'),
                ('brake_shoes_rear','Saboti frana de parcare spate inlocuire'),
                ('cabin_filter','Filtru de particule inlocuire')]
+        cases += [('clutch','Levier debreiere - ambreiaj inlocuire'),
+                  ('radiator','Senzor temperatura lichid de racire (pe radiator) inlocuire'),
+                  ('battery','Baterie telecomanda inlocuire'),
+                  ('axial_tie_rod','Caseta de directie inlocuire'),
+                  ('tie_rod','Bara transversala de directie stanga inlocuire'),
+                  ('ball_joint_front','Brat de suspensie axa fata stanga inlocuire'),
+                  ('coolant','Vas de expansiune lichid de racire inlocuire'),
+                  ('brake_caliper_front','Suport etrier de frana axa fata stanga inlocuire')]
         for ident,text in cases:
             with self.subTest(ident=ident,text=text):
                 self.assertFalse(worker.tecrmi_row_matches_request(dict(id=ident),text))

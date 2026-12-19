@@ -6306,6 +6306,15 @@ def request_offer_start(request_id: int, data: OfferSearchInput | None = None, l
             "status": "error",
             "message": f"Worker-ele de timpi nu au pornit: {exc}",
         }
+    if labour_result.get('ok') is False:
+        # A previous successful search cannot conceal failure of this attempt.
+        from worker_run_guard import write_worker_result
+        paths=[_technician_result_file(request_id),_tecrmi_result_file(request_id)]
+        token=register_worker_run(paths)
+        for path,source in zip(paths,('Haynes · Inter Cars','TecRMI · AutoTotal')):
+            write_worker_result(path,dict(labour_result,request_id=request_id,vin=request_row.get('vin') or '',
+                                         symptom=data.query if data and data.query else request_row.get('symptom') or '',
+                                         source=source),token)
     parts_result["labour"] = labour_result
     parts_result["pipeline"] = "parts_and_labour"
     parts_result["live_catalogues"] = live_catalogues

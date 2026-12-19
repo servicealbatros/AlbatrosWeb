@@ -1029,11 +1029,16 @@ def tecrmi_row_matches_request(operation: dict, row_text: str) -> bool:
         'starter':lambda t:any(w in t for w in ('demaror','electromotor','starter motor')) and 'releu' not in t,
         'spark_plugs':lambda t:('buj' in t or 'spark plug' in t) and 'incandesc' not in t and 'glow' not in t,
         'glow_plugs':lambda t:('buj' in t and 'incandesc' in t) or 'glow plug' in t,
-        'clutch':lambda t:'ambreiaj' in t and not any(w in t for w in ('pedala','comutator','cablu','cilindru','senzor')),
+        'clutch':lambda t:'ambreiaj' in t and not any(w in t for w in ('pedala','comutator','cablu','cilindru','senzor','levier','furca','rulment','debreiere')),
         'flywheel':lambda t:'volant' in t and 'fulie' not in t,
-        'radiator':lambda t:'radiator' in t and not any(w in t for w in ('habitaclu','incalzire','aer conditionat','intercooler','ulei')),
+        'radiator':lambda t:'radiator' in t and not any(w in t for w in ('habitaclu','incalzire','aer conditionat','intercooler','ulei','senzor','ventilator','furtun','suport','garnitura','buson')),
         'ac_compressor':lambda t:'compresor' in t and any(w in t for w in ('conditionat','climatiz','clima')) and 'supapa' not in t,
-        'battery':lambda t:any(w in t for w in ('baterie','acumulator')) and not any(w in t for w in ('borna','cablu','senzor','suport')),
+        'battery':lambda t:any(w in t for w in ('baterie','acumulator')) and not any(w in t for w in ('borna','cablu','senzor','suport','telecomanda','cheie','auxiliar','rezerva')),
+        'tie_rod':lambda t:bool(re.search(r'cap(?:at|ete|ul)?\s+(?:de\s+)?bara',t)) and 'caseta' not in t,
+        'axial_tie_rod':lambda t:('bielet' in t or ('bara' in t and 'axial' in t)) and any(w in t for w in ('axial','directie')) and not any(w in t for w in ('caseta','cap de bara','capat de bara','transversala')),
+        'ball_joint_front':lambda t:('pivot' in t or ('rotula' in t and 'suspens' in t)) and 'fata' in t and 'spate' not in t,
+        'lower_arm_front':lambda t:any(w in t for w in ('brat','bascul')) and 'fata' in t and not any(w in t for w in ('bucsa','suport','spate')),
+        'brake_caliper_rear':lambda t:'etrier' in t and 'spate' in t and not any(w in t for w in ('suport','piston','garnitura','cablu','motoras','kit repar')),
         'wheel_bearing_front':lambda t:any(w in t for w in ('rulment','butuc')) and 'fata' in t and not any(w in t for w in ('spate','amortiz','sarcina')),
         'wheel_bearing_rear':lambda t:any(w in t for w in ('rulment','butuc')) and 'spate' in t and not any(w in t for w in ('fata','amortiz','sarcina')),
         'automatic_transmission_service': lambda t: 'automat' in t and bool(re.search(r'\b(?:baia|baie|baii)\b', t)) and 'filtr' in t,
@@ -1263,7 +1268,7 @@ async def _autototal_repair_times(request_id: int, offer_result_path: str,
             # tree.  This prevents a high character similarity from selecting
             # a different component family.
             semantic_candidates = [leaf for leaf in candidates
-                                   if tecrmi_row_matches_request(op, leaf["text"])]
+                                   if tecrmi_row_matches_request(op, leaf["text"].split(' > ')[-1])]
             candidates = semantic_candidates
             if op["id"] == "cabin_filter":
                 # "filtru" alone is not sufficient: TecRMI also contains

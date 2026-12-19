@@ -6,6 +6,26 @@ from offer_search_status import build
 
 
 class StatusTests(unittest.TestCase):
+    def test_failed_labour_start_replaces_prior_success(self):
+        import tempfile
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        import app
+        with tempfile.TemporaryDirectory() as folder:
+            paths=[Path(folder)/'haynes.json',Path(folder)/'tecrmi.json']
+            for path in paths:path.write_text('{"status":"ready","technical_hours":1}')
+            with patch.object(app,'_request_by_id',return_value={'id':999,'vin':'TESTVIN'}), \
+                 patch.object(app,'_archive_ids',return_value=set()),patch.object(app.POLICY,'require_robot'), \
+                 patch.object(app,'_start_offer_worker',return_value={'ok':True}), \
+                 patch.object(app,'request_technician_start',side_effect=HTTPException(409,'Confirmă mașina.')), \
+                 patch.object(app,'_technician_result_file',return_value=paths[0]), \
+                 patch.object(app,'_tecrmi_result_file',return_value=paths[1]):
+                result=app.request_offer_start(999)
+            self.assertFalse(result['labour']['ok'])
+            for path in paths:
+                saved=json.loads(path.read_text(encoding='utf-8'))
+                self.assertEqual(saved['status'],'error');self.assertEqual(saved['request_id'],999)
+
     def test_quote_has_only_two_search_actions_and_conversation_link(self):
         from contextlib import ExitStack
         from unittest.mock import patch

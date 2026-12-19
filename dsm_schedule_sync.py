@@ -574,9 +574,12 @@ async def import_dsm_schedule(db_path: Path, target_date: date) -> dict:
     rows = await read_dsm_schedule(target_date)
     from dsm_schedule_contacts import enrich
     contact_warnings = await enrich(rows)
+    from dsm_schedule_vehicles import enrich as enrich_vehicles
+    vehicle_warnings = await enrich_vehicles(rows)
     result = sync_local_schedule(db_path, rows, snapshot_dates={target_date.isoformat()})
     result["date"] = target_date.isoformat()
     result['contact_warnings'] = contact_warnings
+    result['vehicle_warnings'] = vehicle_warnings
     result['appointment_ids'] = [str(r['dsm_appointment_id']) for r in rows if r.get('status')!='anulat']
     return result
 
@@ -592,6 +595,9 @@ async def import_dsm_range(db_path: Path, start: date, end: date) -> dict:
         dates.append(day.isoformat())
     from dsm_schedule_contacts import enrich
     contact_warnings = await enrich(rows)
+    from dsm_schedule_vehicles import enrich as enrich_vehicles
+    vehicle_warnings = await enrich_vehicles(rows)
     result = sync_local_schedule(db_path, rows, snapshot_dates=dates)
     result['contact_warnings'] = contact_warnings
+    result['vehicle_warnings'] = vehicle_warnings
     return dict(result, days_imported=len(dates), date_from=start.isoformat(), date_to=end.isoformat())

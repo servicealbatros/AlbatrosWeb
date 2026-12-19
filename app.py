@@ -8228,6 +8228,27 @@ def scheduler_appointment_details(appointment_id: int):
     return {"appointment": appointment}
 
 
+@app.post('/api/dashboard/master/scheduler/vehicle-identities')
+async def refresh_scheduler_vehicle_identities(request: Request):
+    _master_access(request)
+    body = await request.json()
+    if (not isinstance(body, dict) or type(body.get('apply', False)) is not bool
+            or not isinstance(body.get('appointment_ids'), list) or not 1 <= len(body['appointment_ids']) <= 60
+            or any(type(i) is not int or i <= 0 for i in body['appointment_ids'])):
+        raise HTTPException(422, 'Selectează cel mult 60 de programări pentru verificarea mașinii.')
+    if body.get('apply') and request.headers.get('X-Human-Action') != 'refresh-vehicle-identities':
+        raise HTTPException(403, 'Actualizare explicită a datelor mașinii necesară.')
+    rows = [scheduler_get_appointment(DB_PATH, ident) for ident in dict.fromkeys(body['appointment_ids'])]
+    if any(row is None for row in rows):
+        raise HTTPException(404, 'O programare nu mai există.')
+    before = {row['id']: row.get('vehicle') for row in rows}
+    from dsm_schedule_vehicles import enrich_appointments
+    warnings = await enrich_appointments(DB_PATH, rows, persist=body.get('apply', False))
+    return {'ok': True, 'applied': body.get('apply', False), 'warnings': warnings,
+            'appointments': [{'id': row['id'], 'registration': row.get('registration'),
+                              'before': before[row['id']], 'vehicle': row.get('vehicle')} for row in rows]}
+
+
 @app.get("/api/scheduler/calendar-capacity")
 def scheduler_calendar_capacity(year: int, month: int, department: str = "mecanica"):
     try:
@@ -8390,9 +8411,11 @@ async def scheduler_send_technician_schedule(
     target = _normalize_whatsapp_phone(data.phone or str(technician.get("phone") or ""))
     if not target:
         raise HTTPException(status_code=400, detail="Completează numărul de WhatsApp al mecanicului.")
-    message = _technician_schedule_message(technician, appointments, start)
-    template_payload = _technician_schedule_template_payload(appointments)
+    from dsm_schedule_vehicles import enrich_appointments
     try:
+        await enrich_appointments(DB_PATH, appointments)
+        message = _technician_schedule_message(technician, appointments, start)
+        template_payload = _technician_schedule_template_payload(appointments)
         meta_response = await send_whatsapp_notification(
             target, message, kind="mechanic_schedule",
             subject=f"programul din {start.strftime('%d.%m.%Y')}",
@@ -8423,7 +8446,7 @@ def _technician_schedule_message(technician: dict, appointments: list[dict], sel
         if day_key != last_day:
             lines.extend(["", f"{weekdays[item_start.weekday()].capitalize()}, {item_start.strftime('%d.%m.%Y')}"])
             last_day = day_key
-        identity = " • ".join(part for part in [str(item.get("registration") or "").strip(), str(item.get("vehicle") or "").strip()] if part)
+        identity = " • ".join(part for part in [str(item.get("registration") or "").strip(), str(item.get("vehicle") or "Marcă/model neconfirmate").strip()] if part)
         job = str(item.get("job_number") or f"#{item.get('request_id') or item.get('id')}").strip()
         lines.append(f"- {item_start.strftime('%H:%M')}–{item_end.strftime('%H:%M')} • {job}" + (f" • {identity}" if identity else ""))
         if item.get("operations"):
@@ -8438,33 +8461,14 @@ def _technician_schedule_message(technician: dict, appointments: list[dict], sel
         f"„{example_reference} PORNITĂ”, „{example_reference} GATA” sau ",
         f"„{example_reference} ÎNTÂRZIERE 2 ORE motivul”.",
         f"Pentru constatarea scrisă: „{example_reference} CONSTATARE: descrierea problemei”. Recepția o verifică și o trimite clientului.",
+        f"Pentru identificarea mașinii: „Detalii {example_reference}” sau „Ce mașină este [numărul de înmatriculare]?”.",
     ])
     return "\n".join(lines)
 
 
 def _technician_schedule_template_payload(appointments: list[dict]) -> str:
-    """Compact value for Meta template variable {{3}} (no CR/LF/tab allowed)."""
-    entries: list[str] = []
-    for item in appointments:
-        item_start = datetime.fromisoformat(str(item["start_at"]))
-        item_end = datetime.fromisoformat(str(item["end_at"]))
-        identity = " • ".join(part for part in [
-            str(item.get("registration") or "").strip(),
-            str(item.get("vehicle") or "").strip(),
-        ] if part)
-        job = str(item.get("job_number") or f"#{item.get('request_id') or item.get('id')}").strip()
-        operations = re.sub(r"\s+", " ", str(item.get("operations") or "").strip())
-        allocated_hours = (item_end - item_start).total_seconds() / 3600
-        allocated_text = f"{allocated_hours:g}".replace(".", ",")
-        parts = [f"{item_start.strftime('%H:%M')}–{item_end.strftime('%H:%M')}", job]
-        if identity:
-            parts.append(identity)
-        if operations:
-            parts.append(operations)
-        parts.append(f"timp alocat {allocated_text} ore")
-        entries.append(" • ".join(parts))
-    return " | ".join(entries)
-
+    from dsm_schedule_vehicles import compact_schedule
+    return compact_schedule(appointments)
 
 _technician_schedule_send_lock = asyncio.Lock()
 
@@ -8503,9 +8507,11 @@ async def _send_all_technician_schedules_unlocked(
         except HTTPException as exc:
             skipped.append({"technician": technician.get("name"), "reason": exc.detail})
             continue
-        message = _technician_schedule_message(technician, appointments, start)
-        template_payload = _technician_schedule_template_payload(appointments)
+        from dsm_schedule_vehicles import enrich_appointments
         try:
+            await enrich_appointments(DB_PATH, appointments)
+            message = _technician_schedule_message(technician, appointments, start)
+            template_payload = _technician_schedule_template_payload(appointments)
             meta_response = await send_whatsapp_notification(
                 target, message, kind="mechanic_schedule",
                 subject=f"programul din {start.strftime('%d.%m.%Y')}",
@@ -10186,12 +10192,18 @@ async def _route_mechanic_message(sender: str, body: str, reply_to: str | None =
     appointment = None
     staff_command = _looks_like_mechanic_delay(body) or bool(re.search(r'\b(gata|terminat|finalizat|pornit|pornita|inceput|inceputa)\b', normalized))
     reference_context = None
-    if technician and not staff_command and (job_reference or _extract_plate(body)):
+    from mechanic_vehicle_info import explicit_question as vehicle_question, is_query as vehicle_query, answer as vehicle_answer
+    if technician and not staff_command and not vehicle_question(body) and (job_reference or _extract_plate(body)):
         reference_context = _pending_mechanic_reference(int(technician['id']), sender)
         if reference_context:
             body = f"{reference_context['message']} {body}"
             normalized = _normalize_text(body)
             staff_command = True
+    if technician and not staff_command and vehicle_query(body):
+        message = await vehicle_answer(DB_PATH, int(technician['id']), body, job_reference, _appointment_matches_reference)
+        _log_conversation(sender, 'mechanic', body, 'mechanic-info:'+str(technician['id']))
+        await send_whatsapp_text(sender, message, case_id='mechanic-info:'+str(technician['id']))
+        return True
     if technician and staff_command and not job_reference:
         plate = _extract_plate(body)
         if plate:

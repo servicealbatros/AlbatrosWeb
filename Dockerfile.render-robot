@@ -26,6 +26,7 @@ RUN python -m unittest test_dsm_offer_queue.py
 RUN python -m unittest test_mechanic_completion.py test_mechanic_split_command.py
 RUN python -m unittest test_mechanic_vehicle_info.py
 RUN python -m unittest test_mechanic_vehicle_test.py
+RUN python -m unittest test_workshop_warranties.py
 RUN python -m unittest test_dsm_reception_audit.py test_dsm_reception_review.py test_dsm_reception_photos.py
 RUN python -m unittest test_dsm_schedule_snapshot.py test_dsm_booking_reconciliation.py test_dsm_offer_lifecycle.py test_communicated_schedule.py test_dsm_acceptance_evidence.py
 RUN python -m unittest test_offer_pricing.py

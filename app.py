@@ -92,6 +92,8 @@ from provider_test_console import router as provider_test_router
 app.include_router(provider_test_router)
 from dsm_advisor_packages import router as advisor_packages_router
 app.include_router(advisor_packages_router)
+from workshop_warranties import router as warranties_router
+app.include_router(warranties_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
@@ -12241,6 +12243,12 @@ async def _route_buffered_message(
         f"WHATSAPP BUFFERED FROM {sender}: "
         f"{body}"
     )
+    from workshop_warranties import handle_message as workshop_staff_message
+    workshop_reply = workshop_staff_message(DB_PATH, sender, body, _appointment_matches_reference)
+    if workshop_reply:
+        _log_conversation(sender, 'staff', body, workshop_reply['case_id'])
+        await send_whatsapp_text(sender, workshop_reply['message'], case_id=workshop_reply['case_id'])
+        return
     from finding_quote_requests import request_quote
     finding_quote=request_quote(DB_PATH,sender,body,reply_to)
     if finding_quote:

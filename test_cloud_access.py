@@ -30,6 +30,35 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_warranty_register_and_staff_permissions_require_dashboard_and_master(self):
+        import app as core
+        from unittest.mock import patch
+        from scheduler import init_scheduler_db
+        with tempfile.TemporaryDirectory() as root:
+            db = Path(root)/'warranty.db'
+            init_scheduler_db(db)
+            with patch.object(core, 'DB_PATH', db), patch.dict(os.environ, {'RECEPTION_BRIDGE_URL': ''}):
+                client = TestClient(app, base_url='https://app.servicealbatros.ro', client=('192.0.2.85', 50000))
+                path = '/api/dashboard/master/workshop-staff/bogdan'
+                data = {'phone': '0700100011', 'active': True}
+                headers = {'Authorization': 'Bearer test-administrator-secret'}
+                self.assertEqual(client.get('/api/dashboard/warranties').status_code, 401)
+                self.assertEqual(client.get('/cereri/garantii').status_code, 401)
+                self.assertEqual(client.post(path, json=data).status_code, 401)
+                self.assertEqual(client.post(path, json=data, headers=headers).status_code, 403)
+                saved = client.post(path, json=data, headers={**headers, 'X-Human-Action': 'register-workshop-staff'})
+                self.assertEqual(saved.status_code, 200)
+                self.assertNotIn('40700100011', saved.text)
+                self.assertEqual(client.get('/api/dashboard/workshop-staff', headers=headers).status_code, 200)
+                self.assertEqual(client.get('/cereri/garantii', headers=headers).status_code, 200)
+                warranty = {'registration': 'B700TST', 'author_id': 'bogdan', 'description': 'Zgomot revenit'}
+                self.assertEqual(client.post('/api/dashboard/warranties', json=warranty, headers=headers).status_code, 403)
+                created = client.post('/api/dashboard/warranties', json=warranty, headers={**headers, 'X-Human-Action': 'manage-warranty'})
+                self.assertEqual(created.status_code, 200)
+                self.assertEqual(client.get('/api/dashboard/warranties/count', headers=headers).json()['pending'], 1)
+                client.close()
+            gc.collect()
+
     def test_offer_queue_requires_master_and_exact_preview_before_apply(self):
         from unittest.mock import AsyncMock,patch
         path='/api/dashboard/master/dsm-offer-queue';headers={'Authorization':'Bearer test-administrator-secret'}

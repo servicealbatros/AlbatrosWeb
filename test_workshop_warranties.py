@@ -121,6 +121,37 @@ class WarrantyTests(IsolatedAsyncioTestCase):
         self.assertIn('deja verificată de Bogdan', result['message'])
         self.assertEqual(ready_listing(self.db, 1)[0]['engineer_name'], 'Bogdan')
 
+    def test_bogdan_can_put_registration_before_or_after_verified(self):
+        for text in ('B700TST verificat', 'b 700 t s t verificat!', 'Verificat B700TST',
+                     'Mașina B700TST este verificată', 'APP-700 verificat', 'B700TST\nverificat'):
+            with self.subTest(text=text):
+                with connection(self.db) as conn:
+                    conn.execute('DELETE FROM vehicle_ready_inspections') if conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_ready_inspections'").fetchone() else None
+                before = scheduler.get_appointment(self.db, 1)
+                result = self.message(text)
+                self.assertIn('mașină verificată de Bogdan', result['message'])
+                self.assertTrue(ready_listing(self.db, 1)[0]['inspected'])
+                self.assertEqual(before, scheduler.get_appointment(self.db, 1))
+
+    def test_temporary_and_foreign_registration_first_can_confirm_exact_job(self):
+        for registration in ('PH012559', 'HH1250A'):
+            with self.subTest(registration=registration):
+                with connection(self.db) as conn:
+                    conn.execute('UPDATE scheduler_appointments SET registration=? WHERE id=1', (registration,))
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='vehicle_ready_inspections'").fetchone():
+                        conn.execute('DELETE FROM vehicle_ready_inspections')
+                result = self.message(registration+' verificat')
+                self.assertIn('mașină verificată de Bogdan', result['message'])
+                self.assertTrue(ready_listing(self.db, 1)[0]['inspected'])
+
+    def test_registration_first_does_not_sign_questions_negatives_requests_or_multiple_jobs(self):
+        for text in ('B700TST nu este verificată', 'B700TST verificat?', 'B700TST de verificat',
+                     'B700TST trebuie verificat', 'B700TST verificat dar are o problemă',
+                     'Verificat APP-700, APP-701', 'B700TST, B701TST verificat', 'B700TST este gata'):
+            with self.subTest(text=text):
+                self.message(text)
+                self.assertFalse(ready_listing(self.db, 1)[0]['inspected'])
+
     def test_negative_question_and_bare_yes_never_sign(self):
         for text in ('Nu am verificat APP-700', 'Verificat APP-700?', 'Verificat încă nu APP-700', 'DA', 'GATA APP-700'):
             self.message(text)
@@ -131,7 +162,7 @@ class WarrantyTests(IsolatedAsyncioTestCase):
             conn.execute('''INSERT INTO scheduler_appointments(id,registration,job_number,dsm_appointment_id,status,
                 start_at,end_at,operations,estimated_hours,completion_note)
                 VALUES(2,'B700TST','APP-701','APP-701','finalizat','2026-12-16T10:00','2026-12-16T11:00','Frâne',1,'GATA')''')
-        for text in ('Verificat B700TST', 'Verificat APP-999 B700TST', 'Verificat APP-700 B999TST'):
+        for text in ('Verificat B700TST', 'B700TST verificat', 'Verificat APP-999 B700TST', 'Verificat APP-700 B999TST'):
             self.assertIn('nu am bifat', self.message(text)['message'])
         self.assertFalse(ready_listing(self.db, 1)[0]['inspected'])
         self.assertFalse(ready_listing(self.db, 2)[0]['inspected'])
@@ -159,7 +190,7 @@ class WarrantyTests(IsolatedAsyncioTestCase):
         self.assertFalse(ready_listing(self.db, 1)[0]['inspected'])
 
     async def test_real_staff_router_acknowledges_staff_without_customer_intake_or_client_send(self):
-        for body in ('Garanție B700TST — pierde ulei', 'Verificat APP-700', 'Nu am înțeles'):
+        for body in ('Garanție B700TST — pierde ulei', 'B700TST verificat', 'Verificat APP-700', 'Nu am înțeles'):
             with patch.object(app, 'DB_PATH', self.db), patch.object(app, '_log_conversation'), \
                  patch.object(app, '_route_mechanic_message', AsyncMock()) as mechanic, \
                  patch.object(app, '_get_or_create_case') as customer, \

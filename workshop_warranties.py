@@ -160,7 +160,7 @@ def handle_message(db, sender, body, matches):
     actor = 'workshop-staff:'+staff['id']
     case = 'workshop-staff:'+staff['id']
     help_text = ('Pentru o garanție: „Garanție PH12ABC — descrierea problemei”. '
-                 'Pentru controlul final: „Verificat APP-123” sau „Verificat PH12ABC”.')
+                 'Pentru controlul final: „PH12ABC verificat”, „Verificat PH12ABC” sau „Verificat APP-123”.')
     warranty = re.match(r'^\s*garant(?:ie|ii|ia)\b\s*[:\-]?\s*(.*)', text, re.S)
     if warranty:
         # Preserve the actual description, including Romanian spelling.
@@ -177,8 +177,14 @@ def handle_message(db, sender, body, matches):
             return {'message': str(exc)+' '+help_text, 'case_id': case}
         return {'message': f"Garanția #{record['id']} pentru {registration} este {'deja înregistrată' if record['duplicate'] else 'înregistrată'} în Dashboard, la Garanții.",
                 'case_id': 'warranty:'+str(record['id'])}
-    positive = re.match(r'^\s*(?:am\s+)?(?:masina\s+)?verificat(?:a)?\b', text)
-    if positive and '?' not in body and not re.search(r'\b(?:nu|inca|neverificat\w*)\b', text):
+    acknowledgement = fold(without_reference)
+    if registration:
+        identifier = '[ \\t-]*'.join(map(re.escape, registration.lower()))
+        acknowledgement = re.sub(r'(?<![a-z0-9])'+identifier+r'(?![a-z0-9])', '', acknowledgement)
+    acknowledgement = ' '.join(acknowledgement.strip(' \t\r\n—–:-,;.!').split())
+    positive = re.fullmatch(r'(?:am verificat|(?:masina )?(?:este )?verificat(?:a)?|verificat(?:a)? masina)', acknowledgement)
+    references = {(m[1].upper(), m[2]) for m in re.finditer(r'\b(APP|PHDEV)\s*-?\s*(\d{1,12})\b', body, re.I)}
+    if positive and len(references) <= 1 and '?' not in body and not re.search(r'\b(?:nu|inca|neverificat\w*)\b', text):
         if not reference and not registration:
             return {'message': 'Pentru ce mașină ai efectuat controlul final? '+help_text, 'case_id': case}
         from vehicle_ready import listing as ready_listing, verify

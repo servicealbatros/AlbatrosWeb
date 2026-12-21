@@ -63,8 +63,8 @@ class WarrantyTests(IsolatedAsyncioTestCase):
             result = self.message('Garanție B 700 T S T APP-700 — zgomot revenit după revizie', who)
             self.assertIn('înregistrată în Dashboard', result['message'])
         data = warranties.listing(self.db)
-        self.assertEqual(data['pending'], 2)
-        self.assertEqual({r['author_id'] for r in data['rows']}, {'bogdan', 'diana'})
+        self.assertEqual(data['pending'], 1)
+        self.assertEqual({m['author_id'] for m in data['rows'][0]['messages']}, {'bogdan', 'diana'})
         for row in data['rows']:
             self.assertEqual(row['registration'], 'B700TST')
             self.assertEqual(row['reference'], 'APP-700')
@@ -79,10 +79,14 @@ class WarrantyTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(data['rows']), 1)
         self.assertEqual(len(data['rows'][0]['events']), 1)
 
-    def test_missing_plate_or_problem_does_not_create_incomplete_warranty(self):
-        for body in ('Garanție pierde ulei', 'Garanție B700TST', 'Garanție B700TST — a'):
-            self.message(body)
+    def test_missing_plate_does_not_create_case_and_bare_start_requests_problem(self):
+        self.message('Garanție pierde ulei')
         self.assertEqual(warranties.listing(self.db)['pending'], 0)
+        reply = self.message('Garanție B700TST')
+        self.assertIn('Descrie problema', reply['message'])
+        self.assertEqual(warranties.listing(self.db)['rows'][0]['description'], '')
+        self.message('Garanție B700TST — a')
+        self.assertEqual(warranties.listing(self.db)['rows'][0]['description'], '')
 
     def test_temporary_and_foreign_plates_can_be_logged(self):
         for registration in ('PH012559', 'HH1250A'):
@@ -94,10 +98,12 @@ class WarrantyTests(IsolatedAsyncioTestCase):
         row = warranties.listing(self.db)['rows'][0]
         with self.assertRaises(ValueError):
             warranties.update(self.db, row['id'], {'version': 1, 'status': 'closed'}, 'advisor')
-        warranties.update(self.db, row['id'], {'version': 1, 'status': 'in_progress', 'resolution': 'Verificare în atelier'}, 'advisor')
+        warranties.update(self.db, row['id'], {'version': row['version'], 'status': 'in_progress', 'resolution': 'Verificare în atelier'}, 'advisor')
         with self.assertRaises(ValueError):
-            warranties.update(self.db, row['id'], {'version': 1, 'status': 'closed', 'resolution': 'Stale'}, 'other-advisor')
-        warranties.update(self.db, row['id'], {'version': 2, 'status': 'closed', 'resolution': 'Remediat și verificat'}, 'advisor')
+            warranties.update(self.db, row['id'], {'version': row['version'], 'status': 'closed', 'resolution': 'Stale'}, 'other-advisor')
+        from warranty_journal import append
+        append(self.db, row['id'], {'request_key':'closing-fixture-001','author_id':'bogdan','hours':'0','parts':'Fără piese'}, 'advisor')
+        warranties.update(self.db, row['id'], {'version': row['version']+1, 'status': 'closed', 'resolution': 'Remediat și verificat'}, 'advisor')
         self.assertEqual(warranties.listing(self.db, 'active')['rows'], [])
         closed = warranties.listing(self.db, 'closed', 'B700TST')['rows'][0]
         self.assertEqual(len(closed['events']), 3)

@@ -31,6 +31,8 @@ def schema(conn):
         id INTEGER PRIMARY KEY, warranty_id INTEGER NOT NULL, actor TEXT NOT NULL,
         status TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
     conn.execute('CREATE INDEX IF NOT EXISTS workshop_warranty_status ON workshop_warranties(status,id)')
+    from warranty_journal import schema as journal_schema
+    journal_schema(conn)
 
 
 def staff_listing(db):
@@ -105,6 +107,10 @@ def update(db, ident, data, actor):
         raise ValueError('Notează rezolvarea înainte de închiderea garanției.')
     with connection(db) as conn:
         schema(conn)
+        if status == 'closed':
+            logs = conn.execute('SELECT worked_minutes,parts FROM warranty_journal_messages WHERE warranty_id=? AND voided=0', (ident,)).fetchall()
+            if not any(r[0] is not None for r in logs) or not any(r[1] for r in logs):
+                raise ValueError('Completează orele lucrate și piesele înainte de închidere. Poți declara 0 ore și „Fără piese” dacă nu s-a intervenit.')
         changed = conn.execute('''UPDATE workshop_warranties SET status=?,resolution=?,version=version+1,
             updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?''', (status, note, ident, data['version'])).rowcount
         if not changed:
@@ -114,10 +120,16 @@ def update(db, ident, data, actor):
     return {'ok': True}
 
 
-def listing(db, status='', query=''):
+def listing(db, status='', query='', month='', warranty_id=None):
+    from warranty_journal import month_value, enrich_rows, summary, today
+    month = month_value(month)
     if status not in {'', 'active', *STATUSES} or len(query) > 120:
         raise ValueError('Filtru invalid.')
     where, params = [], []
+    if warranty_id is not None:
+        if type(warranty_id) is not int or warranty_id <= 0:
+            raise ValueError('Garanție selectată invalidă.')
+        where.append('w.id=?'); params.append(warranty_id)
     if status == 'active':
         where.append("w.status!='closed'")
     elif status:
@@ -136,14 +148,17 @@ def listing(db, status='', query=''):
             row['events'] = [dict(e) for e in conn.execute('''SELECT actor,status,note,created_at
                 FROM workshop_warranty_events WHERE warranty_id=? ORDER BY id''', (row['id'],))]
         pending = conn.execute("SELECT COUNT(*) FROM workshop_warranties WHERE status!='closed'").fetchone()[0]
-    return {'rows': rows, 'total': total, 'pending': pending, 'staff': staff_listing(db)}
+        enrich_rows(conn, rows, month)
+        monthly = summary(conn, month)
+    return {'rows': rows, 'total': total, 'pending': pending, 'staff': staff_listing(db),
+            'monthly': monthly, 'today': today().isoformat()}
 
 
 def fold(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', str(text).lower()) if not unicodedata.combining(c))
 
 
-def handle_message(db, sender, body, matches):
+def handle_message(db, sender, body, matches, source_id=None):
     staff = staff_for_sender(db, sender)
     if not staff:
         return None
@@ -155,28 +170,12 @@ def handle_message(db, sender, body, matches):
     if not registration:
         argument = re.sub(r'^\s*(?:(?:am\s+)?(?:masina\s+)?verificat(?:a)?|garant(?:ie|ii|ia))\b[\s:—–-]*', '', fold(without_reference))
         extended = re.match(r'^([a-z]{1,3})[ \t-]*(\d{1,6})[ \t-]*([a-z]{0,3})(?![a-z0-9])', argument)
-        if extended:
+        if extended and extended[1] not in {'cam', 'am', 'zi', 'azi', 'in', 'si', 'cu', 'de', 'din', 'pe', 'sa'} and extended[3] not in {'ore', 'ora', 'min', 'h'}:
             registration = ''.join(extended.groups()).upper()
     actor = 'workshop-staff:'+staff['id']
     case = 'workshop-staff:'+staff['id']
-    help_text = ('Pentru o garanție: „Garanție PH12ABC — descrierea problemei”. '
+    help_text = ('Pentru o garanție: „PH12ABC garanție”, apoi problema, orele și piesele. '
                  'Pentru controlul final: „PH12ABC verificat”, „Verificat PH12ABC” sau „Verificat APP-123”.')
-    warranty = re.match(r'^\s*garant(?:ie|ii|ia)\b\s*[:\-]?\s*(.*)', text, re.S)
-    if warranty:
-        # Preserve the actual description, including Romanian spelling.
-        content = re.sub(r'^\s*garan[țt](?:ie|ii|ia)\b\s*[:\-]?\s*', '', body, count=1, flags=re.I)
-        if registration:
-            pattern = '[ \t-]*'.join(map(re.escape, registration))
-            content = re.sub(r'(?<![A-Z0-9])'+pattern+r'(?![A-Z0-9])', '', content, count=1, flags=re.I)
-        content = re.sub(r'\b(?:APP|PHDEV)\s*-?\s*\d+\b', '', content, flags=re.I).strip(' \t\r\n—–:-,;')
-        if not registration:
-            return {'message': 'Nu am înregistrat garanția. Scrie numărul mașinii și problema. '+help_text, 'case_id': case}
-        try:
-            record = create(db, dict(registration=registration, reference=reference, description=content, author_id=staff['id']), actor, 'whatsapp')
-        except ValueError as exc:
-            return {'message': str(exc)+' '+help_text, 'case_id': case}
-        return {'message': f"Garanția #{record['id']} pentru {registration} este {'deja înregistrată' if record['duplicate'] else 'înregistrată'} în Dashboard, la Garanții.",
-                'case_id': 'warranty:'+str(record['id'])}
     acknowledgement = fold(without_reference)
     if registration:
         identifier = '[ \\t-]*'.join(map(re.escape, registration.lower()))
@@ -184,7 +183,13 @@ def handle_message(db, sender, body, matches):
     acknowledgement = ' '.join(acknowledgement.strip(' \t\r\n—–:-,;.!').split())
     positive = re.fullmatch(r'(?:am verificat|(?:masina )?(?:este )?verificat(?:a)?|verificat(?:a)? masina)', acknowledgement)
     references = {(m[1].upper(), m[2]) for m in re.finditer(r'\b(APP|PHDEV)\s*-?\s*(\d{1,12})\b', body, re.I)}
+    from warranty_journal import receive
+    journal_reply = receive(db, staff, body, registration, reference, source_id, inspection=bool(positive))
+    if journal_reply:
+        return journal_reply
     if positive and len(references) <= 1 and '?' not in body and not re.search(r'\b(?:nu|inca|neverificat\w*)\b', text):
+        from warranty_journal import clear_focus
+        clear_focus(db, staff['id'])
         if not reference and not registration:
             return {'message': 'Pentru ce mașină ai efectuat controlul final? '+help_text, 'case_id': case}
         from vehicle_ready import listing as ready_listing, verify
@@ -224,11 +229,11 @@ def page(request: Request):
 
 
 @router.get('/api/dashboard/warranties')
-def get_warranties(request: Request, status: str = 'active', q: str = ''):
+def get_warranties(request: Request, status: str = 'active', q: str = '', month: str = '', warranty_id: int | None = None):
     require_dashboard(request)
     from app import DB_PATH
     try:
-        return JSONResponse(listing(DB_PATH, status, q), headers={'Cache-Control': 'no-store'})
+        return JSONResponse(listing(DB_PATH, status, q, month, warranty_id), headers={'Cache-Control': 'no-store'})
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -274,6 +279,34 @@ def get_staff(request: Request):
     require_dashboard(request)
     from app import DB_PATH
     return JSONResponse({'staff': staff_listing(DB_PATH)}, headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/api/dashboard/warranties/{ident}/messages')
+async def append_message(ident: int, request: Request):
+    from app import DB_PATH, _require_local_vehicle_action
+    from warranty_journal import append
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'manage-warranty')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    try:
+        return append(DB_PATH, ident, data, request.state.dashboard_user)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post('/api/dashboard/warranties/{ident}/messages/{entry}/void')
+async def void_message(ident: int, entry: int, request: Request):
+    from app import DB_PATH, _require_local_vehicle_action
+    from warranty_journal import void
+    _require_local_vehicle_action(request, request.headers.get('X-Human-Action'), 'correct-warranty-entry')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(422, 'Date invalide.')
+    try:
+        return void(DB_PATH, ident, entry, data.get('reason'), request.state.dashboard_user)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post('/api/dashboard/master/workshop-staff/{ident}')

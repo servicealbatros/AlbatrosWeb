@@ -12232,7 +12232,8 @@ def _recover_offer_request_for_sender(sender: str) -> int | None:
 async def _route_buffered_message(
     sender: str,
     body: str,
-    reply_to: str | None = None
+    reply_to: str | None = None,
+    source_id: str | None = None
 ):
     body = body.strip()
 
@@ -12244,7 +12245,7 @@ async def _route_buffered_message(
         f"{body}"
     )
     from workshop_warranties import handle_message as workshop_staff_message
-    workshop_reply = workshop_staff_message(DB_PATH, sender, body, _appointment_matches_reference)
+    workshop_reply = workshop_staff_message(DB_PATH, sender, body, _appointment_matches_reference, source_id=source_id)
     if workshop_reply:
         _log_conversation(sender, 'staff', body, workshop_reply['case_id'])
         await send_whatsapp_text(sender, workshop_reply['message'], case_id=workshop_reply['case_id'])
@@ -12773,7 +12774,11 @@ async def process_whatsapp_audio(sender: str, message: dict) -> None:
             {"sender": _conversation_digits(sender), "message_id": message_id,
              "mime_type": mime_type, "bytes": len(audio_bytes)},
         )
-        await queue_whatsapp_text(sender, transcript)
+        from workshop_warranties import staff_for_sender
+        if staff_for_sender(DB_PATH, sender):
+            await _route_buffered_message(sender, transcript, source_id=str(message.get('id') or '') or None)
+        else:
+            await queue_whatsapp_text(sender, transcript)
     except Exception as exc:
         if audio_bytes and not stored:
             try:
@@ -13089,6 +13094,11 @@ async def process_whatsapp_payload(
                     )
 
                     reply_to=str((message.get('context') or {}).get('id') or '')
+                    from workshop_warranties import staff_for_sender
+                    if staff_for_sender(DB_PATH, sender):
+                        await _route_buffered_message(sender, body, reply_to=reply_to or None,
+                                                      source_id=str(message.get('id') or '') or None)
+                        continue
                     if reply_to:
                         await queue_whatsapp_text(sender,body,reply_to=reply_to)
                     else:

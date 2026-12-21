@@ -56,6 +56,20 @@ class CloudAccessTests(unittest.TestCase):
                 created = client.post('/api/dashboard/warranties', json=warranty, headers={**headers, 'X-Human-Action': 'manage-warranty'})
                 self.assertEqual(created.status_code, 200)
                 self.assertEqual(client.get('/api/dashboard/warranties/count', headers=headers).json()['pending'], 1)
+                ident = created.json()['id']
+                path = f'/api/dashboard/warranties/{ident}/messages'
+                entry = {'request_key':'cloud-entry-001','author_id':'bogdan','message':'Remediat', 'hours':'1,5','parts':'garnitură x1'}
+                self.assertEqual(client.post(path, json=entry, headers=headers).status_code, 403)
+                saved = client.post(path, json=entry, headers={**headers, 'X-Human-Action':'manage-warranty'})
+                self.assertEqual(saved.status_code, 200)
+                self.assertEqual(client.post(path, json=entry, headers={**headers, 'X-Human-Action':'manage-warranty'}).json()['id'], saved.json()['id'])
+                listing = client.get('/api/dashboard/warranties', headers=headers).json()
+                self.assertEqual(listing['monthly']['worked_minutes'], 90)
+                void_path = path+'/'+str(saved.json()['id'])+'/void'
+                self.assertEqual(client.post(void_path, json={'reason':'Wrong time'}, headers=headers).status_code, 403)
+                self.assertEqual(client.post(void_path, json={'reason':'Wrong time'}, headers={**headers,'X-Human-Action':'correct-warranty-entry'}).status_code, 200)
+                self.assertEqual(client.get('/api/dashboard/warranties', headers=headers).json()['monthly']['worked_minutes'], 0)
+                self.assertEqual(client.get('/api/dashboard/warranties?month=2026-13', headers=headers).status_code, 422)
                 client.close()
             gc.collect()
 

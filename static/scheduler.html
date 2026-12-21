@@ -187,7 +187,7 @@ function renderGrid(){
  const appointments=departmentAppointments(),day=localDate(new Date(+weekStart+selectedDay*86400000)),busyIds=new Set(appointments.filter(a=>String(a.start_at).slice(0,10)===day).map(a=>Number(a.technician_id)));
  const unnotifiedAppointmentIds=new Set((data.pending_notifications||[]).map(n=>Number(n.appointment_id)));
  const techs=departmentTechnicians().sort((a,b)=>(busyIds.has(b.id)?1:0)-(busyIds.has(a.id)?1:0)||a.name.localeCompare(b.name,'ro'));
- const resources=[{id:null,name:'Nerepartizat',color:'#64748b'},...techs],cols=`72px repeat(${resources.length},minmax(170px,1fr))`;
+ const resources=techs,cols=resources.length?`72px repeat(${resources.length},minmax(170px,1fr))`:'72px';
  const head=document.getElementById('resourceHead');head.style.gridTemplateColumns=cols;
  head.innerHTML='<div class="time-title">Ora</div>'+resources.map(t=>`<div onclick="${t.id?`editTechnician(${t.id})`:''}" style="border-top:4px solid ${t.color}">${esc(t.name)}</div>`).join('');
  const grid=document.getElementById('scheduleGrid');grid.style.gridTemplateColumns=cols;
@@ -220,7 +220,7 @@ function renderGrid(){
    });
   }
  });
- if(day===localDate(new Date())){const now=new Date(),top=(minutesFromDate(now)-DAY_START_MIN)/SLOT_MIN*SLOT_PX;if(top>=0&&top<=SLOT_COUNT*SLOT_PX){const line=document.createElement('div');line.className='now-line';line.style.top=top+'px';line.style.gridColumn='2/-1';grid.appendChild(line)}}
+ if(resources.length&&day===localDate(new Date())){const now=new Date(),top=(minutesFromDate(now)-DAY_START_MIN)/SLOT_MIN*SLOT_PX;if(top>=0&&top<=SLOT_COUNT*SLOT_PX){const line=document.createElement('div');line.className='now-line';line.style.top=top+'px';line.style.gridColumn='2/-1';grid.appendChild(line)}}
 }
 function printSelectedDay(){
  const selected=selectedCalendarDate(),day=localDate(selected),rows=departmentAppointments().filter(a=>String(a.start_at).slice(0,10)===day&&String(a.status||'').toLowerCase()!=='anulat').sort((a,b)=>String(a.start_at).localeCompare(String(b.start_at)));

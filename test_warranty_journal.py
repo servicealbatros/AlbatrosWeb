@@ -159,6 +159,13 @@ class WarrantyJournalTests(IsolatedAsyncioTestCase):
         self.send('2 ore')
         self.assertEqual(self.row()['worked_minutes'], 0)
 
+    def test_new_case_without_car_and_invalid_case_number_do_not_inherit_previous_case(self):
+        self.send('B700TST garanție — zgomot')
+        self.assertIn('scrie și numărul', self.send('Garanție nouă — 2 ore')['message'])
+        self.assertIn('nu este valid', self.send('Garanție #999999999999999999999999 — 2 ore')['message'])
+        self.assertEqual(self.row()['worked_minutes'], 0)
+        self.assertEqual(len(self.row()['messages']), 1)
+
     def test_dashboard_entries_are_idempotent_and_corrections_keep_audit(self):
         self.send('B700TST garanție — zgomot')
         data = {'author_id':'bogdan','message':'Schimbat garnitură','hours':'2,5','parts':'garnitură x1',

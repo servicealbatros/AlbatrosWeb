@@ -188,6 +188,10 @@ def receive(db, staff, body, registration, reference, source_id=None, *, inspect
             return previous
         def finish(message, ident=None):
             return remember(conn, key, staff['id'], body, {'message': message, 'case_id': 'warranty:'+str(ident) if ident else case})
+        if explicit and not 0 < int(explicit[1]) <= 9223372036854775807:
+            return finish('Numărul garanției nu este valid. Selectează garanția din Dashboard sau scrie numărul mașinii.')
+        if trigger and not registration and not explicit and re.search(r'\bgarant(?:ie|ia) noua\b', text):
+            return finish('Pentru o garanție nouă, scrie și numărul mașinii. Nu am adăugat ore la garanția precedentă.')
         references = {(m[1].upper(), m[2]) for m in re.finditer(r'\b(APP|PHDEV)\s*-?\s*(\d+)\b', scope_text, re.I)}
         from registration_text import PATTERN
         registrations = {''.join(m.groups()).upper() for m in PATTERN.finditer(scope_text)}

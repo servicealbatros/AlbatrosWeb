@@ -45,6 +45,19 @@ body{font:13px/1.5 "Segoe UI",Arial,sans-serif;color:var(--ink)}button,a,input,s
 .request-state:not(.review){color:#b4232f;background:#fff0f1}.request .schedule-request.booking-review{background:#fff5df;color:#805611;border-color:#e7ca92;cursor:pointer}.request .schedule-request.booking-review:hover{background:#ffedc7}.request-preview .warning{font-size:13px;line-height:1.55;color:#69490d;background:#fff8e9;border-color:#e7ca92}.request-preview .warning p{margin:8px 0 0}.request-preview .dialog-actions .save{background:#2f5ee9;color:#fff}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style>
+<style id="scheduler-job-layout">
+/* Keep each job inside its own time/lane; show drag feedback on the job only. */
+.resource-col{cursor:default}.resource-col.drop-target{background:transparent;box-shadow:none}
+.appointment{padding:4px 6px;cursor:pointer;min-width:0;outline-offset:-2px}
+.appointment:hover,.appointment:focus-visible{z-index:4;outline:2px solid #5685ca;box-shadow:0 2px 6px #223a5b25}
+.appointment strong{line-height:15px}.appointment small{line-height:13px}
+.appointment .work{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;line-height:14px}
+.appointment.compact .work,.appointment.compact .problem-flag,.appointment.compact .ready-flag{display:none}
+.appointment.tiny{padding:0 5px}.appointment.tiny small,.appointment.tiny .work,.appointment.tiny .problem-flag,.appointment.tiny .ready-flag{display:none}
+.appointment .incomplete-btn{opacity:0;bottom:9px}.appointment:hover .incomplete-btn,.appointment:focus-within .incomplete-btn{opacity:1}
+.appointment-drag-ghost{box-sizing:border-box;cursor:grabbing;outline:2px solid #2563eb}
+.appointment-drag-ghost .work{white-space:normal}.now-line{pointer-events:none}
+</style>
 </head>
 <body>
 <header class="top"><a class="scheduler-brand" href="/cereri" aria-label="Albatros — Dashboard"><span class="brand-symbol">A</span><span>ALBATROS <small>RECEPȚIE &amp; ATELIER</small></span></a><span class="header-divider"></span><div class="scheduler-heading"><span>ATELIER</span><h1>Programator</h1></div><nav class="scheduler-nav" aria-label="Navigare principală"><a href="/cereri"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Dashboard</a><a class="nav-ready" href="/cereri/masini-gata"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Mașini gata</a><a href="/cereri/constatari-mecanici"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5v17h14V4h-4M9 10h6M9 15h6"/><rect x="9" y="2" width="6" height="5" rx="1"/></svg>Constatări</a><a href="/cereri/garantii"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6zM8 12l3 3 5-6"/></svg>Garanții</a></nav></header>
@@ -134,7 +147,7 @@ const pad=n=>String(n).padStart(2,'0'),localDate=d=>`${d.getFullYear()}-${pad(d.
 function monday(d){d=new Date(d);d.setHours(0,0,0,0);d.setDate(d.getDate()-((d.getDay()+6)%7));return d}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function api(url,options={}){const r=await fetch(url,{cache:'no-store',headers:{'Content-Type':'application/json'},...options});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.detail||'Eroare');return j}
-let schedulerReadSequence=0,schedulerLiveRenderPending=false,lastGridMinute='';
+let schedulerReadSequence=0,schedulerLiveRenderPending=false,lastGridMinute='',schedulerGestureActive=false;
 async function loadData(options={}){
  const sequence=++schedulerReadSequence,week=localDate(weekStart);
  try{
@@ -143,7 +156,7 @@ async function loadData(options={}){
   const changed=JSON.stringify(next)!==JSON.stringify(data);data=next;
   if(!options.background){render();schedulerLiveRenderPending=false;return}
   if(changed){renderRequests();renderNotifications();schedulerLiveRenderPending=true}
-  const busy=document.querySelector('.appointment.moving,.selection-block,.appointment-drag-ghost,.modal:not(.hidden)');
+  const busy=schedulerGestureActive||document.querySelector('.appointment.moving,.selection-block,.appointment-drag-ghost,.modal:not(.hidden)');
   const minute=new Date().toISOString().slice(0,16);
   if(!busy&&(schedulerLiveRenderPending||minute!==lastGridMinute)){render();schedulerLiveRenderPending=false;lastGridMinute=minute}
  }catch(e){if(options.background)throw e;status(e.message,true)}
@@ -183,26 +196,37 @@ function minuteLabel(minutes){return `${pad(Math.floor(minutes/60))}:${pad(minut
 function minutesFromDate(d){return d.getHours()*60+d.getMinutes()}
 function snapMinute(y,rect,allowEnd=false){const raw=DAY_START_MIN+Math.round((y-rect.top)/SLOT_PX)*SLOT_MIN;return Math.max(DAY_START_MIN,Math.min(allowEnd?DAY_END_MIN:DAY_END_MIN-SLOT_MIN,raw))}
 function isoAt(day,minutes){return `${day}T${minuteLabel(minutes)}`}
+// Allocate a separate lane to every simultaneous job. Touching intervals can
+// share a lane; connected overlap groups keep a stable width while scrolling.
+function appointmentLayout(items){
+ const rows=items.map(a=>({a,start:Math.max(DAY_START_MIN,minutesFromDate(new Date(a.start_at))),end:Math.min(DAY_END_MIN,minutesFromDate(new Date(a.end_at)))})).filter(r=>r.end>r.start).sort((a,b)=>a.start-b.start||b.end-a.end||Number(a.a.id)-Number(b.a.id));
+ let group=[],until=-1,maxLanes=1;
+ const finish=()=>{const ends=[];for(const row of group){let lane=ends.findIndex(end=>end<=row.start);if(lane<0)lane=ends.length;ends[lane]=row.end;row.lane=lane}for(const row of group)row.lanes=ends.length;maxLanes=Math.max(maxLanes,ends.length);group=[]};
+ for(const row of rows){if(group.length&&row.start>=until){finish();until=-1}group.push(row);until=Math.max(until,row.end)}if(group.length)finish();
+ return {rows,maxLanes};
+}
 function renderGrid(){
  const appointments=departmentAppointments(),day=localDate(new Date(+weekStart+selectedDay*86400000)),busyIds=new Set(appointments.filter(a=>String(a.start_at).slice(0,10)===day).map(a=>Number(a.technician_id)));
  const unnotifiedAppointmentIds=new Set((data.pending_notifications||[]).map(n=>Number(n.appointment_id)));
  const techs=departmentTechnicians().sort((a,b)=>(busyIds.has(b.id)?1:0)-(busyIds.has(a.id)?1:0)||a.name.localeCompare(b.name,'ro'));
- const resources=techs,cols=resources.length?`72px repeat(${resources.length},minmax(170px,1fr))`:'72px';
+ const resources=techs,layouts=new Map(resources.map(t=>[t.id,appointmentLayout(appointments.filter(a=>String(a.start_at).slice(0,10)===day&&Number(a.technician_id)===t.id))]));
+ const cols=['72px',...resources.map(t=>`minmax(${Math.max(190,layouts.get(t.id).maxLanes*155)}px,1fr)`)].join(' ');
  const head=document.getElementById('resourceHead');head.style.gridTemplateColumns=cols;
  head.innerHTML='<div class="time-title">Ora</div>'+resources.map(t=>`<div onclick="${t.id?`editTechnician(${t.id})`:''}" style="border-top:4px solid ${t.color}">${esc(t.name)}</div>`).join('');
  const grid=document.getElementById('scheduleGrid');grid.style.gridTemplateColumns=cols;
  let html='<div class="time-col">';for(let i=0;i<=SLOT_COUNT;i++)html+=`<span class="time-mark" style="top:${i*SLOT_PX}px">${minuteLabel(DAY_START_MIN+i*SLOT_MIN)}</span>`;html+='</div>';
  for(const resource of resources){
   html+=`<div class="resource-col" data-tech-id="${resource.id??''}" data-tech-name="${esc(resource.name)}" data-day="${day}">`;
-  for(const a of appointments.filter(x=>String(x.start_at).slice(0,10)===day&&(resource.id?Number(x.technician_id)===resource.id:!x.technician_id))){
+  for(const {a,lane,lanes} of layouts.get(resource.id).rows){
    const s=new Date(a.start_at),e=new Date(a.end_at),startMin=minutesFromDate(s),endMin=minutesFromDate(e);
    if(endMin<=DAY_START_MIN||startMin>=DAY_END_MIN)continue;
-   const top=(Math.max(startMin,DAY_START_MIN)-DAY_START_MIN)/SLOT_MIN*SLOT_PX,height=Math.max(SLOT_PX,(Math.min(endMin,DAY_END_MIN)-Math.max(startMin,DAY_START_MIN))/SLOT_MIN*SLOT_PX);
-   const title=[a.job_number||(`#${a.request_id||a.id}`),a.registration].filter(Boolean).join(' • ');
+   const top=(Math.max(startMin,DAY_START_MIN)-DAY_START_MIN)/SLOT_MIN*SLOT_PX,height=(Math.min(endMin,DAY_END_MIN)-Math.max(startMin,DAY_START_MIN))/SLOT_MIN*SLOT_PX;
+   const reference=(a.job_number||'').replace(a.registration||'','').replace(/^[\s/•-]+/,'');
+   const title=[a.registration,reference||(!a.registration?`#${a.request_id||a.id}`:'')].filter(Boolean).join(' • ');
    const clientUnnotified=!isReadyAppointment(a)&&unnotifiedAppointmentIds.has(Number(a.id));
    const delayed=!isReadyAppointment(a)&&(a.status==='neterminat'||Boolean(a.delay_reported));
    const checkPending=!isReadyAppointment(a)&&Boolean(a.completion_check_pending);
-   html+=`<div class="appointment ${isReadyAppointment(a)?'vehicle-ready':''} ${clientUnnotified?'client-unnotified':''} ${delayed?'work-delayed':''}" data-id="${a.id}" title="${isReadyAppointment(a)?'Deschide verificarea inginerului și mesajul către client':checkPending?'Așteaptă confirmarea mecanicului: strângerea roților și a pieselor/prinderilor':delayed?'Întârziere semnalată de mecanic':clientUnnotified?'Clientul nu a fost anunțat despre decalare':'Click pentru modificare; trage pentru mutare'}" style="top:${top}px;height:${height}px;border-color:${resource.color};background:${resource.color}22"><strong>${esc(title||a.customer_name||'Programare')}</strong><small>${minuteLabel(startMin)}–${minuteLabel(endMin)} • ${esc(a.vehicle||'')}</small><span class="work">${esc(a.operations)}</span>${isReadyAppointment(a)?'<span class="ready-flag">✓ MAȘINĂ GATA</span>':''}${checkPending?'<span class="problem-flag">⚠ VERIFICĂRI MECANIC</span>':''}${delayed?'<span class="problem-flag">⚠ ÎNTÂRZIERE</span>':''}${clientUnnotified?'<span class="problem-flag">⚠ CLIENT NEANUNȚAT</span>':''}${a.status==='programat'?`<button class="incomplete-btn" onclick="markIncomplete(event,${a.id})">Neterminat</button>`:''}${isReadyAppointment(a)?'':'<span class="resize-handle" title="Trage pentru a modifica durata"></span>'}</div>`;
+   html+=`<div class="appointment ${height<=24?'tiny':height<=48?'compact':''} ${isReadyAppointment(a)?'vehicle-ready':''} ${clientUnnotified?'client-unnotified':''} ${delayed?'work-delayed':''}" data-id="${a.id}" title="${esc(title)} · ${minuteLabel(startMin)}–${minuteLabel(endMin)}&#10;${esc(a.operations||'')}&#10;${isReadyAppointment(a)?'Deschide verificarea inginerului și mesajul către client':checkPending?'Așteaptă confirmarea mecanicului: strângerea roților și a pieselor/prinderilor':delayed?'Întârziere semnalată de mecanic':clientUnnotified?'Clientul nu a fost anunțat despre decalare':'Click pentru modificare; trage pentru mutare'}" style="top:${top+2}px;height:${Math.max(1,height-4)}px;left:calc(${lane*100/lanes}% + 4px);right:auto;width:calc(${100/lanes}% - 8px);border-color:${resource.color};background:${resource.color}22"><strong>${esc(title||a.customer_name||'Programare')}</strong><small>${minuteLabel(startMin)}–${minuteLabel(endMin)} • ${esc(a.vehicle||'')}</small><span class="work">${esc(a.operations)}</span>${isReadyAppointment(a)?'<span class="ready-flag">✓ MAȘINĂ GATA</span>':''}${checkPending?'<span class="problem-flag">⚠ VERIFICĂRI MECANIC</span>':''}${delayed?'<span class="problem-flag">⚠ ÎNTÂRZIERE</span>':''}${clientUnnotified?'<span class="problem-flag">⚠ CLIENT NEANUNȚAT</span>':''}${a.status==='programat'?`<button class="incomplete-btn" onclick="markIncomplete(event,${a.id})">Neterminat</button>`:''}${isReadyAppointment(a)?'':'<span class="resize-handle" title="Trage pentru a modifica durata"></span>'}</div>`;
   }
   html+='</div>';
  }
@@ -211,6 +235,7 @@ function renderGrid(){
  grid.querySelectorAll('.appointment').forEach(el=>{
   el.addEventListener('pointerdown',startAppointmentDrag);
   el.addEventListener('contextmenu',event=>{event.preventDefault();editAppointment(event,Number(el.dataset.id))});
+  el.tabIndex=0;
   if(el.classList.contains('vehicle-ready')){
    el.tabIndex=0;el.setAttribute('role','link');
    el.setAttribute('aria-label','Mașină gata — deschide verificarea inginerului și mesajul către client');
@@ -218,6 +243,10 @@ function renderGrid(){
    el.addEventListener('keydown',event=>{
     if(event.key==='Enter'||event.key===' '){event.preventDefault();openReadyVehicle(Number(el.dataset.id))}
    });
+  }else{
+   el.setAttribute('role','button');
+   el.setAttribute('aria-label','Deschide programarea '+el.querySelector('strong').textContent);
+   el.addEventListener('keydown',event=>{if(event.target===el&&(event.key==='Enter'||event.key===' ')){event.preventDefault();editAppointment(event,Number(el.dataset.id))}});
   }
  });
  window.AlbatrosReadyAlerts?.applyInspectionAttention?.();
@@ -249,24 +278,25 @@ async function printDateRange(){
  }catch(e){popup.close();status(e.message,true)}
 }
 function startCreateDrag(ev){
- if(ev.button!==0||ev.target.closest('.appointment'))return;ev.preventDefault();const col=ev.currentTarget,rect=col.getBoundingClientRect(),anchor=snapMinute(ev.clientY,rect),selection=document.createElement('div');selection.className='selection-block';col.appendChild(selection);let start=anchor,end=Math.min(DAY_END_MIN,anchor+SLOT_MIN);
+ if(ev.button!==0||ev.target.closest('.appointment'))return;ev.preventDefault();schedulerGestureActive=true;const col=ev.currentTarget,rect=col.getBoundingClientRect(),anchor=snapMinute(ev.clientY,rect),selection=document.createElement('div');selection.className='selection-block';col.appendChild(selection);let start=anchor,end=Math.min(DAY_END_MIN,anchor+SLOT_MIN);
  const draw=()=>{selection.style.top=((start-DAY_START_MIN)/SLOT_MIN*SLOT_PX)+'px';selection.style.height=((end-start)/SLOT_MIN*SLOT_PX)+'px'};draw();
- const move=e=>{const point=snapMinute(e.clientY,rect,true);start=Math.min(anchor,point);end=Math.max(anchor+SLOT_MIN,point);if(point<anchor){start=point;end=anchor+SLOT_MIN}start=Math.max(DAY_START_MIN,start);end=Math.min(DAY_END_MIN,Math.max(start+SLOT_MIN,end));draw()};
- const up=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);selection.remove();openAppointment({technician_id:col.dataset.techId||'',date:col.dataset.day,start,duration:(end-start)/60})};
- document.addEventListener('pointermove',move);document.addEventListener('pointerup',up,{once:true});
+ const move=e=>{if(e.pointerId!==ev.pointerId)return;const point=snapMinute(e.clientY,rect,true);start=Math.min(anchor,point);end=Math.max(anchor+SLOT_MIN,point);if(point<anchor){start=point;end=anchor+SLOT_MIN}start=Math.max(DAY_START_MIN,start);end=Math.min(DAY_END_MIN,Math.max(start+SLOT_MIN,end));draw()};
+ const cleanup=()=>{schedulerGestureActive=false;document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);document.removeEventListener('pointercancel',cancel);document.removeEventListener('keydown',key);window.removeEventListener('blur',cancel);selection.remove()};
+ const up=e=>{if(e.pointerId!==ev.pointerId)return;cleanup();openAppointment({technician_id:col.dataset.techId||'',date:col.dataset.day,start,duration:(end-start)/60})};
+ const cancel=()=>cleanup(),key=e=>{if(e.key==='Escape'){e.preventDefault();cancel()}};
+ document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);document.addEventListener('pointercancel',cancel);document.addEventListener('keydown',key);window.addEventListener('blur',cancel);
 }
 function startAppointmentDrag(ev){
- if(ev.button!==0||ev.target.closest('.incomplete-btn'))return;ev.stopPropagation();const el=ev.currentTarget,a=data.appointments.find(x=>Number(x.id)===Number(el.dataset.id));if(!a||isReadyAppointment(a))return;ev.preventDefault();const resizing=!!ev.target.closest('.resize-handle'),originalStart=new Date(a.start_at),originalEnd=new Date(a.end_at),duration=(originalEnd-originalStart)/60000,downX=ev.clientX,downY=ev.clientY;let moved=resizing;el.classList.add('moving');
+ if(ev.button!==0||ev.target.closest('.incomplete-btn'))return;ev.stopPropagation();const el=ev.currentTarget,a=data.appointments.find(x=>Number(x.id)===Number(el.dataset.id));if(!a||isReadyAppointment(a))return;ev.preventDefault();const resizing=!!ev.target.closest('.resize-handle'),originalStart=new Date(a.start_at),originalEnd=new Date(a.end_at),duration=(originalEnd-originalStart)/60000,downX=ev.clientX,downY=ev.clientY;let moved=false;
  let targetCol=el.closest('.resource-col'),targetStart=minutesFromDate(originalStart),targetEnd=minutesFromDate(originalEnd);
  const sourceRect=el.getBoundingClientRect(),grabOffset=ev.clientY-sourceRect.top;
- const ghost=resizing?null:el.cloneNode(true);
- if(ghost){ghost.querySelector('.incomplete-btn')?.remove();ghost.querySelector('.resize-handle')?.remove();ghost.className='appointment-drag-ghost';ghost.style.left=sourceRect.left+'px';ghost.style.top=sourceRect.top+'px';ghost.style.width=sourceRect.width+'px';ghost.style.height=sourceRect.height+'px';ghost.style.borderColor=getComputedStyle(el).borderLeftColor;ghost.style.background=getComputedStyle(el).backgroundColor;document.body.appendChild(ghost)}
- const highlight=col=>{document.querySelectorAll('.resource-col.drop-target').forEach(x=>x.classList.remove('drop-target'));col?.classList.add('drop-target')};highlight(targetCol);
- const move=e=>{if(!moved&&Math.hypot(e.clientX-downX,e.clientY-downY)<5)return;moved=true;const col=document.elementsFromPoint(e.clientX,e.clientY).find(x=>x.classList?.contains('resource-col'));if(col)targetCol=col;const rect=targetCol.getBoundingClientRect();if(resizing){targetEnd=Math.max(targetStart+SLOT_MIN,snapMinute(e.clientY,rect,true));el.style.height=((targetEnd-targetStart)/SLOT_MIN*SLOT_PX)+'px'}else{targetStart=snapMinute(e.clientY-grabOffset,{top:rect.top});targetEnd=targetStart+duration;if(targetEnd>DAY_END_MIN){targetEnd=DAY_END_MIN;targetStart=targetEnd-duration}if(targetStart<DAY_START_MIN){targetStart=DAY_START_MIN;targetEnd=targetStart+duration}ghost.style.left=(rect.left+3)+'px';ghost.style.top=(rect.top+(targetStart-DAY_START_MIN)/SLOT_MIN*SLOT_PX)+'px';ghost.style.width=Math.max(40,rect.width-6)+'px'}highlight(targetCol);status(resizing?`Durată: ${minuteLabel(targetStart)}–${minuteLabel(targetEnd)}`:`Mutare la ${targetCol.dataset.techName||'Nerepartizat'} • ${minuteLabel(targetStart)}–${minuteLabel(targetEnd)}`)};
- const cleanup=()=>{ghost?.remove();document.querySelectorAll('.resource-col.drop-target').forEach(x=>x.classList.remove('drop-target'));el.classList.remove('moving')};
- const finish=async e=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointercancel',cancel);cleanup();if(!moved)return;try{await api(`/api/scheduler/appointments/${a.id}`,{method:'POST',body:JSON.stringify({technician_id:targetCol.dataset.techId?Number(targetCol.dataset.techId):null,start_at:isoAt(targetCol.dataset.day,targetStart),end_at:isoAt(targetCol.dataset.day,targetEnd)})});status(resizing?'Durata a fost actualizată.':`Lucrarea a fost mutată la ${targetCol.dataset.techName||'Nerepartizat'}.`);await loadData()}catch(e){status(e.message,true);renderGrid()}};
- const cancel=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',finish);cleanup();renderGrid()};
- document.addEventListener('pointermove',move);document.addEventListener('pointerup',finish,{once:true});document.addEventListener('pointercancel',cancel,{once:true});
+ let ghost=null;schedulerGestureActive=true;
+ const begin=()=>{moved=true;el.classList.add('moving');if(resizing)return;ghost=el.cloneNode(true);ghost.querySelector('.incomplete-btn')?.remove();ghost.querySelector('.resize-handle')?.remove();ghost.className='appointment-drag-ghost';ghost.removeAttribute('tabindex');ghost.style.right='auto';ghost.style.left=sourceRect.left+'px';ghost.style.top=sourceRect.top+'px';ghost.style.width=sourceRect.width+'px';ghost.style.height=sourceRect.height+'px';ghost.style.borderColor=getComputedStyle(el).borderLeftColor;ghost.style.background=getComputedStyle(el).backgroundColor;document.body.appendChild(ghost)};
+ const move=e=>{if(e.pointerId!==ev.pointerId)return;if(!moved){if(Math.hypot(e.clientX-downX,e.clientY-downY)<6)return;begin()}const col=document.elementsFromPoint(e.clientX,e.clientY).find(x=>x.classList?.contains('resource-col'));if(col&&!resizing)targetCol=col;const rect=targetCol.getBoundingClientRect();if(resizing){targetEnd=Math.max(targetStart+SLOT_MIN,snapMinute(e.clientY,rect,true));el.style.height=Math.max(1,(targetEnd-targetStart)/SLOT_MIN*SLOT_PX-4)+'px'}else{targetStart=snapMinute(e.clientY-grabOffset,{top:rect.top});targetEnd=targetStart+duration;if(targetEnd>DAY_END_MIN){targetEnd=DAY_END_MIN;targetStart=targetEnd-duration}if(targetStart<DAY_START_MIN){targetStart=DAY_START_MIN;targetEnd=targetStart+duration}ghost.style.left=(rect.left+4)+'px';ghost.style.top=(rect.top+(targetStart-DAY_START_MIN)/SLOT_MIN*SLOT_PX+2)+'px';ghost.style.width=Math.min(sourceRect.width,rect.width-8)+'px'}status(resizing?`Durată: ${minuteLabel(targetStart)}–${minuteLabel(targetEnd)}`:`Mutare la ${targetCol.dataset.techName||'Nerepartizat'} • ${minuteLabel(targetStart)}–${minuteLabel(targetEnd)}`)};
+ const cleanup=()=>{schedulerGestureActive=false;document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',finish);document.removeEventListener('pointercancel',cancel);document.removeEventListener('keydown',key);window.removeEventListener('blur',cancel);ghost?.remove();el.classList.remove('moving')};
+ const finish=async e=>{if(e.pointerId!==ev.pointerId)return;cleanup();if(!moved){showAppointmentDetails(a);return}if(Number(targetCol.dataset.techId)===Number(a.technician_id)&&isoAt(targetCol.dataset.day,targetStart)===String(a.start_at).slice(0,16)&&isoAt(targetCol.dataset.day,targetEnd)===String(a.end_at).slice(0,16)){renderGrid();return}try{await api(`/api/scheduler/appointments/${a.id}`,{method:'POST',body:JSON.stringify({technician_id:targetCol.dataset.techId?Number(targetCol.dataset.techId):null,start_at:isoAt(targetCol.dataset.day,targetStart),end_at:isoAt(targetCol.dataset.day,targetEnd)})});status(resizing?'Durata a fost actualizată.':`Lucrarea a fost mutată la ${targetCol.dataset.techName||'Nerepartizat'}.`);await loadData()}catch(e){status(e.message,true);renderGrid()}};
+ const cancel=()=>{cleanup();renderGrid()},key=e=>{if(e.key==='Escape'){e.preventDefault();cancel()}};
+ document.addEventListener('pointermove',move);document.addEventListener('pointerup',finish);document.addEventListener('pointercancel',cancel);document.addEventListener('keydown',key);window.addEventListener('blur',cancel);
 }
 function shiftWeek(days){weekStart=new Date(+weekStart+days*86400000);loadData()}function goToday(){const today=new Date();weekStart=monday(today);selectedDay=(today.getDay()+6)%7;loadData()}function jumpToDate(value){if(!value)return;const parts=value.split('-').map(Number),chosen=new Date(parts[0],parts[1]-1,parts[2]);if(Number.isNaN(chosen.getTime()))return;weekStart=monday(chosen);selectedDay=(chosen.getDay()+6)%7;capacityPopover.classList.add('hidden');loadData()}
 async function toggleCapacityCalendar(){const pop=document.getElementById('capacityPopover'),opening=pop.classList.contains('hidden');pop.classList.toggle('hidden');if(!opening)return;const selected=selectedCalendarDate();capacityView=new Date(selected.getFullYear(),selected.getMonth(),1);await loadCapacityCalendar()}

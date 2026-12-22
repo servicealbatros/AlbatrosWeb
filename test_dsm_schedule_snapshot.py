@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import communicated_schedule
 import database
@@ -203,6 +203,23 @@ class ScheduleSnapshotTests(unittest.TestCase):
         reader.assert_awaited_once_with(self.db,date(2026,12,7),date(2026,12,13))
         self.assertTrue(result['ok'])
         self.assertEqual(result['date_from'],'2026-12-07')
+
+
+class FreshCalendarReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_calendar_tab_is_reloaded_before_reading_its_events(self):
+        manager = MagicMock()
+        manager.__aenter__.return_value = MagicMock()
+        with patch.object(sync, '_dsm_target', return_value={
+                'url':'https://apps.dsmpro.ro/special/appointments/index',
+                'webSocketDebuggerUrl':'ws://synthetic-calendar'}), \
+             patch.object(sync.websockets, 'connect', return_value=manager), \
+             patch.object(sync, '_call', AsyncMock()) as calls, \
+             patch.object(sync, '_eval', AsyncMock(return_value='2026-12-22')), \
+             patch.object(sync, '_wait_ready', AsyncMock()), \
+             patch.object(sync, '_wait_valid_schedule_snapshot', AsyncMock(return_value=[])):
+            self.assertEqual(await sync._read_dsm_schedule_existing_tab(date(2026,12,22)), [])
+        self.assertTrue(any(c.args[2:] == ('Page.reload', {'ignoreCache': True})
+                            for c in calls.await_args_list))
 
 
 if __name__ == '__main__':

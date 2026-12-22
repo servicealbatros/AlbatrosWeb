@@ -32,7 +32,7 @@ RUN python -m unittest test_dsm_reception_audit.py test_dsm_reception_review.py 
 RUN python -m unittest test_dsm_schedule_snapshot.py test_dsm_booking_reconciliation.py test_dsm_offer_lifecycle.py test_communicated_schedule.py test_dsm_acceptance_evidence.py
 RUN python -m unittest test_offer_pricing.py
 RUN python -m unittest test_offer_search_status.py
-RUN python -m unittest test_scheduler_interaction.py
+RUN python -m unittest test_scheduler_interaction.py test_scheduler_source_audit.py
 RUN python -m unittest test_brake_scope.py test_whatsapp_intake_resume.py test_brake_shared_axles.py
 RUN python -m unittest test_customer_intake_conversation.py
 RUN python -m unittest test_labour_independent.py test_labour_fallback_runner.py

@@ -170,6 +170,10 @@ async def _read_dsm_schedule_existing_tab(target_date: date) -> list[dict]:
             if urlparse(original_url).path != urlparse(schedule_url).path:
                 await _call(ws, 1, 'Page.navigate', {'url': schedule_url})
                 navigated = True
+            else:
+                # The dedicated tab can retain an old FullCalendar event store.
+                # Read a fresh page even when it is already on the desired date.
+                await _call(ws, 1, 'Page.reload', {'ignoreCache': True})
             await _wait_ready(ws, 2)
             wanted = target_date.isoformat()
             for offset in range(11):

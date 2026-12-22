@@ -73,7 +73,9 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
                 width=min(a['x']+a['width'],b['x']+b['width'])-max(a['x'],b['x'])
                 height=min(a['y']+a['height'],b['y']+b['height'])-max(a['y'],b['y'])
                 self.assertFalse(width>0.1 and height>0.1, (a,b))
-        self.assertGreater(boxes[4]['width'],boxes[0]['width']*2)
+        self.assertAlmostEqual(boxes[4]['width'],boxes[0]['width'])
+        self.assertAlmostEqual(boxes[0]['x'],boxes[1]['x'])
+        self.assertGreaterEqual(boxes[1]['y'],boxes[0]['y']+boxes[0]['height'])
         await self.page.set_viewport_size({'width':1024,'height':768})
         self.assertGreater((await self.box(1))['width'],40)
 
@@ -95,8 +97,29 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before,after)
         self.assertEqual(await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollWidth'),scroll_before)
 
+    async def test_real_conflicts_warn_without_changing_times_and_local_work_is_labeled(self):
+        before=copy.deepcopy(self.data['appointments'])
+        self.data['appointments'][0].update(source='albatros_safe_local',continued_from_id=99)
+        await self.page.evaluate('loadData()')
+        self.assertIn('4 lucrări',await self.page.inner_text('#scheduleConflicts'))
+        self.assertEqual(await self.page.locator('.appointment.has-time-conflict').count(),4)
+        self.assertIn('Continuare locală',await self.page.locator('.appointment[data-id="1"]').inner_text())
+        self.assertIn('08:30–10:00',await self.page.locator('.appointment[data-id="1"] .appointment-time').inner_text())
+        self.assertFalse(await self.page.locator('.appointment[data-id="5"]').evaluate("e=>e.classList.contains('has-time-conflict')"))
+        self.assertEqual([(r['start_at'],r['end_at']) for r in self.data['appointments']],
+                         [(r['start_at'],r['end_at']) for r in before])
+        self.assertEqual(self.posts,[])
+
+    async def test_empty_day_has_no_conflict_warning_and_keeps_slot_selection(self):
+        self.data['appointments']=[]
+        await self.page.evaluate('loadData()')
+        self.assertFalse(await self.page.locator('#scheduleConflicts').is_visible())
+        self.assertEqual(await self.page.locator('.appointment').count(),0)
+        self.assertGreater(await self.page.locator('#scheduleGrid').evaluate('e=>e.offsetHeight'),600)
+
     async def test_click_opens_only_that_job_without_starting_a_move_or_write(self):
         for ident in (1,2,3,4,5):
+            await self.page.locator(f'.appointment[data-id="{ident}"]').scroll_into_view_if_needed()
             rect=await self.box(ident)
             await self.page.mouse.move(rect['x']+25,rect['y']+6)
             await self.page.mouse.down()
@@ -113,7 +136,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         destination=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,rect['y']+44,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
         self.assertEqual(await self.page.locator('.appointment-drag-ghost').count(),1)
         self.assertEqual(await self.page.locator('.resource-col.drop-target').count(),0)
         await self.page.keyboard.press('Escape')
@@ -122,7 +145,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         rect=await self.box(2)
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,rect['y']+44,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
         await self.page.mouse.up()
         await self.page.wait_for_function("data.appointments.find(a=>a.id===2).technician_id===2")
         self.assertEqual(len(self.posts),1)
@@ -135,7 +158,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         rect=await self.box(1)
         await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']-3)
         await self.page.mouse.down()
-        await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']+35,steps=5)
+        await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']-3+await self.page.evaluate('calendarPosition(630)-calendarPosition(600)'),steps=5)
         await self.page.mouse.up()
         await self.page.wait_for_function("data.appointments.find(a=>a.id===1).end_at==='2026-12-22T10:30'")
         self.assertEqual(len(self.posts),1)
@@ -143,13 +166,15 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts[0][1]['start_at'],'2026-12-22T08:30')
 
     async def test_blank_slot_and_cancelled_selection_do_not_select_entire_column(self):
+        await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollTop=calendarPosition(630)-80')
         col=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
-        await self.page.mouse.click(col['x']+30,col['y']+152)
+        slot=col['y']+await self.page.evaluate('calendarPosition(630)')+10
+        await self.page.mouse.click(col['x']+30,slot)
         self.assertEqual(await self.page.input_value('#appointmentId'),'')
         self.assertEqual(await self.page.input_value('#appointmentStart'),'10:30')
         self.assertEqual(float(await self.page.input_value('#appointmentDuration')),0.5)
         await self.page.evaluate('closeAppointment()')
-        await self.page.mouse.move(col['x']+30,col['y']+152)
+        await self.page.mouse.move(col['x']+30,slot)
         await self.page.mouse.down()
         await self.page.keyboard.press('Escape')
         await self.page.mouse.up()
@@ -158,6 +183,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts,[])
 
     async def test_keyboard_and_ready_car_keep_their_own_actions(self):
+        await self.page.locator('.appointment[data-id="3"]').scroll_into_view_if_needed()
         await self.page.locator('.appointment[data-id="3"]').focus()
         await self.page.keyboard.press('Enter')
         self.assertEqual(await self.page.input_value('#appointmentId'),'3')
@@ -167,6 +193,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts,[])
 
     async def test_live_refresh_during_click_keeps_the_selected_job(self):
+        await self.page.locator('.appointment[data-id="4"]').scroll_into_view_if_needed()
         rect=await self.box(4)
         await self.page.mouse.move(rect['x']+20,rect['y']+7)
         await self.page.mouse.down()
@@ -184,7 +211,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         destination=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,rect['y']+44,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
         await self.page.mouse.up()
         await self.page.wait_for_selector('#status[role="alert"]')
         self.assertIn('Interval ocupat',await self.page.inner_text('#status'))

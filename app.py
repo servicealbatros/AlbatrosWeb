@@ -8230,6 +8230,26 @@ def scheduler_appointment_details(appointment_id: int):
     return {"appointment": appointment}
 
 
+@app.get('/api/dashboard/master/scheduler/source-audit')
+async def scheduler_source_audit(request: Request, date: str):
+    _master_access(request)
+    try:
+        day = datetime.strptime(date, '%Y-%m-%d')
+        if day.date().isoformat() != date:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422, 'Data trebuie să fie AAAA-LL-ZZ.') from None
+    from dsm_schedule_sync import read_dsm_schedule
+    from scheduler_source_audit import build
+    try:
+        native = await read_dsm_schedule(day.date())
+    except Exception:
+        raise HTTPException(502, 'Calendarul DSM curent nu a putut fi citit; programările au rămas neschimbate.') from None
+    return build(date, native,
+                 scheduler_list_appointments(DB_PATH, day.isoformat(), (day + timedelta(days=1)).isoformat()),
+                 scheduler_list_technicians(DB_PATH, include_inactive=True))
+
+
 @app.post('/api/dashboard/master/scheduler/vehicle-identities')
 async def refresh_scheduler_vehicle_identities(request: Request):
     _master_access(request)

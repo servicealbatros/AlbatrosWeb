@@ -210,7 +210,7 @@ function renderGrid(){
  const unnotifiedAppointmentIds=new Set((data.pending_notifications||[]).map(n=>Number(n.appointment_id)));
  const techs=departmentTechnicians().sort((a,b)=>(busyIds.has(b.id)?1:0)-(busyIds.has(a.id)?1:0)||a.name.localeCompare(b.name,'ro'));
  const resources=techs,layouts=new Map(resources.map(t=>[t.id,appointmentLayout(appointments.filter(a=>String(a.start_at).slice(0,10)===day&&Number(a.technician_id)===t.id))]));
- const cols=['72px',...resources.map(t=>`minmax(${Math.max(190,layouts.get(t.id).maxLanes*155)}px,1fr)`)].join(' ');
+ const cols=resources.length?`72px repeat(${resources.length},minmax(170px,1fr))`:'72px';
  const head=document.getElementById('resourceHead');head.style.gridTemplateColumns=cols;
  head.innerHTML='<div class="time-title">Ora</div>'+resources.map(t=>`<div onclick="${t.id?`editTechnician(${t.id})`:''}" style="border-top:4px solid ${t.color}">${esc(t.name)}</div>`).join('');
  const grid=document.getElementById('scheduleGrid');grid.style.gridTemplateColumns=cols;

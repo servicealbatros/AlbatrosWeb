@@ -68,14 +68,32 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
     async def test_simultaneous_and_quarter_hour_jobs_never_cover_each_other(self):
         boxes = [await self.box(i) for i in range(1,8)]
         for i,a in enumerate(boxes):
-            self.assertGreater(a['width'],130)
+            self.assertGreater(a['width'],40)
             for b in boxes[i+1:]:
                 width=min(a['x']+a['width'],b['x']+b['width'])-max(a['x'],b['x'])
                 height=min(a['y']+a['height'],b['y']+b['height'])-max(a['y'],b['y'])
                 self.assertFalse(width>0.1 and height>0.1, (a,b))
         self.assertGreater(boxes[4]['width'],boxes[0]['width']*2)
         await self.page.set_viewport_size({'width':1024,'height':768})
-        self.assertGreater((await self.box(1))['width'],130)
+        self.assertGreater((await self.box(1))['width'],40)
+
+    async def test_mechanic_columns_stay_equal_and_do_not_widen_for_overlaps(self):
+        self.data['technicians'] += [dict(id=i,name=f'Mecanic {i}',active=1,
+                                         department='mecanica',color='#5581bf',skills={})
+                                      for i in range(4,9)]
+        await self.page.evaluate('loadData()')
+        columns=self.page.locator('.resource-col')
+        before=await columns.evaluate_all('(els)=>els.map(e=>e.getBoundingClientRect().width)')
+        self.assertEqual(len(before),8)
+        self.assertLess(max(before)-min(before),1)
+        self.assertLessEqual(max(before),171)
+        self.assertGreater((await self.box(1))['width'],40)
+        scroll_before=await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollWidth')
+        self.data['appointments']=[self.data['appointments'][0]]
+        await self.page.evaluate('loadData()')
+        after=await columns.evaluate_all('(els)=>els.map(e=>e.getBoundingClientRect().width)')
+        self.assertEqual(before,after)
+        self.assertEqual(await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollWidth'),scroll_before)
 
     async def test_click_opens_only_that_job_without_starting_a_move_or_write(self):
         for ident in (1,2,3,4,5):

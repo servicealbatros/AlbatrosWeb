@@ -115,7 +115,28 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         await self.page.evaluate('loadData()')
         self.assertFalse(await self.page.locator('#scheduleConflicts').is_visible())
         self.assertEqual(await self.page.locator('.appointment').count(),0)
-        self.assertGreater(await self.page.locator('#scheduleGrid').evaluate('e=>e.offsetHeight'),600)
+        self.assertGreaterEqual(await self.page.locator('#scheduleGrid').evaluate('e=>e.offsetHeight'),260)
+
+    async def test_large_time_gaps_do_not_create_empty_space_between_cards(self):
+        self.data['appointments']=[self.data['appointments'][0],
+                                  {**self.data['appointments'][1], 'start_at':'2026-12-22T16:00',
+                                   'end_at':'2026-12-22T17:00'}]
+        await self.page.evaluate('loadData()')
+        first,second=await self.box(1),await self.box(2)
+        gap=second['y']-first['y']-first['height']
+        self.assertGreaterEqual(gap,4)
+        self.assertLessEqual(gap,8)
+        self.assertAlmostEqual(first['x'],second['x'])
+        self.assertIn('16:00–17:00',await self.page.locator('.appointment[data-id="2"]').inner_text())
+        self.assertEqual(await self.page.locator('.time-col,.calendar-time-band').count(),0)
+        self.assertEqual(self.posts,[])
+
+    async def test_blank_click_suggests_a_free_interval_instead_of_position_time(self):
+        await self.page.evaluate('data.appointments=data.appointments.slice(0,1);renderGrid()')
+        col=await self.page.locator('.resource-col[data-tech-id="1"]').bounding_box()
+        await self.page.mouse.click(col['x']+25,col['y']+150)
+        self.assertEqual(await self.page.input_value('#appointmentStart'),'10:00')
+        self.assertEqual(self.posts,[])
 
     async def test_click_opens_only_that_job_without_starting_a_move_or_write(self):
         for ident in (1,2,3,4,5):
@@ -136,7 +157,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         destination=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+60,steps=6)
         self.assertEqual(await self.page.locator('.appointment-drag-ghost').count(),1)
         self.assertEqual(await self.page.locator('.resource-col.drop-target').count(),0)
         await self.page.keyboard.press('Escape')
@@ -145,12 +166,13 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         rect=await self.box(2)
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+60,steps=6)
         await self.page.mouse.up()
         await self.page.wait_for_function("data.appointments.find(a=>a.id===2).technician_id===2")
         self.assertEqual(len(self.posts),1)
         self.assertEqual(self.posts[0][0],'/api/scheduler/appointments/2')
-        self.assertEqual(self.posts[0][1]['start_at'],'2026-12-22T09:00')
+        self.assertEqual(self.posts[0][1]['start_at'],'2026-12-22T08:30')
+        self.assertEqual(self.posts[0][1]['end_at'],'2026-12-22T09:00')
         self.assertEqual(self.data['appointments'][0],before[0])
         self.assertEqual(self.data['appointments'][2:],before[2:])
 
@@ -158,7 +180,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         rect=await self.box(1)
         await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']-3)
         await self.page.mouse.down()
-        await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']-3+await self.page.evaluate('calendarPosition(630)-calendarPosition(600)'),steps=5)
+        await self.page.mouse.move(rect['x']+20,rect['y']+rect['height']-3+38,steps=5)
         await self.page.mouse.up()
         await self.page.wait_for_function("data.appointments.find(a=>a.id===1).end_at==='2026-12-22T10:30'")
         self.assertEqual(len(self.posts),1)
@@ -166,12 +188,12 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts[0][1]['start_at'],'2026-12-22T08:30')
 
     async def test_blank_slot_and_cancelled_selection_do_not_select_entire_column(self):
-        await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollTop=calendarPosition(630)-80')
+        await self.page.locator('.grid-scroll').evaluate('(e)=>e.scrollTop=0')
         col=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
-        slot=col['y']+await self.page.evaluate('calendarPosition(630)')+10
+        slot=col['y']+160
         await self.page.mouse.click(col['x']+30,slot)
         self.assertEqual(await self.page.input_value('#appointmentId'),'')
-        self.assertEqual(await self.page.input_value('#appointmentStart'),'10:30')
+        self.assertEqual(await self.page.input_value('#appointmentStart'),'08:30')
         self.assertEqual(float(await self.page.input_value('#appointmentDuration')),0.5)
         await self.page.evaluate('closeAppointment()')
         await self.page.mouse.move(col['x']+30,slot)
@@ -211,7 +233,7 @@ class SchedulerInteractionTests(unittest.IsolatedAsyncioTestCase):
         destination=await self.page.locator('.resource-col[data-tech-id="2"]').bounding_box()
         await self.page.mouse.move(rect['x']+25,rect['y']+6)
         await self.page.mouse.down()
-        await self.page.mouse.move(destination['x']+30,destination['y']+await self.page.evaluate('calendarPosition(540)')+10,steps=6)
+        await self.page.mouse.move(destination['x']+30,destination['y']+60,steps=6)
         await self.page.mouse.up()
         await self.page.wait_for_selector('#status[role="alert"]')
         self.assertIn('Interval ocupat',await self.page.inner_text('#status'))

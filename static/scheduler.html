@@ -220,6 +220,7 @@ function renderGrid(){
    });
   }
  });
+ window.AlbatrosReadyAlerts?.applyInspectionAttention?.();
  if(resources.length&&day===localDate(new Date())){const now=new Date(),top=(minutesFromDate(now)-DAY_START_MIN)/SLOT_MIN*SLOT_PX;if(top>=0&&top<=SLOT_COUNT*SLOT_PX){const line=document.createElement('div');line.className='now-line';line.style.top=top+'px';line.style.gridColumn='2/-1';grid.appendChild(line)}}
 }
 function printSelectedDay(){

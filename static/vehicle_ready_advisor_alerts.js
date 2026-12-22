@@ -10,6 +10,8 @@
   const baseTitle = document.title;
   let running = false, queued = false, stopped = false, controller, audio, toast, toastTimer, toastKeys = [];
   let panelSignature = '', soundEnabled = false;
+  let pendingInspectionIds = new Set();
+  const originalNavigation = new WeakMap(), originalReadyLabels = new WeakMap();
   try { soundEnabled = localStorage.getItem(soundKey) === 'true'; } catch (_) {}
 
   const style = document.createElement('style');
@@ -32,6 +34,12 @@
     .adv-ready-car:hover{border-color:#85b397;text-decoration:underline}
     .adv-ready-sound:focus-visible,.adv-ready-action:focus-visible,.adv-ready-car:focus-visible,.adv-ready-close:focus-visible{outline:3px solid #a0bfa8;outline-offset:3px}
     .ready-stat.is-ready-attention{background:#edf8f0;box-shadow:inset 0 -3px #4d9269}
+    @keyframes inspectionReadyPulse{0%,100%{box-shadow:0 0 0 2px #27955b55}50%{box-shadow:0 0 0 6px #27955ba0,0 0 15px #27955b44}}
+    .appointment.vehicle-ready.inspection-attention{animation:inspectionReadyPulse 1.8s ease-in-out infinite!important;background:#d9f5e5!important;border-color:#238454!important}
+    .ready-inspection-attention{animation:inspectionReadyPulse 1.8s ease-in-out infinite!important}
+    .ready-inspection-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;padding:1px 5px;border-radius:5px;background:#ffe6ad;color:#71490b;font-size:12px;font-weight:800}
+    .ready-flag.inspection-pending-flag{color:#78500d}
+    @media(prefers-reduced-motion:reduce){.appointment.vehicle-ready.inspection-attention,.ready-inspection-attention{animation:none!important;box-shadow:0 0 0 2px #27955b88}}
     .adv-ready-toast{position:fixed;right:22px;bottom:22px;z-index:90;max-width:min(370px,calc(100vw - 32px));padding:16px 42px 16px 17px;border:1px solid #bad6c4;border-left:4px solid #347757;border-radius:11px;background:#fff;box-shadow:0 10px 40px #17372b26;font:12px/1.6 "Segoe UI",system-ui,sans-serif;color:#2b5741}
     .adv-ready-toast a{display:block;color:#31734e;margin-top:8px;font-size:11px;font-weight:650;text-decoration:underline}
     .adv-ready-close{position:absolute;right:8px;top:7px;padding:3px 8px;border:0;background:transparent;color:#7a8a80;font-size:18px;cursor:pointer}
@@ -65,9 +73,45 @@
   else host.append(controls, panel);
   const pending = row => row.notification_status !== 'cancelled' && (row.notification_status !== 'sent' || row.delivery_status === 'failed');
   const actionable = row => row.inspected === true && !row.notification_status && /^[1-9]\d*$/.test(String(row.id));
+  const awaitingInspection = row => row.inspected === false && (!row.notification_status || row.notification_status === 'cancelled') && /^[1-9]\d*$/.test(String(row.id));
   const vehicleUrl = row => '/cereri/masini-gata?appointment_id=' + encodeURIComponent(row.id);
   const groupUrl = rows => rows.length === 1 ? vehicleUrl(rows[0]) : '/cereri/masini-gata?filter=ready';
   const eventKey = row => String(row.id) + ':' + String(row.inspection_at || 'verified');
+
+  function applyInspectionAttention() {
+    const count = pendingInspectionIds.size;
+    document.querySelectorAll('.appointment[data-id]').forEach(card => {
+      const needsInspection = card.classList.contains('vehicle-ready') && pendingInspectionIds.has(String(card.dataset.id));
+      card.classList.toggle('inspection-attention', needsInspection);
+      const flag = card.querySelector('.ready-flag');
+      if (flag) {
+        if (!originalReadyLabels.has(flag)) originalReadyLabels.set(flag, flag.textContent);
+        flag.textContent = needsInspection ? '✓ GATA · DE VERIFICAT' : originalReadyLabels.get(flag);
+        flag.classList.toggle('inspection-pending-flag', needsInspection);
+      }
+    });
+    document.querySelectorAll('.nav-ready, #readyVehiclesTile').forEach(link => {
+      if (!originalNavigation.has(link)) originalNavigation.set(link, {href: link.getAttribute('href'), title: link.getAttribute('title'), label: link.getAttribute('aria-label')});
+      const original = originalNavigation.get(link);
+      link.classList.toggle('ready-inspection-attention', count > 0);
+      if (count) {
+        link.setAttribute('href', '/cereri/masini-gata?filter=inspection');
+        link.setAttribute('aria-label', `Mașini gata: ${count} de verificat`);
+      } else {
+        link.setAttribute('href', original.href || '/cereri/masini-gata');
+        if (original.label === null) link.removeAttribute('aria-label'); else link.setAttribute('aria-label', original.label);
+      }
+      if (link.classList.contains('nav-ready')) {
+        if (count) link.title = `${count} mașini gata la mecanic, în așteptarea controlului final.`;
+        else if (original.title === null) link.removeAttribute('title'); else link.setAttribute('title', original.title);
+        let badge = link.querySelector('[data-inspection-count]');
+        if (count) {
+          if (!badge) { badge = el('span', null, 'ready-inspection-count'); badge.dataset.inspectionCount = ''; badge.setAttribute('aria-hidden', 'true'); link.append(badge); }
+          badge.textContent = String(count);
+        } else badge?.remove();
+      }
+    });
+  }
 
   function soundLabel() {
     sound.textContent = soundEnabled ? 'Alerte sonore: pornite' : 'Alerte sonore: oprite';
@@ -138,14 +182,17 @@
   }
   async function render(data) {
     const rows = data.rows.filter(actionable);
+    const inspections = data.rows.filter(awaitingInspection);
+    pendingInspectionIds = new Set(inspections.map(row => String(row.id)));
     if (controlsTarget) host.hidden = rows.length === 0;
     const count = document.getElementById('readyVehicleCount'), tile = document.getElementById('readyVehiclesTile');
-    if (count) count.textContent = Number.isInteger(data.pending_count) && data.pending_count >= 0 ? data.pending_count : data.rows.filter(pending).length;
+    if (count) count.textContent = data.rows.filter(row => pending(row) || awaitingInspection(row)).length;
     if (tile) {
       tile.classList.toggle('is-ready-attention', rows.length > 0);
-      tile.title = rows.length ? `${rows.length} mașini verificate de inginer. Consilierul trebuie să anunțe clientul.` : 'Mașini gata astăzi care mai trebuie anunțate — verificarea inginerului și mesaj către client';
+      tile.title = inspections.length ? `${inspections.length} mașini gata la mecanic, în așteptarea controlului final.` : rows.length ? `${rows.length} mașini verificate de inginer. Consilierul trebuie să anunțe clientul.` : 'Mașini gata astăzi care mai trebuie anunțate — verificarea inginerului și mesaj către client';
     }
-    document.title = rows.length ? `(${rows.length}) Verificate · ${baseTitle}` : baseTitle;
+    document.title = inspections.length ? `(${inspections.length}) De verificat · ${baseTitle}` : rows.length ? `(${rows.length}) Verificate · ${baseTitle}` : baseTitle;
+    applyInspectionAttention();
     const signature = JSON.stringify(rows.map(row => [eventKey(row), row.registration, row.job_number]));
     if (signature !== panelSignature) {
       panelSignature = signature; panel.replaceChildren(); panel.hidden = rows.length === 0;
@@ -194,6 +241,7 @@
     }
   }
   window.AlbatrosReadyAlerts = {refresh};
+  window.AlbatrosReadyAlerts.applyInspectionAttention = applyInspectionAttention;
   const interval = setInterval(refresh, 10000);
   window.addEventListener('focus', refresh);
   window.addEventListener('pageshow', refresh);

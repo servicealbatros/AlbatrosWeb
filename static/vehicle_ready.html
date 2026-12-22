@@ -41,11 +41,12 @@ const withIcon=(node,name)=>{node.prepend(icon(name));return node};
 let cancellationRow=null,cancellationCheck=null,cancellationBusy=false,selected=null,busy=false,inspectionRow=null,inspectionBusy=false,recheckKey=null,recheckPayload=null,loading=false,rows=[],filter='pending',loaded=false;
 const targetParam=new URLSearchParams(location.search).get('appointment_id');
 const targetMode=targetParam!==null,targetId=/^[1-9]\d{0,14}$/.test(targetParam||'')?Number(targetParam):null;
-if(!targetMode&&new URLSearchParams(location.search).get('filter')==='ready')filter='ready';
+const requestedFilter=new URLSearchParams(location.search).get('filter');
+if(!targetMode&&['ready','inspection'].includes(requestedFilter))filter=requestedFilter;
 let targetOpened=false,focusAfterVerification=null;
 if(targetMode){filter='all';$('pageTitle').textContent='Verificare și predare';document.querySelector('.today small').textContent='Programare selectată';$('selectedContext').hidden=false;$('refreshContacts').hidden=true;}
 function focusMessage(id){const card=$(`ready-appointment-${id}`);if(!card)return;card.scrollIntoView({block:'center'});const message=$(`message-${id}`);if(message&&!message.disabled)message.focus({preventScroll:true});else card.focus({preventScroll:true});}
-function openTarget(){if(focusAfterVerification!==null){focusMessage(focusAfterVerification);focusAfterVerification=null;return;}if(!targetMode||targetOpened)return;targetOpened=true;const row=rows.find(row=>Number(row.id)===targetId);if(!row)return;if(!row.inspected&&!row.notification_status)openInspection(row);else focusMessage(row.id);}
+function openTarget(){if(focusAfterVerification!==null){focusMessage(focusAfterVerification);focusAfterVerification=null;return;}if(!targetMode||targetOpened)return;targetOpened=true;const row=rows.find(row=>Number(row.id)===targetId);if(!row)return;if(!row.inspected&&(!row.notification_status||row.notification_status==='cancelled'))openInspection(row);else focusMessage(row.id);}
 function broadcastReadyChanged(){try{localStorage.setItem('albatros_vehicle_ready_changed',String(Date.now()))}catch(_){}}
 const drafts=new Map(),phones=new Map();
 const isPending=row=>row.notification_status!=='cancelled'&&(row.notification_status!=='sent'||row.delivery_status==='failed');

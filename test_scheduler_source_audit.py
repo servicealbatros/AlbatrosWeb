@@ -1,5 +1,9 @@
 import unittest
-from scheduler_source_audit import build
+import sqlite3
+import tempfile
+from contextlib import closing
+from pathlib import Path
+from scheduler_source_audit import build, include_linked_local
 
 
 class SourceAuditTests(unittest.TestCase):
@@ -39,6 +43,24 @@ class SourceAuditTests(unittest.TestCase):
     def test_same_plate_on_an_unrelated_booking_is_not_merged(self):
         result=self.audit([self.native('20')],[self.local()])
         self.assertEqual(result['local_differences'][0]['kind'],'not_in_native_day')
+
+    def test_cancelled_local_identity_is_reported_even_if_native_times_agree(self):
+        result=self.audit([self.native()],[self.local(status='anulat')])
+        self.assertEqual(result['local_differences'][0]['kind'],'locally_cancelled_native_booking')
+
+    def test_readback_includes_cancelled_exact_identity_without_restoring_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/'test.db'
+            fields='id,registration,job_number,start_at,end_at,status,source,continued_from_id,technician_id,dsm_appointment_id,dsm_native_appointment_id'.split(',')
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute('CREATE TABLE scheduler_appointments ('+','.join(fields)+')')
+                row=self.local(status='anulat')
+                conn.execute('INSERT INTO scheduler_appointments VALUES ('+','.join('?' for _ in fields)+')',[row.get(k) for k in fields])
+            rows=include_linked_local(db,[],[self.native()])
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]['status'],'anulat')
+            with closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute('SELECT status FROM scheduler_appointments').fetchone()[0],'anulat')
 
     def test_only_same_resource_overlapping_intervals_are_native_conflicts(self):
         one=self.native()

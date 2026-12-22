@@ -1,5 +1,24 @@
 """Compare a freshly read DSM day with local bookings, without changing either."""
 from datetime import datetime
+from contextlib import closing
+import sqlite3
+
+
+def include_linked_local(db, local, native):
+    """Include exact native identities even when locally cancelled or moved away."""
+    ids = sorted({str(r.get('dsm_native_appointment_id')) for r in native
+                  if str(r.get('dsm_native_appointment_id') or '').isdigit()})
+    if not ids:
+        return local
+    result = {r['id']: r for r in local}
+    with closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        for offset in range(0,len(ids),200):
+            chunk=ids[offset:offset+200]
+            fields='id,registration,job_number,start_at,end_at,status,source,continued_from_id,technician_id,dsm_appointment_id,dsm_native_appointment_id'
+            for row in conn.execute('SELECT '+fields+' FROM scheduler_appointments WHERE dsm_native_appointment_id IN ('+','.join('?' for _ in chunk)+')',chunk):
+                result.setdefault(row['id'],dict(row))
+    return list(result.values())
 
 
 def build(day, native, local, technicians):
@@ -18,6 +37,9 @@ def build(day, native, local, technicians):
         local_summary = {k: row.get(k) for k in ('id','registration','job_number','start_at','end_at','status','source','continued_from_id','recheck_open')}
         local_summary['mechanic'] = names.get(row.get('technician_id'))
         if match:
+            if row.get('status') == 'anulat':
+                differences.append(dict(kind='locally_cancelled_native_booking',local=local_summary,native=public_native(match)))
+                continue
             same_time = all(datetime.fromisoformat(str(row[k])) == datetime.fromisoformat(str(match[k])) for k in ('start_at','end_at'))
             same_mechanic = str(local_summary['mechanic'] or '').casefold() == str(match.get('mechanic') or '').casefold()
             if same_time and same_mechanic:

@@ -1,9 +1,10 @@
 import unittest
 import sqlite3
 import tempfile
+import json
 from contextlib import closing
 from pathlib import Path
-from scheduler_source_audit import build, include_linked_local
+from scheduler_source_audit import build, include_linked_local, history
 
 
 class SourceAuditTests(unittest.TestCase):
@@ -68,6 +69,49 @@ class SourceAuditTests(unittest.TestCase):
         other={**self.native('30'),'dsm_resource_id':'8'}
         self.assertEqual(self.audit([one,touching,other],[])['native_overlaps'],[])
         self.assertEqual(len(self.audit([one,self.native('40')],[])['native_overlaps']),1)
+
+    def test_sent_allocation_and_delay_evidence_are_read_only_and_omit_private_data(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/'test.db'
+            fields='id,registration,job_number,start_at,end_at,status,source,continued_from_id,technician_id,dsm_appointment_id,dsm_native_appointment_id'.split(',')
+            row=self.local(start_at='2026-12-23T09:30',end_at='2026-12-23T11:00',job_number='APP-10')
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute('CREATE TABLE scheduler_appointments ('+','.join(fields)+')')
+                conn.execute('INSERT INTO scheduler_appointments VALUES ('+','.join('?' for _ in fields)+')',[row.get(k) for k in fields])
+                conn.execute('CREATE TABLE scheduler_technicians(id,name)')
+                conn.execute("INSERT INTO scheduler_technicians VALUES(1,'First')")
+                conn.execute('CREATE TABLE scheduler_communicated_appointments(appointment_id,technician_id,start_at,end_at,recorded_at)')
+                conn.execute("INSERT INTO scheduler_communicated_appointments VALUES(1,1,'2026-12-23T08:30','2026-12-23T10:00','2026-12-22 17:00:00')")
+                conn.execute('CREATE TABLE scheduler_dsm_import_changes(id,appointment_id,reason,before_json,after_json,changed_at)')
+                conn.execute('INSERT INTO scheduler_dsm_import_changes VALUES(1,1,?,?,?,?)', ('explicit_dsm_schedule_update',
+                    json.dumps({'start_at':'2026-12-23T08:30','phone':'PRIVATE','vin':'PRIVATE'}),
+                    json.dumps({'start_at':'2026-12-23T09:30','customer_name':'PRIVATE'}),'2026-12-23 06:00:00'))
+                conn.execute('CREATE TABLE scheduler_notifications(id,appointment_id,message,status,created_at)')
+                conn.execute("INSERT INTO scheduler_notifications VALUES(1,1,?,'superseded','2026-12-22 15:00:00')",(
+                    'PRIVATE programarea pentru PRIVATE, stabilită inițial pentru 23.12.2026 la 08:30, se mută la 23.12.2026 la 09:30. PRIVATE',))
+                before=conn.iterdump()
+                before='\n'.join(before)
+            result=history(db,'2026-12-23',[],[row])
+            self.assertTrue(result['communicated_allocations'][0]['allocation_changed'])
+            self.assertEqual(result['communicated_allocations'][0]['recorded_at'],'2026-12-22 17:00:00')
+            self.assertEqual(result['delay_moves'][0]['from_start_at'],'2026-12-23T08:30')
+            self.assertEqual(result['delay_moves'][0]['to_start_at'],'2026-12-23T09:30')
+            self.assertEqual(result['native_import_changes'][0]['reason'],'explicit_dsm_schedule_update')
+            self.assertFalse(result['historical_dsm_snapshot_available'])
+            self.assertNotIn('PRIVATE',str(result))
+            with closing(sqlite3.connect(db)) as conn:
+                self.assertEqual('\n'.join(conn.iterdump()),before)
+
+    def test_missing_history_is_explicit_and_never_invented_from_current_dsm(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/'test.db'
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute('CREATE TABLE scheduler_technicians(id,name)')
+            result=history(db,'2026-12-23',[],[])
+            self.assertEqual(result['communicated_allocations'],[])
+            self.assertEqual(result['native_import_changes'],[])
+            self.assertEqual(result['delay_moves'],[])
+            self.assertFalse(result['historical_dsm_snapshot_available'])
 
 
 if __name__=='__main__':

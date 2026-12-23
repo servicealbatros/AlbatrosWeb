@@ -527,6 +527,21 @@ def vehicle_recheck_audit(request: Request, appointment_id: int | None = None):
     return JSONResponse(payload,headers={'Cache-Control':'no-store'})
 
 
+@app.post('/api/dashboard/master/completed-appointments/{appointment_id}/retire-continuations')
+async def master_retire_completed_continuations(appointment_id: int, request: Request):
+    _master_access(request)
+    data = await request.json()
+    if not isinstance(data, dict) or type(data.get('apply', False)) is not bool:
+        raise HTTPException(422, 'Date invalide.')
+    if data.get('apply') and request.headers.get('X-Human-Action') != 'retire-completed-continuations':
+        raise HTTPException(403, 'Confirmă corectarea continuărilor lucrării terminate.')
+    from completion_continuations import repair
+    try:
+        return repair(DB_PATH, appointment_id, data, getattr(request.state, 'dashboard_user', 'master:admin'))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @app.post('/api/dashboard/master/vehicle-rechecks/{appointment_id}/fit-free-slot')
 async def master_recheck_fit_free_slot(appointment_id: int, request: Request):
     _master_access(request)
@@ -9980,6 +9995,19 @@ def _mechanic_appointment(technician_id: int, job_reference: object) -> dict | N
             if upcoming:return min(upcoming,key=lambda item:item['start_at'])
             return max(returned,key=lambda item:item['start_at'])
         future=[item for item in held if str(item['start_at'])[:10]>today]
+        if future:return min(future,key=lambda item:item['start_at'])
+        # A multi-day job is not its last future reservation. GATA must select
+        # today's continuation before looking at later unused capacity slots.
+        continued=[item for item in matches if item.get('continued_from_id') and item['status']!='finalizat']
+        current=[item for item in continued if str(item['start_at'])[:10]==today]
+        if current:
+            running=[item for item in current if item['status']=='in_lucru' or
+                     datetime.fromisoformat(item['start_at'])<=now<datetime.fromisoformat(item['end_at'])]
+            upcoming=[item for item in current if datetime.fromisoformat(item['start_at'])>=now]
+            if running:return max(running,key=lambda item:item['start_at'])
+            if upcoming:return min(upcoming,key=lambda item:item['start_at'])
+            return max(current,key=lambda item:item['start_at'])
+        future=[item for item in continued if str(item['start_at'])[:10]>today]
         if future:return min(future,key=lambda item:item['start_at'])
         return next(iter(matches),None)
 

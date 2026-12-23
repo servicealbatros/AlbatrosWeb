@@ -23,7 +23,7 @@ RUN python -m unittest test_request_urgency.py
 RUN python -m unittest test_dsm_request_lifecycle.py
 RUN python -m unittest test_dsm_request_resolution.py
 RUN python -m unittest test_dsm_offer_queue.py
-RUN python -m unittest test_mechanic_completion.py test_mechanic_split_command.py
+RUN python -m unittest test_mechanic_completion.py test_mechanic_split_command.py test_completion_continuations.py
 RUN python -m unittest test_mechanic_vehicle_info.py
 RUN python -m unittest test_mechanic_vehicle_test.py
 RUN python -m unittest test_workshop_warranties.py

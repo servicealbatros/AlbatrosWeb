@@ -209,4 +209,6 @@ def confirm_check(db, ident, sender, text, technician_id=None, beta_test=False, 
             (technician_id,appointment_id,sender,message,action,status,is_beta_test)
             VALUES(?,?,?,?,'completed','processed',?)''',
             (check['technician_id'], row['id'], sender, note + ' ' + text, int(beta_test)))
-        return {'status': 'confirmed', 'appointment': dict(row)}
+        from completion_continuations import plan, retire
+        retired = retire(conn, plan(conn, row['id']), 'mechanic_completion')
+        return {'status': 'confirmed', 'appointment': dict(row), 'retired_continuation_ids': retired['retired_ids']}

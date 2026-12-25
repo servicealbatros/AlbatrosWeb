@@ -77,6 +77,22 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(p for p in rows if p['intent']=='oil_filter')['reference'],'correct')
         self.assertEqual(next(p for p in rows if p['intent']=='engine_oil')['reference'],'oil')
 
+    async def test_native_combined_oil_and_filter_is_read_once_not_summed(self):
+        ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei înlocuire'),operation('combined','Ulei de motor și filtru înlocuire')]
+        read=AsyncMock(return_value=dict(operation=ops[-1],technical_hours=.33,variants=[dict(work_id=77,technical_hours=.33,hours_status='available',qualifiers=None)]))
+        result=await extract(read,'private','SYNTHETIC','schimb ulei + filtru ulei',ops)
+        self.assertEqual(read.await_count,1)
+        self.assertEqual(result['technical_hours'],.33)
+        self.assertEqual(len(result['labour_calculation']['duplicate_works_omitted']),1)
+
+    async def test_native_oil_combination_does_not_cover_an_additional_filter(self):
+        ops=[operation('combined','Ulei de motor și filtru înlocuire'),operation('air','Filtru de aer înlocuire')]
+        async def read(_id,_file,_vin,reference,**kwargs):
+            op=next(o for o in ops if o['reference']==reference)
+            return dict(operation=op,variants=[dict(work_id=reference,technical_hours=.33,hours_status='available',qualifiers=None)])
+        result=await extract(read,'private','SYNTHETIC','schimb ulei + filtru ulei + filtru aer',ops)
+        self.assertIsNone(result['technical_hours'])
+
     async def test_multiple_source_times_are_not_blindly_summed(self):
         ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei înlocuire')]
         read=AsyncMock(side_effect=[dict(technical_hours=.2,variants=[]),dict(technical_hours=.3,variants=[])])

@@ -99,6 +99,16 @@ def plan(query,operations):
             reference=selected['reference'] if selected else None,
             candidates=[dict(reference=o['reference'],description=o['description']) for o in candidates]))
     from quote_scope_manifest import manifest
+    # Prefer an explicit native combined oil/filter job over adding its two
+    # overlapping individual norms. Other operations remain separate scope.
+    service=[r for r in output if r['intent'] in {'engine_oil','oil_filter'} and r.get('mode')=='requested']
+    if {r['intent'] for r in service}=={'engine_oil','oil_filter'}:
+        combined=[o for o in operations if re.search(r'^ulei (?:de )?motor (?:si|cu) filtru (?:de ulei )?(?:inlocuire|demontare)',text(o['description']))
+                  and not re.search(r'transmis|cuti|carcasa|flansa',text(o['description']))]
+        if len(combined)==1:
+            source=combined[0]
+            for r in service:r.update(status='selected',reference=source['reference'],source_combined_operation=True,
+                candidates=[dict(reference=source['reference'],description=source['description'])])
     unresolved=manifest(query)['unresolved_clauses']
     if not output:
         from tecrmi_technical_catalogue import search

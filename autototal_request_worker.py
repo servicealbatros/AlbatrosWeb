@@ -830,9 +830,9 @@ def _catalogue_name(value):
     return ''.join(w for w in re.findall(r'[a-z0-9]+',value) if w not in {'de','din','pentru','al','ale','a','si','cu'})
 
 
-def _catalogue_choice(rows,wanted):
+def _catalogue_ranked(rows,wanted):
     wanted_norm=_catalogue_name(wanted);ranked=[]
-    if not wanted_norm:return None
+    if not wanted_norm:return []
     for ident,label in rows:
         candidate=_catalogue_name(label)
         if not candidate:continue
@@ -843,6 +843,11 @@ def _catalogue_choice(rows,wanted):
         elif cabin:score=(4,abs(len(candidate)-len(wanted_norm)))
         else:continue
         ranked.append((score,ident))
+    return ranked
+
+
+def _catalogue_choice(rows,wanted):
+    ranked=_catalogue_ranked(rows,wanted)
     if not ranked:return None
     best=min(score for score,ident in ranked)
     matches={ident for score,ident in ranked if score==best}
@@ -850,20 +855,29 @@ def _catalogue_choice(rows,wanted):
 
 
 def _find_category(categs: list[dict], wanted: str) -> tuple[str, str] | None:
-    rows=[];roots={}
-    def walk(nodes,root):
+    rows=[];roots={};depths={}
+    def walk(nodes,root,depth=1):
         for node in nodes or []:
             if not isinstance(node,dict):continue
             ident=str(node.get('i') or '')
             if ident:
                 rows.append((ident,node.get('t') or ''))
                 roots.setdefault(ident,root)
-            walk(node.get('c') or [],root)
+                depths[ident]=min(depth,depths.get(ident,depth))
+            walk(node.get('c') or [],root,depth+1)
     for parent in categs or []:
         if not isinstance(parent,dict):continue
         root=str(parent.get('i') or '')
         walk(parent.get('c') or [],root)
-    found=_catalogue_choice(rows,wanted)
+    ranked=_catalogue_ranked(rows,wanted)
+    if not ranked:return None
+    best=min(score for score,ident in ranked)
+    matches={ident for score,ident in ranked if score==best}
+    # Prefer the existing direct navigation when an equally named category is
+    # repeated deeper in another branch. This does not resolve article variants.
+    depth=min(depths[ident] for ident in matches)
+    matches={ident for ident in matches if depths[ident]==depth}
+    found=next(iter(matches)) if len(matches)==1 else None
     return (roots[found],found) if found else None
 
 

@@ -14,6 +14,10 @@ class CatalogueNames(unittest.TestCase):
         self.assertTrue(_primary_component_title('plăcuțe frână față','TEXTAR Y | SET PLACUTE FRANA CU SENZOR'))
         self.assertFalse(_primary_component_title('discuri frână față','SURUB DISC FRANA'))
         self.assertTrue(_primary_component_title('discuri frână față','DISC FRANA VENTILAT'))
+
+    def test_direct_filter_path_remains_canonical_over_a_deeper_taxonomy_alias(self):
+        tree=[dict(i='filters',c=[dict(i='oil',t='Filtru ulei')]),dict(i='engine',c=[dict(i='lubrication',t='Lubrifiere',c=[dict(i='oil-alias',t='Filtru ulei')])])]
+        self.assertEqual(_find_category(tree,'filtru ulei'),('filters','oil'))
     def test_accents_and_romanian_connectors_do_not_erase_components(self):
         tree=[dict(i='brakes',c=[dict(i='discs',t='Disc de frână')])]
         self.assertEqual(_find_category(tree,'disc frana'),('brakes','discs'))

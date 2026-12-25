@@ -32,7 +32,8 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         diagnostic(label)
         try:return await asyncio.wait_for(fn(),timeout=seconds)
         except Exception as exc:
-            failures.append(dict(phase=label,exception=type(exc).__name__))
+            from quote_test_worker import failure_category
+            failures.append(dict(phase=label,exception=type(exc).__name__,category=failure_category(str(exc))))
             return default
     target=auto._autototal_target()
     async with auto.websockets.connect(target['webSocketDebuggerUrl'],max_size=32_000_000) as ws:

@@ -89,7 +89,10 @@ def scoped_plan(query,legacy):
                 brands=('OE','BOSCH','NGK','BERU','DENSO','INA','CONTITECH','GATES','DAYCO','SKF','LUK','SACHS','VALEO','NRF','MAHLE')))
     for row in rows:
         f=family(row['requested_item'])
-        if f=='timing_belt':
+        if f=='cabin_filter':
+            row['catalogue_aliases']=['filtru spatiu interior','filtru aer habitaclu','filtru polen']
+            row['kind']=r'FILTRU.*(?:HABITACLU|POLEN|CABINA|SPATIU.*INTERIOR)'
+        elif f=='timing_belt':
             row['catalogue_aliases']=['kit distributie','set curea dintata','curea distributie','curea dintata','distributie']
             row['kind']=r'(?:SET|KIT).*(?:CUREA|CURELE|DISTRIBUT)|(?:CUREA|CURELE).*DINTAT'
         elif f=='timing_chain':row['catalogue_aliases']=['lant distributie','set lant distributie','distributie']

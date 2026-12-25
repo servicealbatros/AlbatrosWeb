@@ -37,6 +37,11 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('bujii',[r['requested_item'] for r in rows])
         self.assertNotIn('bujii incandescente',[r['requested_item'] for r in rows])
 
+    def test_native_interior_filter_alias_is_kept_within_cabin_scope(self):
+        rows=scoped_plan('filtru habitaclu',[])
+        self.assertEqual(len(rows),1)
+        self.assertIn('filtru spatiu interior',rows[0]['catalogue_aliases'])
+
     def test_stock_badge_is_not_part_of_the_sku_and_leading_zero_is_preserved(self):
         self.assertEqual(clean_code('- Stoc AD 03C 012 7400 A'),'03C 012 7400 A')
         self.assertEqual(clean_code('000123-AD'),'000123-AD')

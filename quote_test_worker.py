@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import traceback
 from urllib.parse import urlsplit
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
@@ -40,6 +41,10 @@ async def execute(root):
         technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],
         source_evidence=dict(provider='TecRMI via AutoTotal',captured_at=datetime.now(timezone.utc).isoformat(),
                              vehicle_identity_verified=False,parts_reference=None,hours_reference=None))
+    def checkpoint(stage):
+        result['stage']=stage
+        (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
+    checkpoint('browser_connect')
     async with async_playwright() as pw:
         browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
         original=next((p for c in browser.contexts for p in c.pages if urlsplit(p.url).hostname=='www3.eoriginal.ro'),None)
@@ -47,6 +52,7 @@ async def execute(root):
         state=await original.context.storage_state()
         state['cookies']=[c for c in state['cookies'] if c['domain'].lstrip('.') in {'eoriginal.ro','www3.eoriginal.ro'}]
         state['origins']=[o for o in state['origins'] if urlsplit(o['origin']).hostname=='www3.eoriginal.ro']
+        checkpoint('isolated_context')
         isolated=await browser.new_context(storage_state=state);state=None
         try:
             # Session storage remains inside this browser process/context.
@@ -59,19 +65,26 @@ async def execute(root):
                     blocked.add((req.method,urlsplit(req.url).path));await route.abort()
                 else:await route.continue_()
             await isolated.route('**/*',guard)
+            checkpoint('catalogue_page')
             page=await isolated.new_page()
             await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
             dev=await isolated.new_cdp_session(page)
             target_id=(await dev.send('Target.getTargetInfo'))['targetInfo']['targetId']
             from urllib.request import urlopen
             targets=json.load(urlopen('http://127.0.0.1:9222/json',timeout=5))
-            target=next(t for t in targets if t['id']==target_id)
+            # HTTP discovery can omit incognito pages. The ID is obtained from
+            # our own page's CDP session, never from another supplier tab.
+            target=next((t for t in targets if t['id']==target_id),dict(
+                id=target_id,url=page.url,
+                webSocketDebuggerUrl='ws://127.0.0.1:9222/devtools/page/'+target_id))
             auto._autototal_target=lambda:target
             async def responsive():return None
             auto.ensure_autototal_responsive=responsive
             # The imported worker sees only this private directory via env vars.
+            checkpoint('parts_catalogue')
             await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=240)
             payload=json.loads(output.read_text(encoding='utf-8'))
+            result['catalogue_status']=payload.get('status')
             identity=(payload.get('vehicle') or {}).get('autototal_type_id')
             if payload.get('vin')!=data['vin'] or not identity:
                 result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
@@ -80,6 +93,7 @@ async def execute(root):
                 # Alternatives stay candidates. Unknown quantity/unit is not 1 pc.
                 result['part_candidates']=[{k:p.get(k) for k in ('part_code','brand','title','name','requested_item','quantity','unit','vin_exact_oe_cross_reference','oe_code')}
                                            for p in payload.get('products') or []]
+                checkpoint('technical_catalogue')
                 technical=await asyncio.wait_for(read_technical(1,output,data['vin'],query=data['query']),timeout=45)
                 if not technical.get('operations'):
                     technical=await asyncio.wait_for(read_technical(1,output,data['vin']),timeout=45)
@@ -87,6 +101,7 @@ async def execute(root):
                 result['operations']=technical.get('operations') or []
                 ref=data.get('operation_reference') or (result['operations'][0]['reference'] if len(result['operations'])==1 else None)
                 if ref:
+                    checkpoint('technical_detail')
                     detail=await asyncio.wait_for(read_technical(1,output,data['vin'],reference=ref),timeout=45)
                     result['technical_hours']=detail.get('technical_hours')
                     result['source_evidence']['hours_reference']=ref
@@ -94,7 +109,10 @@ async def execute(root):
                 else:result['reason']='exact_operation_selection_required'
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
+            checkpoint('completed')
         finally:
+            result['blocked_read_count']=len(blocked) if 'blocked' in locals() else 0
+            (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
             await isolated.close()
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
 
@@ -103,10 +121,17 @@ def main():
     root=Path(sys.argv[1]).resolve()
     if os.getenv('ALBATROS_DATA_DIR')!=str(root):raise ValueError('Private run directory required')
     try:asyncio.run(execute(root))
-    except Exception:
+    except Exception as exc:
         data=json.loads((root/'input.json').read_text(encoding='utf-8'))
-        (root/'result.json').write_text(json.dumps(dict(status='error',vin=data['vin'],history_reuse=False,
-            error='catalogue_read_failed',message='Citirea catalogului nu s-a încheiat. Verifică sesiunea și reîncearcă.')),encoding='utf-8')
+        # Preserve independently captured parts if the technical reader fails.
+        # Exception messages may contain identifiers/session data: expose only
+        # the class and code locations, with no arguments, locals or source.
+        result=json.loads((root/'result.json').read_text(encoding='utf-8')) if (root/'result.json').exists() else {}
+        result.update(status='error',vin=data['vin'],history_reuse=False,
+            error='catalogue_read_failed',exception_type=type(exc).__name__,
+            locations=[dict(file=Path(f.filename).name,line=f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-5:]],
+            message='Citirea catalogului nu s-a încheiat. Verifică sesiunea și reîncearcă.')
+        (root/'result.json').write_text(json.dumps(result),encoding='utf-8')
         return 1
     return 0
 

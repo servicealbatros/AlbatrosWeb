@@ -4,7 +4,7 @@ Generic article numbers are taxonomy IDs, never OEM numbers. Labels come from
 the same vehicle's native metadata; neither references nor commercial articles
 are inputs. Criteria and quantities that are not established stay unresolved.
 """
-import json,re,time
+import asyncio,json,re,time
 from tecrmi_technical_catalogue import text
 
 
@@ -44,7 +44,8 @@ def metadata_leaves(tree,demands):
             if not isinstance(node,dict):continue
             current=(*path,str(node.get('t') or ''));p=text(' / '.join(current));children=node.get('c')
             if children:walk(children,current)
-            elif node.get('i') and re.search(r'motor|filtr|cutie|antrenare punte|franare|suspensie|distribut|ambreiaj|racire',p):
+            elif (node.get('i') and re.search(r'motor|filtr|cutie|antrenare punte|franare|suspensie|distribut|ambreiaj|racire',p)
+                    and re.search(r'garnitur|simering|etans|surub.*(?:gol|ulei)|filtr|uzur|placut|capac',text(current[-1]))):
                 rows.append(dict(category_id=str(node['i']),label=current[-1],path=' / '.join(current),
                     priority=next((i for i,s in enumerate(systems) if s in p),len(systems))))
     walk(tree.get('categs') or [])
@@ -52,20 +53,22 @@ def metadata_leaves(tree,demands):
     return sorted(unique.values(),key=lambda r:(r['priority'],r['path'],r['category_id']))
 
 
-async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=256,budget=45):
+async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=32,budget=20):
     demands=confirmed_categories(manifest)
     wanted={r['generic_article_id'] for r in demands}
     if not wanted:return {},dict(status='no_confirmed_operation_demands',reads=[],remaining_generic_ids=[])
     tree=await auto._standard_categories(ws,str(type_id),call_id)
     leaves=metadata_leaves(tree,demands);labels={};reads=[];started=time.monotonic()
-    # Small batches keep CDP's awaited expression below its read timeout. Each
+    # One paced metadata read at a time; no broad scan of unrelated systems.
+    # Each
     # HTTP read has its own deadline; one failed label cannot erase the rest.
     selected=leaves[:max_reads]
-    for offset in range(0,len(selected),4):
+    for offset in range(0,len(selected)):
         if wanted<=set(labels) or time.monotonic()-started>=budget:break
-        batch=selected[offset:offset+4]
+        batch=selected[offset:offset+1]
+        if offset:await asyncio.sleep(.25)
         expression="""(async()=>{const post=%s;return JSON.stringify(await Promise.all(%s.map(async row=>{
-          try{const r=await post('/car/getSubCategs',{typeID:%s,categ:row.category_id},{timeout:6500});
+          try{const r=await post('/car/getSubCategs',{typeID:%s,categ:row.category_id},{timeout:5000});
             return {category_id:row.category_id,result:r.data?.result||{}};
           }catch(e){return {category_id:row.category_id,error:'metadata_read_failed'};}
         })));})()"""%(auto._post_helper_js(),json.dumps(batch),json.dumps(str(type_id)))

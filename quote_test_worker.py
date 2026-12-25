@@ -59,6 +59,9 @@ def part_candidates(products):
 
 
 def failure_category(message):
+    from quote_test_source_guard import page_barrier
+    barrier=page_barrier(message)
+    if barrier:return barrier
     value=str(message).casefold()
     status=re.search(r'(?:http|status(?:\s+code)?)[^0-9]{0,20}(401|403|429)\b',value)
     if status:
@@ -147,8 +150,11 @@ async def execute(root):
     checkpoint('browser_connect')
     async with async_playwright() as pw:
         browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
-        original=next((p for c in browser.contexts for p in c.pages if urlsplit(p.url).hostname=='www3.eoriginal.ro'),None)
-        if original is None:raise ValueError('AutoTotal tab unavailable')
+        from quote_test_source_guard import source_page,page_state
+        original,source_error=await source_page([p for c in browser.contexts for p in c.pages if urlsplit(p.url).hostname=='www3.eoriginal.ro'])
+        if source_error:
+            result.update(status='error',error=source_error,reason=source_error,parts_status='source_unavailable')
+            checkpoint('source_unavailable');return
         state=await original.context.storage_state()
         state['cookies']=[c for c in state['cookies'] if c['domain'].lstrip('.') in {'eoriginal.ro','www3.eoriginal.ro'}]
         state=provider_state(state)
@@ -178,6 +184,10 @@ async def execute(root):
                 except Exception:pass
             page.on('response',catalogue_response)
             await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
+            source_error=await page_state(page)
+            if source_error:
+                result.update(status='error',error=source_error,reason=source_error,parts_status='source_unavailable')
+                checkpoint('source_unavailable');return
             result['catalogue_assets']=await page.evaluate("""()=>[...document.scripts].filter(s=>s.src).map(s=>new URL(s.src,location.href)).filter(u=>u.origin===location.origin&&/\\.js$/.test(u.pathname)).map(u=>u.pathname)""")
             dev=await isolated.new_cdp_session(page)
             target_id=(await dev.send('Target.getTargetInfo'))['targetInfo']['targetId']

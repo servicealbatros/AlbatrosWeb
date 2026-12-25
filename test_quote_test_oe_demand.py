@@ -51,6 +51,17 @@ class Demands(unittest.TestCase):
         self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
 
 class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_metadata_lookup_is_serial_and_stays_within_the_request_budget(self):
+        from quote_test_oe_demand import resolve_labels
+        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(80)])])
+        native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value='[]'))
+        with patch('quote_test_oe_demand.asyncio.sleep',new_callable=AsyncMock):
+            labels,diag=await resolve_labels(native,None,'1',manifest())
+        self.assertEqual(native._evaluate.await_count,32)
+        self.assertEqual(labels,{})
+        self.assertEqual(diag['remaining_generic_ids'],[135])
+        self.assertEqual(diag['read_limit'],32)
+
     async def test_native_hyphen_does_not_hide_the_egr_valve(self):
         value=dict(groups=[dict(units=[dict(details=[dict(oem='EGR',name='EGR-valve',match=1),
             dict(oem='COOLER',name='exhaust cooler',match=1),dict(oem='SEAL',name='Gasket, EGR-valve',match=1)])])])
@@ -81,7 +92,7 @@ class Reads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r['manufacturer_ref'] for r in rows],['COVER'])
 
     async def test_native_label_after_the_old_twelfth_leaf_is_resolved_without_articles(self):
-        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Piesa mecanica '+str(i)) for i in range(20)])])
+        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(20)])])
         async def read(ws,ident,expression,await_promise):
             self.assertNotIn('getArticles',expression);self.assertIn('getSubCategs',expression)
             # Last requested batch exposes the generic label, not a SKU.

@@ -12,6 +12,15 @@ from unittest import IsolatedAsyncioTestCase
 
 
 class RouteTests(TestCase):
+    def test_explicit_rerun_clears_only_the_selected_batch_source_barrier(self):
+        from quote_test_routes import SOURCE_BARRIERS
+        batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
+        with patch.dict(SOURCE_BARRIERS,{batch:'provider_access_blocked','OTHER':'provider_access_blocked'},clear=True),\
+             patch('quote_test_routes.run_worker',new_callable=AsyncMock):
+            response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident+'/run',json={},headers=self.mutate)
+            self.assertEqual(response.status_code,202)
+            self.assertNotIn(batch,SOURCE_BARRIERS);self.assertIn('OTHER',SOURCE_BARRIERS)
+
     def test_partial_checkpoint_cannot_be_a_successful_completed_run(self):
         partial=dict(status='needs_review',stage='parts_catalogue',part_candidates=[{'part_code':'SYNTHETIC'}])
         for return_code in (0,-15,1):

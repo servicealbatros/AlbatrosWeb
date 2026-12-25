@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 import quote_test_lab as lab
 
 LOCK=asyncio.Lock()
+SOURCE_BARRIERS={}
 
 
 def completed_result(result,return_code):
@@ -50,6 +51,13 @@ class ProbeInput(BaseModel):
 async def run_worker(db,root,run_id,payload):
     async with LOCK:
         if not lab.activate_run(db,run_id):return
+        batch_id=lab.read_case(db,payload['case_id'])['batch_id']
+        if batch_id in SOURCE_BARRIERS:
+            reason=SOURCE_BARRIERS[batch_id]
+            lab.finish_run(db,run_id,dict(vin=payload['vin'],status='error',stage='source_unavailable',error=reason,
+                reason=reason,history_reuse=False,parts_policy=payload.get('parts_policy','mixed'),
+                worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),skipped_provider_reads=True))
+            return
         run_root=(root/'runs'/run_id).resolve();run_root.mkdir(parents=True,exist_ok=True)
         (run_root/'input.json').write_text(json.dumps(payload),encoding='utf-8')
         env=dict(os.environ)
@@ -69,6 +77,8 @@ async def run_worker(db,root,run_id,payload):
             if proc and proc.returncode is None:
                 proc.kill();await proc.wait()
             result=dict(status='error',vin=payload['vin'],error='test_interrupted',history_reuse=False)
+        from quote_test_source_guard import BARRIERS
+        if result.get('error') in BARRIERS:SOURCE_BARRIERS[batch_id]=result['error']
         lab.finish_run(db,run_id,result)
 
 
@@ -234,6 +244,7 @@ def install(app,data_root,require_master):
         if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':
             raise HTTPException(409,'Previzualizare locală. Rularea din catalog va folosi sesiunile robotului în Render.')
         run_id,payload=handle(lab.begin_run,db,case_id)
+        SOURCE_BARRIERS.pop(handle(lab.read_case,db,case_id)['batch_id'],None)
         background_tasks.add_task(run_worker,db,root,run_id,payload)
         return JSONResponse({'run_id':run_id,'state':'queued'},status_code=202)
 
@@ -255,6 +266,7 @@ def install(app,data_root,require_master):
         access(request,True)
         if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':raise HTTPException(409,'Previzualizare locală. Rularea din catalog se face în Render.')
         with lab.connect(db) as con:ids=[r[0] for r in con.execute('SELECT id FROM lab_cases WHERE batch_id=?',(batch_id,))]
+        SOURCE_BARRIERS.pop(batch_id,None)
         queued=[];skipped=[]
         for ident in ids:
             try:run_id,payload=lab.begin_run(db,ident)

@@ -16,6 +16,8 @@ def native_label(value):
     value=re.sub(r'cure(?:a|le) dintat[ae]', 'curea de distributie',value)
     value=re.sub(r'pompa agent de racire','pompa lichid de racire',value)
     value=re.sub(r'filtrul spatiului de habitaclu|set de filtre pentru habitaclu','filtru habitaclu',value)
+    if not re.search(r'climatiz|conditionat',value):
+        value=re.sub(r'^(?:agent(?:ul)?|lichidul) de racire\b','lichid de racire',value)
     return value
 
 
@@ -115,7 +117,7 @@ def plan(query,operations):
             if re.search(r'pierder|scurger|neetan',text(intent.get('explicit_source'))):
                 candidates=[o for o in operations if re.search(r'verific|control|diagn',text(o['description']))
                     and re.search(r'etanse|pierder|scurger|presiun',text(o['description']))
-                    and ('coolant'!=intent['id'] or re.search(r'racir|antigel',text(o['description'])))]
+                    and (not intent['id'].startswith('coolant') or re.search(r'racir|antigel',text(o['description'])))]
         # A filter is distinct from its flange/housing and from transmission
         # filtration. These source titles occur together in the real tree.
         if intent['id']=='oil_filter':
@@ -123,6 +125,8 @@ def plan(query,operations):
                         and not re.search(r'transmis|cutie|cutia',text(o['description']))]
         if intent['id']=='engine_oil':
             candidates=[o for o in candidates if text(o['description']).startswith('ulei ')]
+        if intent['id']=='coolant' and mode=='requested':
+            candidates=[o for o in candidates if re.fullmatch(r'lichid de racire (?:inlocuire|schimbare|demontare montare)',native_label(o['description']))]
         if intent['id']=='air_filter':
             candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
         if intent['id']=='timing_unknown' and mode=='requested':

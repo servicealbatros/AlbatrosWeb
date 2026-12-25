@@ -41,11 +41,16 @@ def manifest(query):
         transmission_filter=bool(re.fullmatch(r'filtru(?:l)?',p) and previous_transmission)
         mode='requested' if re.search(REPLACE,p) else 'inspection' if re.search(INSPECT,p) else previous_mode
         if re.search(r'\b(?:constatar|diagno)',p):mode='diagnosis'
+        coolant_drain=bool(re.search(r'golir|golit',p) and re.search(r'instalat|sistem',p) and re.search(r'antigel|racir',plain))
+        if coolant_drain:mode='requested'
         if mode=='requested' and re.search(r'\bverific\w*\b',p) and not re.search(r'inlocu|schimb|montat|curat',p):mode='inspection'
         previous_mode=mode
         detected=detect_operations(raw.replace('+',' si '))
         if mode!='requested':
             detected=detect_operations('inlocuire '+re.sub(INSPECT,' ',raw,flags=re.I))
+        if coolant_drain:detected.append(dict(id='coolant',canonical='înlocuire lichid de răcire'))
+        if mode!='requested' and re.search(r'pierder|scurger|neetan',p) and re.search(r'antigel|racir',p):
+            detected=[dict(r,id='coolant_leak_inspection',canonical='Sistem de răcire verificare etanșeitate') if r['id']=='coolant' else r for r in detected]
         # Legacy timing expansions inject an engine service. Remove all such
         # rows, then restore only physical families evidenced in the raw text.
         detected=[r for r in detected if r['id'] not in set(FILTER_PATTERNS)|{'engine_oil'}]

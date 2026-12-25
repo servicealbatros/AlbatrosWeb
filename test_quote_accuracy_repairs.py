@@ -35,6 +35,20 @@ class AccuracyRepairs(unittest.TestCase):
         result=plan('PIERDERI ANTIGEL',[row,leak])
         self.assertTrue(any(p['reference']=='leak' for p in result))
 
+    def test_engine_coolant_does_not_match_refrigerant_or_pressure_switch(self):
+        rows=[operation('engine','Agent de răcire înlocuire'),operation('ac','Agent de răcire instalație de climatizare înlocuire'),operation('switch','Întrerupător manometric agent de răcire înlocuire')]
+        value=plan('SCHIMBAT ANTIGEL',rows)
+        self.assertEqual(value[0]['reference'],'engine')
+        self.assertEqual([r['reference'] for r in value[0]['candidates']],['engine'])
+
+    def test_leak_diagnosis_is_retained_when_drain_and_replacement_are_requested_too(self):
+        query='VERIFICARE PIERDERI ANTIGEL, DE GOLIT INSTALATIA, SCHIMBAT ANTIGEL'
+        result=manifest(query)
+        self.assertFalse(result['unresolved_clauses'])
+        self.assertEqual({(r['id'],r['mode']) for r in result['operations']},{('coolant_leak_inspection','inspection'),('coolant','requested')})
+        value=plan(query,[operation('leak','Etanșeitate sistem de răcire verificare'),operation('fluid','Agent de răcire înlocuire')])
+        self.assertEqual({r['reference'] for r in value},{'leak','fluid'})
+
     def test_missing_mechanical_families_are_recognized_from_original_intake(self):
         result=manifest('CAPAC CULBUTORI; CORP APA-DE PE CHIULASA; TAMPON CUTIE; EGR; BIELETE BARA STAB')
         self.assertTrue({'valve_cover','coolant_flange','gearbox_mount','egr_valve','stabilizer_link_front'}<={r['id'] for r in result['operations']})

@@ -814,18 +814,35 @@ async def _standard_vin_types(ws, identification: dict, wanted_model: str,
         return []
 
 
+def _catalogue_name(value):
+    # Dropping accented letters changed "frână" into "frn". Preserve their
+    # base letters, and ignore grammatical connectors rather than components.
+    value=unicodedata.normalize('NFKD',str(value or '').casefold()).encode('ascii','ignore').decode('ascii')
+    return ''.join(w for w in re.findall(r'[a-z0-9]+',value) if w not in {'de','din','pentru','al','ale','a','si','cu'})
+
+
+def _catalogue_choice(rows,wanted):
+    wanted_norm=_catalogue_name(wanted);ranked=[]
+    if not wanted_norm:return None
+    for ident,label in rows:
+        candidate=_catalogue_name(label)
+        if not candidate:continue
+        cabin='filtru' in wanted_norm and 'habitaclu' in wanted_norm and 'filtru' in candidate and 'habitaclu' in candidate
+        if wanted_norm==candidate:score=(0,0)
+        elif wanted_norm in candidate:score=(1 if candidate.startswith(wanted_norm) else 2,len(candidate)-len(wanted_norm))
+        elif candidate in wanted_norm:score=(3,len(wanted_norm)-len(candidate))
+        elif cabin:score=(4,abs(len(candidate)-len(wanted_norm)))
+        else:continue
+        ranked.append((score,ident))
+    if not ranked:return None
+    best=min(score for score,ident in ranked)
+    matches={ident for score,ident in ranked if score==best}
+    return next(iter(matches)) if len(matches)==1 else None
+
+
 def _find_category(categs: list[dict], wanted: str) -> tuple[str, str] | None:
-    normalize = lambda value: re.sub(r"[^a-z0-9]", "", str(value).casefold())
-    wanted_norm = normalize(wanted)
-    for parent in categs or []:
-        for child in parent.get("c") or []:
-            child_norm = normalize(child.get("t") or "")
-            cabin_equivalent = ("filtru" in wanted_norm and "habitaclu" in wanted_norm
-                                and "filtru" in child_norm and "habitaclu" in child_norm)
-            if (wanted_norm == child_norm or wanted_norm in child_norm
-                    or child_norm in wanted_norm or cabin_equivalent):
-                return str(parent.get("i") or ""), str(child.get("i") or "")
-    return None
+    return _catalogue_choice([((str(p.get('i') or ''),str(c.get('i') or '')),c.get('t') or '')
+        for p in categs or [] for c in p.get('c') or []],wanted)
 
 
 def _history_search_candidates(vehicle_context: dict, query: str) -> list[dict]:
@@ -1004,6 +1021,7 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
     for card in cards:
         title = str(card.get("title") or "").strip()
         text = str(card.get("text") or "")
+        match_text=_plain(text)
         compact = re.sub(r"[^A-Z0-9]", "", (title + " " + text).upper())
         paired=[]
         for option in options:
@@ -1015,8 +1033,8 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
                 if matching:paired.append((candidate_grade,matching,option))
         if not paired:continue
         grade,matched_approvals,matched_option=paired[0]
-        pack_match = re.search(r"Ambalare:\s*([0-9]+(?:[.,][0-9]+)?)\s*L", text, re.I)
-        price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", text, re.I)
+        pack_match = re.search(r"Ambalare:\s*([0-9]+(?:[.,][0-9]+)?)\s*L", match_text, re.I)
+        price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", match_text, re.I)
         if not pack_match or not price_match:
             continue
         pack = float(pack_match.group(1).replace(",", "."))
@@ -1179,19 +1197,10 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
       return JSON.stringify(r?.data?.result||{});
     })()""" % (_post_helper_js(), json.dumps(str(type_id)), json.dumps(category))
     groups = _json_value(await _evaluate(ws, call_id, sub_script, True), {})
-    normalize = lambda value: re.sub(r"[^a-z0-9]", "", str(value).casefold())
-    wanted = normalize(item.get("group_search") or item["search"])
-    group_id = next((str(key) for key, value in groups.items()
-                     if wanted in normalize(value) or normalize(value) in wanted), None)
-    if not group_id and wanted == "filtruhabitaclu":
-        group_id = next((str(key) for key, value in groups.items()
-                         if normalize(value) in {"filtruaerhabitaclu", "filtruhabitaclu"}), None)
     source_ids={str(i) for i in item.get('source_generic_ids') or []}
-    if source_ids:
-        if group_id and group_id not in source_ids:return []
-        if not group_id:
-            exact=[str(k) for k in groups if str(k) in source_ids]
-            if len(exact)==1:group_id=exact[0]
+    eligible=[(str(k),v) for k,v in groups.items() if not source_ids or str(k) in source_ids]
+    group_id=_catalogue_choice(eligible,item.get('group_search') or item['search'])
+    if not group_id and source_ids and len(eligible)==1:group_id=eligible[0][0]
     if not group_id:
         return []
     url = f"{base_url}#/standard?ti={type_id}&mcat={main_category}&cat={category}&gr={group_id}"
@@ -1199,9 +1208,11 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
     await asyncio.sleep(2)
     cards_expression = r"""(() => {
       const wanted=new RegExp(%s,'i');
+      const plain=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+      const label=s=>plain(s).replace(/\bde\b/gi,' ');
       const cards=[...document.querySelectorAll('.article-card')]
-        .filter(c=>wanted.test(c.querySelector('.card-title')?.innerText||'') &&
-          /Pret vanzare \(cu TVA\)\s*[0-9]/i.test(c.innerText||''));
+        .filter(c=>wanted.test(label(c.querySelector('.card-title')?.innerText||'')) &&
+          /Pret vanzare \(cu TVA\)\s*[0-9]/i.test(plain(c.innerText||'')));
       return cards.length ? JSON.stringify(cards.slice(0,60).map(c=>({
         text:c.innerText,title:c.querySelector('.card-title')?.innerText||'',url:location.href
       }))) : '';
@@ -1217,9 +1228,9 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
         upper = head.upper()
         allowed_brands = item.get("brands") or FILTER_BRANDS
         brand = next((name for name in allowed_brands if name in upper.replace("Ö", "O")), None)
-        if not brand or not kind.search(upper):
+        if not brand or not kind.search(re.sub(r'\bde\b',' ',_plain(upper)).upper()):
             continue
-        price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", card.get("text") or "", re.I)
+        price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", _plain(card.get("text") or ""), re.I)
         if not price_match:
             continue
         left = head.split("|")[0].strip()

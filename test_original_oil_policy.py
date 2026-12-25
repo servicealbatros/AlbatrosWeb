@@ -61,6 +61,12 @@ class OriginalOilTests(unittest.TestCase):
         self.assertEqual(oil['quantity'],5)
         self.assertIn('SAE 0W-30',oil['oil_specification'])
 
+    def test_accented_native_sale_price_label_is_read_without_changing_the_sku(self):
+        req={'oe_brand':'BMW','engine_capacity':{'value':5},'engine_oil_options':[{'classifications':['BMW LL04'],'grades':['5W-30']}]}
+        oil=_choose_engine_oil_card([{'title':'BMW OIL TEST-001 | ULEI MOTOR','text':'5W30 BMW LL04 Ambalare: 1L Preț vânzare (cu TVA) 100.00'}],req)
+        self.assertIsNotNone(oil)
+        self.assertEqual(oil['manufacturer_ref'],'TEST-001')
+
 
 if __name__ == '__main__':
     unittest.main()

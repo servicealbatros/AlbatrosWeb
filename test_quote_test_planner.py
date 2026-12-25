@@ -53,6 +53,16 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         ambiguous=plan('distributie',[operation('chain','Lanț de distribuție înlocuire'),operation('belt','Curea de distribuție înlocuire')])
         self.assertIsNone(timing_family(ambiguous))
 
+    def test_native_timing_resolution_unlocks_the_matching_parts_family(self):
+        query='schimb distributie; distribuție pe curea'
+        self.assertEqual(scoped_plan(query,[]),[])
+        rows=scoped_plan(query,[],resolved_timing_family='belt')
+        self.assertEqual([r['requested_item'] for r in rows],['kit distribuție pe curea'])
+        import re
+        self.assertRegex('SET CURELE DINTATE',rows[0]['kind'])
+        self.assertIsNone(re.search(rows[0]['kind'],'CUREA DINTATA'))
+        self.assertEqual(scoped_plan(query,[],resolved_timing_family='invoice_hint'),[])
+
     def test_complete_source_timing_set_is_not_lost_among_subcomponent_rows(self):
         rows=plan('distributie',[operation('upper','Lanț de distribuție sus înlocuire'),
             operation('lower','Lanț de distribuție jos înlocuire'),
@@ -75,6 +85,10 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(proposal),1);self.assertEqual(proposal[0]['code'],'CHOSEN')
         self.assertFalse(proposal[0]['quantity_confirmed']);self.assertFalse(proposal[0]['unit_confirmed'])
         self.assertTrue(proposal[0]['application_review_required'])
+
+    def test_native_brand_punctuation_does_not_change_predefined_preference(self):
+        rows=[dict(part_code='OTHER',brand='BOSCH',requested_item='filtru ulei'),dict(part_code='CHOSEN',brand='MANNFILTER',requested_item='filtru ulei')]
+        self.assertEqual(propose_parts(rows,'filtru ulei')[0]['code'],'CHOSEN')
 
     def test_exact_intent_does_not_select_an_alternative_allowance(self):
         ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei de motor înlocuire')]

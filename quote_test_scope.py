@@ -39,9 +39,12 @@ def intents(query):
     from quote_scope_manifest import manifest
     return manifest(query)['operations']
 
-def scoped_plan(query,legacy):
+def scoped_plan(query,legacy,*,resolved_timing_family=None):
     """Keep exact requested filters; add missing primary mechanical families."""
     requested={i['id'] for i in intents(query) if i.get('mode')=='requested'}
+    if 'timing_unknown' in requested and resolved_timing_family in {'belt','chain'}:
+        requested.remove('timing_unknown')
+        requested.add('timing_'+resolved_timing_family)
     wanted={name for ident,name in FILTERS.items() if ident in requested}
     rows=[dict(p) for p in legacy if family(p['requested_item']) in requested]
     # A drain plug is a possible associated item, never a mandatory requested
@@ -94,7 +97,7 @@ def scoped_plan(query,legacy):
             row['kind']=r'FILTRU.*(?:HABITACLU|POLEN|CABINA|SPATIU.*INTERIOR)'
         elif f=='timing_belt':
             row['catalogue_aliases']=['kit distributie','set curea dintata','curea distributie','curea dintata','distributie']
-            row['kind']=r'(?:SET|KIT).*(?:CUREA|CURELE|DISTRIBUT)|(?:CUREA|CURELE).*DINTAT'
+            row['kind']=r'(?:SET|KIT).*(?:CUREA|CURELE|DISTRIBUT)|(?:CUREA|CURELE).*DINTAT.*(?:SET|KIT)'
         elif f=='timing_chain':row['catalogue_aliases']=['lant distributie','set lant distributie','distributie']
         elif f=='brake_discs_front' or f=='brake_discs_rear':row['catalogue_aliases']=['disc frana','discuri frana']
     return rows

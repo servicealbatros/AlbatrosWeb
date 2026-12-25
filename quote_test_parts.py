@@ -8,6 +8,15 @@ from collections import defaultdict
 from urllib.parse import urlsplit
 from quote_test_scope import scoped_plan,coverage,intents,clean_code,allowed_part
 
+def oe_identification(row):
+    """Keep positively matched source OE references independently of prices."""
+    code=clean_code(row.get('manufacturer_ref'))
+    if row.get('vin_exact') is not True or row.get('match')!=1 or not code:return None
+    return dict(row,manufacturer_ref=code,brand='OE',price_ron=None,price=None,
+        price_status='not_returned',vin_exact_oe_cross_reference=True,
+        requires_human_review=True,quantity_confirmed=False,unit_confirmed=False,
+        identification_only=True,source='AutoTotal VIN/OE diagram; price not yet returned')
+
 async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     vehicle=identity.get('vehicle') or {};type_id=vehicle.get('autototal_type_id')
     context=identity.get('_vin_context') or {};link=context.get('link') or vehicle.get('url') or ''
@@ -19,7 +28,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     part_query=query
     if 'timing_unknown' in requested and timing in {'chain','belt'}:
         part_query=query+'; distribuție pe '+('lanț' if timing=='chain' else 'curea')
-        plan=scoped_plan(part_query,auto._independent_plan(part_query))
+        plan=scoped_plan(part_query,auto._independent_plan(part_query),resolved_timing_family=timing)
     from quote_test_scope import family
     for item in plan:
         item['identification_only']=True
@@ -28,15 +37,20 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         matched=[m for m in identity.get('_component_manifest') or [] if m['intent']==ident and m['variant_confirmed']]
         source_ids=sorted({c['generic_article_id'] for m in matched for c in m['categories']})
         if source_ids:item['source_generic_ids']=source_ids
-    products=[];failures=[];seen=set();fluid_evidence=[]
+    products=[];failures=[];seen={};fluid_evidence=[]
     async def keep(rows):
         for row in rows or []:
             row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
             from quote_test_articles import enrich
             row=enrich(row,identity.get('_native_articles') or [])
             ident=tuple(str(row.get(k) or '') for k in ('requested_item','manufacturer_ref','brand','position','side'))
-            if not row['manufacturer_ref'] or ident in seen:continue
-            seen.add(ident);products.append(row)
+            if not row['manufacturer_ref']:continue
+            if ident in seen:
+                previous=products[seen[ident]]
+                if previous.get('price_ron') is None and row.get('price_ron') is not None:
+                    products[seen[ident]]=row
+                continue
+            seen[ident]=len(products);products.append(row)
         await on_products(products)
     async def bounded(label,fn,seconds,default):
         diagnostic(label)
@@ -92,14 +106,17 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
             if not allowed_part(name,part_query,plan):continue
             if 'filtru' in name and name not in allowed_filters:continue
             if 'buson' in auto._plain(name) and name not in wanted:continue
+            native=[p for row in rows if (p:=oe_identification(row)) is not None]
+            if native:await keep(native)
             # Keep source variants separate; cap per-family price reads while
             # retaining every identified OEM option for human review.
             for j,row in enumerate(rows[:2]):
+                if row.get('vin_exact') and row.get('match')==0:continue
                 options=await bounded('oe_price:'+name,lambda row=row:auto._search_oe_code_options(ws,row,800+i*100+j*20),22,[])
                 if len(rows)>1:
                     options=[dict(p,requires_human_review=True) for p in options]
                 await keep(options)
-        found={p['requested_item'] for p in products}
+        found={p['requested_item'] for p in products if p.get('price_ron') is not None}
         if type_id:
             for i,item in enumerate(plan):
                 if item['requested_item'] in found:continue

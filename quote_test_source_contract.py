@@ -16,7 +16,7 @@ async def inspect(source_url=None):
             let s=u.inline;
             if(s===undefined){const r=await fetch(u.href,{credentials:'same-origin',signal:AbortSignal.timeout(15000)});if(!r.ok)continue;s=await r.text();}if(s.length>12000000)continue;
             const matches=[];
-            for(const needle of ['getProd','getRepairTime','capacitati-umplere','/car/getArticles','getSubCategs','getArticles','WorkCalc','PartsForWorks','necesarPiese[','allLub','exclusiveWorkPositionsField']){
+            for(const needle of ['getProd','getRepairTime','capacitati-umplere','/car/getArticles','car/getArticles','getSubCategs','getArticles','WorkCalc','PartsForWorks','necesarPiese[','allLub','exclusiveWorkPositionsField']){
               let i=s.indexOf(needle),count=0;
               while(i>=0&&count++<4){matches.push({needle,context:s.slice(Math.max(0,i-350),i+650)});i=s.indexOf(needle,i+needle.length);}
             }
@@ -37,4 +37,6 @@ async def probe(type_id,work_ids):
             out.append(dict(work_id=wid,result=json.loads(raw) if isinstance(raw,str) else raw))
         expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id))))
         raw=await auto._evaluate(ws,9950,expr,True)
-        return dict(type_id=str(type_id),parts=out,fluids=json.loads(raw) if isinstance(raw,str) else raw)
+        fluids=json.loads(raw) if isinstance(raw,str) else raw
+        categories=await auto._standard_categories(ws,str(type_id),9960)
+        return dict(type_id=str(type_id),parts=out,fluids=fluids,standard_categories=categories)

@@ -35,8 +35,10 @@ def propose_parts(candidates,query):
         item=text(group[0]);preferences=('MANN-FILTER','BOSCH','MAHLE','HENGST','PURFLUX','OE') if 'filtr' in item else ('TRW','DELPHI','LEMFORDER','OE') if any(w in item for w in ('bara','bielet','brat','pivot')) else ('OE','CONTITECH','DAYCO','INA','SKF','SACHS','LUK')
         def rank(option):
             _,p=option;brand=str(p['brand']).upper()
+            brand_key=text(brand).replace(' ','')
+            preferred_keys=[text(value).replace(' ','') for value in preferences]
             return (bool(p.get('requires_human_review')),not bool(p.get('vin_exact_oe_cross_reference')),
-                    preferences.index(brand) if brand in preferences else len(preferences),str(p['part_code']))
+                    preferred_keys.index(brand_key) if brand_key in preferred_keys else len(preferences),str(p['part_code']))
         index,p=min(options,key=rank)
         proposed.append(dict(candidate_index=index,code=p['part_code'],manufacturer=p['brand'],
             name=p.get('requested_item') or p.get('name'),quantity=p.get('quantity'),unit=p.get('unit'),

@@ -2,13 +2,34 @@
 import unittest
 from unittest.mock import AsyncMock,MagicMock,patch
 from types import SimpleNamespace
-from quote_test_parts import read_parts
+from quote_test_parts import read_parts,oe_identification
 
 class Connection:
     async def __aenter__(self):return self
     async def __aexit__(self,*args):return False
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_later_price_updates_the_same_oe_identity_without_duplicating_it(self):
+        candidate=dict(requested_item='filtru ulei',manufacturer_ref='00-X',oe_code='00-X',brand='OE',vin_exact=True,match=1)
+        priced=dict(requested_item='filtru ulei',manufacturer_ref='00-X',brand='OE',price_ron=123)
+        auto=SimpleNamespace(websockets=SimpleNamespace(connect=lambda *a,**k:Connection()),
+            _autototal_target=lambda:dict(webSocketDebuggerUrl='ws://synthetic'),
+            _evaluate=AsyncMock(),_independent_plan=lambda q:[dict(requested_item='filtru ulei',search='filtru ulei',kind='FILTER')],
+            _discover_oe_vin_candidates=AsyncMock(return_value=[candidate]),
+            _search_oe_code_options=AsyncMock(return_value=[priced]),_plain=lambda s:s)
+        result=await read_parts(auto,dict(vehicle={},_vin_context=dict(link='https://www3.eoriginal.ro/auto/vin/SYNTHETIC')),'TEST','filtru ulei',AsyncMock(),MagicMock())
+        self.assertEqual(len(result['products']),1)
+        self.assertEqual(result['products'][0]['price_ron'],123)
+
+    def test_native_oe_identity_survives_missing_price_without_promoting_unknown_matches(self):
+        row=dict(manufacturer_ref='00-X',oe_code='00-X',vin_exact=True,match=1,quantity=4,quantity_source='VIN/OE diagram amount')
+        value=oe_identification(row)
+        self.assertEqual(value['manufacturer_ref'],'00-X')
+        self.assertIsNone(value['price_ron'])
+        self.assertTrue(value['requires_human_review'])
+        self.assertFalse(value['quantity_confirmed'])
+        self.assertIsNone(oe_identification(dict(row,match=0)))
+        self.assertIsNone(oe_identification(dict(row,vin_exact=False)))
     async def test_unpriced_native_article_is_retained_for_identification_only(self):
         import json
         import autototal_request_worker as auto

@@ -2,6 +2,10 @@
 import json
 import re
 
+# Workshop confirmation: the DSM "Putere" / car_horsepower field is in kW.
+# Its historical API name must not trigger a horsepower conversion.
+DSM_POWER_UNIT='kW'
+
 def native_power_unit(labels):
     units=set()
     for row in labels or []:
@@ -10,6 +14,26 @@ def native_power_unit(labels):
         if re.search(r'\bkW\b',label,re.I):units.add('kW')
         if re.search(r'\b(?:CP|PS|HP)\b',label,re.I):units.add('horsepower')
     return next(iter(units)) if len(units)==1 else None
+
+def confirmed_power_identity(document):
+    """Use the declared DSM unit; preserve source conflicts for review."""
+    labels=document.get('native_power_field_labels') or []
+    native_unit=native_power_unit(labels)
+    identity=document.get('technical_identity') or {}
+    if native_unit is not None and native_unit!=DSM_POWER_UNIT:
+        identity.pop('power_kw',None);identity.pop('power_unit',None)
+        (identity.get('source_fields') or {}).pop('power_kw',None)
+        document['power_unit_status']='native_label_conflicts_with_workshop_confirmation'
+        return document
+    raw=(document.get('native_vehicle_fact_fields') or {}).get('car_horsepower')
+    try:power=float(str(raw).replace(',','.'))
+    except (TypeError,ValueError):return document
+    if power.is_integer() and 1<=power<=2000:
+        identity.update(power_kw=int(power),power_unit=DSM_POWER_UNIT)
+        identity.setdefault('source_fields',{})['power_kw']='car_horsepower'
+        document['technical_identity']=identity
+        document['power_unit_status']='native_label_confirmed' if native_unit else 'workshop_confirmed_kW'
+    return document
 
 
 async def probe(cases):
@@ -126,17 +150,7 @@ async def probe(cases):
       return JSON.stringify(out);
     })()'''.replace('__CASES__',json.dumps(cases))
     result=await _evaluate(expression)
-    for item in result:
-        unit=native_power_unit(item.get('native_power_field_labels'))
-        if unit=='kW':
-            value=(item.get('native_vehicle_fact_fields') or {}).get('car_horsepower')
-            try:power=float(str(value).replace(',','.'))
-            except (TypeError,ValueError):continue
-            if power.is_integer() and 1<=power<=2000:
-                identity=item.get('technical_identity') or {}
-                identity.update(power_kw=int(power),power_unit='kW',power_unit_evidence=item['native_power_field_labels'])
-                identity.setdefault('source_fields',{})['power_kw']='car_horsepower'
-                item['technical_identity']=identity
+    for item in result:confirmed_power_identity(item)
     if any(c.get('resolve_parent') for c in cases):
         from dsm_readonly import _search_transactions
         for doc,case in zip(result,cases):

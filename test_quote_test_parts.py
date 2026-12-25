@@ -9,6 +9,16 @@ class Connection:
     async def __aexit__(self,*args):return False
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_articles_beyond_visible_ui_cards_are_identified(self):
+        import json
+        import autototal_request_worker as auto
+        item=dict(requested_item='filtru ulei',search='filtru ulei',kind=r'FILTRU\s+ULEI',identification_only=True,
+                  native_articles=[dict(code='HIDDEN',brand='MANNFILTER',name='FILTRU ULEI',source_type_id='1',source_generic_article_id='7')])
+        catalog=dict(categs=[dict(i='filters',c=[dict(i='oil',t='Filtru ulei')])])
+        cards=[dict(title='BOSCH VISIBLE | FILTRU ULEI',text='FILTRU ULEI',url='https://www3.eoriginal.ro/')]
+        with patch.object(auto,'_evaluate',new=AsyncMock(return_value=json.dumps({'7':'Filtru ulei'}))),patch.object(auto,'_wait_value',new=AsyncMock(return_value=json.dumps(cards))),patch.object(auto.asyncio,'sleep',new=AsyncMock()):
+            result=await auto._discover_standard_product(None,item,'1',catalog,'https://www3.eoriginal.ro/',1)
+        self.assertEqual({r['manufacturer_ref'] for r in result},{'VISIBLE','HIDDEN'})
     async def test_later_price_updates_the_same_oe_identity_without_duplicating_it(self):
         candidate=dict(requested_item='filtru ulei',manufacturer_ref='00-X',oe_code='00-X',brand='OE',vin_exact=True,match=1)
         priced=dict(requested_item='filtru ulei',manufacturer_ref='00-X',brand='OE',price_ron=123)

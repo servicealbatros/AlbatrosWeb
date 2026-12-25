@@ -167,7 +167,7 @@ async def execute(root):
                 try:
                     payload=await response.json()
                     from quote_test_articles import articles
-                    native_articles.extend(articles(payload,path))
+                    native_articles.extend(articles(payload,path,response.request.post_data_json))
                     result.setdefault('article_schemas',{})[path]=dict(http_status=response.status,schema=response_schema(payload))
                     checkpoint(result['stage'])
                 except Exception:pass

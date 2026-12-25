@@ -3,16 +3,21 @@ import re
 
 def key(value):return re.sub('[^A-Z0-9]','',str(value or '').upper())
 
-def articles(payload,path):
+def articles(payload,path,query=None):
+    query=query if isinstance(query,dict) else {}
     raw=(payload.get('result') or {}).get('articles') or {}
-    rows=raw.values() if isinstance(raw,dict) else raw if isinstance(raw,list) else []
+    rows=raw.items() if isinstance(raw,dict) else enumerate(raw) if isinstance(raw,list) else []
+    filters=(payload.get('result') or {}).get('filters') or {}
     out=[]
-    for r in rows:
+    for source_id,r in rows:
         if not isinstance(r,dict) or not r.get('anr') or not r.get('brand'):continue
+        criteria=filters.get(str(r.get('rID') or '')) or filters.get(str(source_id)) or [] if isinstance(filters,dict) else []
         out.append(dict(code=str(r['anr']).strip(),brand=str(r['brand']).strip(),
             name=str(r.get('articleName') or r.get('genericName') or '')[:300],
             article_id=str(r.get('rID') or r.get('aid') or ''),source_path=path,
             source_fields={'code':'anr','brand':'brand','name':'articleName'},
+            source_type_id=str(query.get('typeID') or ''),source_generic_article_id=str(query.get('gID') or ''),
+            application_criteria=[{k:str(v)[:300] for k,v in c.items() if k in {'f','i','l'}} for c in criteria if isinstance(c,dict)] if isinstance(criteria,list) else [],
             required_quantity=None,unit=None))
     return out
 

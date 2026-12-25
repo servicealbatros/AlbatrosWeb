@@ -1277,10 +1277,18 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
     try:
         cards = _json_value(await _wait_value(ws, cards_expression, 25), [])
     except RuntimeError:
-        return []
+        if not identification_only:return []
+        cards=[]
     kind = re.compile(item["kind"], re.I)
     preferred = []
     diag['cards_read']=len(cards)
+    if identification_only:
+        structured=[r for r in item.get('native_articles') or []
+                    if r.get('source_generic_article_id')==group_id and r.get('source_type_id')==str(type_id)]
+        diag['structured_articles_available']=len(structured)
+        # Native responses include articles that the UI has not paginated into
+        # visible cards. Codes and brands remain those returned by the source.
+        cards.extend(dict(title=r['brand']+' '+r['code']+' | '+r['name'],text=r['name'],url=url) for r in structured)
     for card in cards:
         head = (card.get("title") or (card.get("text") or "").splitlines()[0]).strip()
         upper = head.upper()

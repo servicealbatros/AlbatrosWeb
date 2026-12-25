@@ -23,6 +23,8 @@ def oe_only_product(row):
     if value is None:return None
     value.pop('allowed_brands',None)
     value.update(quantity=None,unit=None,identification_kind='vin_oe_diagram')
+    if row.get('component_only'):
+        value['catalog_notes']=list(value.get('catalog_notes') or [])+['Component from a source assembly diagram; a complete repair kit/BOM is not established.']
     return value
 
 
@@ -48,7 +50,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         matched=[m for m in identity.get('_component_manifest') or [] if m['intent']==ident and m['variant_confirmed']]
         source_ids=sorted({c['generic_article_id'] for m in matched for c in m['categories']})
         if source_ids:item['source_generic_ids']=source_ids
-    products=[];failures=[];seen={};fluid_evidence=[]
+    products=[];failures=[];seen={};fluid_evidence=[];native_navigation={}
     async def keep(rows):
         for row in rows or []:
             row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
@@ -86,15 +88,16 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                 await asyncio.sleep(.5)
             raise RuntimeError('Catalogue navigation did not finish')
         catalog={}
-        if type_id and not oe_only:
+        from quote_test_fluids import FLUID_IDS,compartments
+        if type_id and (not oe_only or requested&FLUID_IDS):
             await standard_page(10)
-            from quote_test_fluids import FLUID_IDS,compartments
             if requested&FLUID_IDS:
                 expression="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',{typeID:%s})).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(str(type_id)))
                 raw=await bounded('compartment_capacities',lambda:auto._evaluate(ws,90,expression,True),20,'{}')
                 try:raw=json.loads(raw) if isinstance(raw,str) else raw
                 except ValueError:raw={}
                 fluid_evidence=compartments(raw or {},requested)
+        if type_id and not oe_only:
             if 'engine_oil' in requested:
                 req=await bounded('oil_specification',lambda:auto._engine_oil_requirements(ws,str(type_id),100,None,vin),20,{})
                 req.update(oe_brand=vehicle.get('make') or '',oe_only=True)
@@ -105,7 +108,11 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
             catalog=await bounded('standard_categories',lambda:auto._standard_categories(ws,str(type_id),300),20,{})
         # OEM diagrams identify applications. Price availability is a separate
         # read and cannot erase a successfully identified OEM reference.
-        candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400),65,[])
+        oe_targets=None
+        if oe_only:
+            from quote_test_oe_catalogue import targets
+            oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy',lambda:targets(auto,ws,context,vin,part_query,plan),25,(None,{}))
+        candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
         groups=defaultdict(list);scoped_oe_candidates=[]
         for row in candidates:groups[(row['requested_item'],row.get('position'),row.get('side'))].append(row)
         # Strict scope also applies to the legacy OE target expansion.
@@ -113,7 +120,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         allowed_filters={p['requested_item'] for p in plan if 'filtru' in p['requested_item']}
         for i,(group,rows) in enumerate(groups.items()):
             name=group[0]
-            if auto._plain(name).startswith('ulei '):continue
+            if not oe_only and auto._plain(name).startswith('ulei '):continue
             if not allowed_part(name,part_query,plan):continue
             if 'filtru' in name and name not in allowed_filters:continue
             if 'buson' in auto._plain(name) and name not in wanted:continue
@@ -145,7 +152,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         candidates=[{k:v for k,v in row.items() if k!='allowed_brands'} for row in scoped_oe_candidates]
     return dict(status='partial' if products else 'no_parts_returned',products=products,
         parts_policy=parts_policy,identified_oe_candidates=candidates,read_failures=failures,scope=scope,
-        lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')],
+        lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')]+([native_navigation] if native_navigation else []),
         fluid_compartments=fluid_evidence,
         quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',
         history_reuse=False)

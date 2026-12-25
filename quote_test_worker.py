@@ -16,7 +16,7 @@ from urllib.parse import urlsplit,urljoin,unquote
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
     '/car/get-lcar-groups','/car/getArticles','/search/getArticles',
-    '/car/get-lcar-categories','/car/getModels','/car/getTypes',
+    '/car/get-lcar-categories','/car/get-lcar-subcat','/car/get-lcar-image','/car/getModels','/car/getTypes',
     '/getPrices','/getEcoPrices','/getLinks','/uleiuri/getArticles',
     '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
     '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd',
@@ -123,7 +123,7 @@ async def execute(root):
         (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
     def blocked_diagnostics(blocked):
         result['blocked_read_count']=len(blocked)
-        result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:[A-Za-z-]{1,24}/){0,3}(?:get|read|list|search)[A-Za-z-]{1,45}',path)
+        result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:[A-Za-z_-]{1,40}/){0,4}[A-Za-z_-]{1,50}',path)
                                                    else '[other_resource]') for method,path in blocked})
         checkpoint(result['stage'])
     async def technical_from(identity):

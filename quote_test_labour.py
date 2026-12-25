@@ -1,13 +1,24 @@
 """Source norms, neutral qualifiers and explicit overlapping subpositions."""
 from decimal import Decimal
+import re
 from tecrmi_technical_catalogue import text
 
 def neutral_qualifier(value):
     if value in (None,'',[],{}):return True
     return isinstance(value,str) and text(value) in {'standard','standard operation'}
 
-def select_variant(variants):
+def select_variant(variants,vehicle=None):
     """Standard is a source default label, not unverified vehicle equipment."""
+    vehicle=vehicle or {}
+    box=text(vehicle.get('gearbox'))
+    automatic=bool(re.search(r'\bautomatic\w*\b|\bautomata\b|\bdsg\b|\bdct\b|\bmps6\b',box))
+    manual=bool(re.search(r'\bmanual\w*\b|\bmmt6\b',box))
+    if automatic!=manual:
+        wanted='automata' if automatic else 'manuala'
+        matched=[v for v in variants if isinstance(v.get('qualifiers'),str) and text(v['qualifiers']) in {
+            'cu cutie de viteze '+wanted,'cu cutie viteze '+wanted,
+            'with automatic transmission' if automatic else 'with manual transmission'}]
+        if len(matched)==1:return matched[0],None
     if len(variants)==1 and neutral_qualifier(variants[0].get('qualifiers')):
         return variants[0],None
     return None,'work_variant_not_selected' if len(variants)!=1 else 'source_qualifiers_require_confirmation'
@@ -29,7 +40,7 @@ def partition(variant):
     total=Decimal(str(variant['technical_hours']))
     return result if abs(sum(result.values())-total)<=Decimal('0.001') else None
 
-def calculate(plan,details):
+def calculate(plan,details,*,vehicle=None):
     by_ref={d['operation']['reference']:d for d in details if d.get('operation')}
     rows=[];blockers=[];seen={};duplicates=[]
     for op in plan:
@@ -37,7 +48,7 @@ def calculate(plan,details):
         if op.get('status')!='selected' or not ref:
             blockers.append(dict(intent=op['intent'],reason='operation_not_selected'));continue
         detail=by_ref.get(ref) or {};variants=detail.get('variants') or []
-        v,reason=select_variant(variants)
+        v,reason=select_variant(variants,vehicle)
         if v is None:
             blockers.append(dict(intent=op['intent'],reason=reason));continue
         if v.get('technical_hours') is None or v.get('hours_status')!='available':
@@ -51,6 +62,7 @@ def calculate(plan,details):
             continue
         seen[ident]=v['technical_hours']
         rows.append(dict(work_id=ident,reference=ref,technical_hours=v['technical_hours'],
+            selected_qualifiers=v.get('qualifiers'),
             included=v.get('included_operations'),additional=v.get('additional_operations'),source_partition=partition(v)))
     combined=None;components={};removed=[]
     if len(rows)>1 and all(r['source_partition'] is not None for r in rows):

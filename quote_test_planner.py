@@ -206,7 +206,9 @@ async def extract(read,identity,vin,query,operations,explicit_reference=None):
                               equivalent_source_aliases=[c['reference'] for c in suggestion['candidates']],
                               selection_basis='All source aliases returned identical work IDs, times, qualifiers and included positions')
     from quote_test_labour import calculate
-    calculation=calculate(suggestions,details)
+    from labour_vehicle import read_identity
+    native_vehicle=(read_identity(identity,1,vin).get('vehicle') or {}) if identity else {}
+    calculation=calculate(suggestions,details,vehicle=native_vehicle)
     return dict(operation_plan=suggestions,operation_details=details,
         technical_hours=calculation['technical_hours'],labour_calculation=calculation,
         hours_reference=references[0] if single else dict(source='TecRMI',operation_references=references,calculation=calculation['compound_calculation_source']) if calculation['technical_hours'] is not None else None,

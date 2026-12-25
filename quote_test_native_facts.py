@@ -42,7 +42,7 @@ async def probe(vin,query,vehicle_label):
                 types=td.get('types') or await auto._standard_vin_types(ws,identification,wanted,10010)
                 out['resolved_type_candidates']=types
                 out['direct_model_type_reads']=[]
-                for i,model in enumerate(models[:8]):
+                for i,model in enumerate(models[:0]):
                     mid=model.get('rangeIdField') or model.get('MOD_ID')
                     if not mid:continue
                     expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getTypes',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(dict(modelID=str(mid))))
@@ -50,6 +50,7 @@ async def probe(vin,query,vehicle_label):
                     out['direct_model_type_reads'].append(dict(model=model,result=json.loads(value) if isinstance(value,str) else value))
                 out['native_brand_options']=await page.evaluate("[...document.querySelectorAll('option')].filter(o=>/^(?:SEAT|BMW|VOLVO|LAND ROVER|VW|VOLKSWAGEN)$/i.test(o.textContent.trim())).map(o=>({id:o.value,name:o.textContent.trim()}))")
                 out['native_client_reads']=await page.evaluate(r"""()=>{const s=[...document.scripts].filter(n=>!n.src).map(n=>n.textContent||'').join('\n');const out=[];for(const m of s.matchAll(/axios\.post\(\s*['\"](?:\/)?car\/(get-lcar-[A-Za-z-]+)['\"]/g)){if(out.some(x=>x.endpoint===m[1]))continue;out.push({endpoint:m[1],contract:s.slice(m.index,m.index+650)});}return out;}""")
+                out['native_type_contracts']=await page.evaluate(r"""()=>{const s=[...document.scripts].filter(n=>!n.src).map(n=>n.textContent||'').join('\n');const out=[];for(const m of s.matchAll(/(?:axios\.(?:post|get)|fetch)\(\s*['\"]([^'\"]+)['\"]/g)){if(!/typ|model|range|manuf|tecdoc/i.test(m[1])||out.some(x=>x.endpoint===m[1]))continue;out.push({endpoint:m[1],contract:s.slice(Math.max(0,m.index-150),m.index+700)});}return out.slice(0,30);}""")
                 out['diagrams']=[]
                 first=next(iter(lx.values()),{})
                 if first.get('catalog') and first.get('ssd'):
@@ -58,6 +59,25 @@ async def probe(vin,query,vehicle_label):
                         expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/%s',%s)).data?.result||{});})()"%(auto._post_helper_js(),endpoint,json.dumps(payload))
                         value=await auto._evaluate(ws,10060+j,expr,True)
                         out[endpoint]=json.loads(value) if isinstance(value,str) else value
+                    from quote_test_oe_catalogue import nodes
+                    from tecrmi_technical_catalogue import text
+                    q=text(query);patterns=[]
+                    if re.search(r'distribut',q):patterns.append(r'distribut')
+                    if re.search(r'bascul|brat',q):patterns.append(r'tren fata|brat suspens|suspensie fata')
+                    if re.search(r'culbut|capac',q):patterns.append(r'capac culbut|capac supap')
+                    full=[r for r in nodes((out.get('get-lcar-categories') or {}).get('categs')) if r.get('categoryid') and any(re.search(p,text(r.get('name'))) for p in patterns)]
+                    out['full_category_reads']=[]
+                    for j,row in enumerate(full[:3]):
+                        payload=dict(t_id='0',c_id=str(first['catalog']),s_id=str(row.get('ssd') or first['ssd']),g_id=str(row['categoryid']),vin=vin)
+                        expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-subcat',%s)).data?.result||[]);})()"%(auto._post_helper_js(),json.dumps(payload))
+                        value=await auto._evaluate(ws,10200+j*2,expr,True);value=json.loads(value) if isinstance(value,str) else value
+                        record=dict(category_id=row['categoryid'],name=row.get('name'),result=value)
+                        unit=next((x for x in value if isinstance(x,dict) and x.get('unitid')),None) if isinstance(value,list) else None
+                        if unit:
+                            payload.update(s_id=unit.get('ssd') or payload['s_id'],u_id=unit['unitid'],repere=True)
+                            expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-image',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(payload))
+                            img=await auto._evaluate(ws,10201+j*2,expr,True);record['image_result']=json.loads(img) if isinstance(img,str) else img
+                        out['full_category_reads'].append(record)
                     gids=list(dict.fromkeys(int(t['group_id']) for t in auto._oe_vin_targets(query)))[:7]
                     for i,gid in enumerate(gids):
                         payload=dict(t_id='0',c_id=str(first['catalog']),s_id=str(first['ssd']),g_id=gid,vin=vin)

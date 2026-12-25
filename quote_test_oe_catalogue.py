@@ -1,0 +1,82 @@
+"""Request-scoped OE navigation using the provider's linked native taxonomy.
+
+No reference invoice, supplier article ranking or guessed assembly quantities.
+Menu nodes without a link are never queried as if they were part diagrams.
+"""
+import json,re
+from quote_test_scope import family
+from tecrmi_technical_catalogue import text
+
+def nodes(value,path=()):
+    for row in value if isinstance(value,list) else []:
+        if not isinstance(row,dict):continue
+        current=path+(str(row.get('name') or ''),)
+        yield dict(row,_path=' / '.join(current))
+        yield from nodes(row.get('childs') or [],current)
+
+# Native labels in the quick taxonomy, native part descriptions in diagrams.
+# Match physical components, never a generic "engine" or full vehicle BOM.
+RULES={
+ 'timing_belt':(r'^(?:set )?curea (?:de )?distributie(?: set)?$',None,('timing belt','toothed belt','curea dintata','curea de distributie','curea distributie','tensioning roller','tensioner pulley','guide pulley'),('cover','capac','bolt','surub')),
+ 'timing_chain':(r'lant de distributie|ghidaj lant|intinzator lant',None,('timing chain','lant distributie','lant de distributie','chain tensioner','chain guide','guide rail','tensioning rail'),('cover','capac')),
+ 'engine_oil':(r'^uleiuri$',r'motor.*ungere',('engine oil','motor oil','ulei motor','longlife'),('gear oil','gearbox','transmission','atf')),
+ 'coolant':(r'^antigel$',r'racire',('anti-freeze','antifreeze','antigel','coolant'),('sensor','senzor','hose','furtun','pump','pompa')),
+ 'transmission_oil_unknown':(r'^uleiuri$',r'cutie.*viteze',('transmission oil','transmission fluid','gear oil','gearbox oil','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
+ 'automatic_transmission_oil':(r'^uleiuri$',r'cutie.*automata',('transmission oil','transmission fluid','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
+ 'haldex_oil':(r'^uleiuri$',r'antrenare punte',('haldex','coupling oil','ulei cuplaj'),('engine oil',)),
+ 'transfer_case_oil':(r'^uleiuri$',r'antrenare punte',('transfer case oil','transfer box oil','ulei cutie transfer'),()),
+ 'differential_oil_front':(r'^uleiuri$',r'antrenare punte',('hypoid axle oil','differential oil','ulei diferential'),()),
+ 'differential_oil_rear':(r'^uleiuri$',r'antrenare punte',('hypoid axle oil','differential oil','ulei diferential'),()),
+ 'valve_cover':(r'garnitura /?capac supape|capac culbutori|capacul? chiulas',None,('cylinder head cover','valve cover','rocker cover','capac supape','capac culbutori','capac chiulasa'),('gasket','garnitura','seal','bolt','surub','nut,')),
+ 'coolant_flange':(r'termostat|flansa.*racir|furtun.*racir',r'racir',('coolant flange','coolant pipe','coolant connection','water flange','water outlet','racord apa','flansa apa','stut lichid racire','flansa lichid de racire'),('seal','gasket','garnitura','bolt')),
+ 'gearbox_mount':(r'suport.*(?:cutie|transmis)|suspensie.*cutie|montare.*cutie|suspendare',r'cutie',('transmission mounting','gearbox mounting','gearbox support','cutie de viteze, suport','suport cutie','tampon cutie','suspensie cutie'),('bolt','surub','nut,')),
+ 'transmission_filter':(r'filtru|baie ulei',r'cutie.*viteze',('oil strainer','oil filter','transmission filter','filter kit','filtru ulei','filtru cutie','oil pan with'),('engine oil filter',)),
+ 'egr_valve':(r'recirculare.*(?:egr|rge|gaz)|supapa.*recircul',None,('egr valve','egr module','exhaust gas recirculation valve','supapa egr','supapa recirculare','ventil recirculare'),('gasket','garnitura','vacuum','hose','furtun')),
+ 'charge_air_hose':(r'furtun|conduct',r'supraaliment|admis',('charge air hose','pressure hose','intercooler hose','furtun supraalimentare','furtun aer'),('oil pipe','coolant')),
+}
+
+def select_targets(query,plan,tree,legacy):
+    linked=[r for r in nodes(tree.get('categs') or []) if str(r.get('link'))=='1' and str(r.get('quickgroupid') or '').isdigit()]
+    result=[];diagnostics=[]
+    for item in plan:
+        name=item['requested_item'];ident=family(name)
+        # Some labels need the explicit intent rather than a legacy alias.
+        if ident is None:
+            from quote_scope_manifest import manifest
+            exact=[op['id'] for op in manifest(query)['operations'] if text(op.get('canonical'))==text(name)]
+            ident=exact[0] if len(exact)==1 else None
+        rule=RULES.get(ident)
+        matched=[]
+        if rule:
+            label,context,terms,exclude=rule
+            matched=[r for r in linked if re.search(label,text(r['name'])) and (not context or re.search(context,text(r['_path'])))]
+            # Narrow named leaves first. Shared native group IDs are cached by
+            # the reader. A bounded group list prevents a broad BOM dump.
+            matched=sorted(matched,key=lambda r:(len(r['_path']),str(r['quickgroupid'])))[:4]
+            for row in matched:
+                result.append(dict(requested_item=name,group_id=int(row['quickgroupid']),terms=terms,exclude=exclude,
+                    native_category_path=row['_path'],component_only=bool(ident and ident.startswith('timing_'))))
+        if not matched:
+            # Preserve established VIN readers for other physical families;
+            # remove headings that the live native taxonomy says lack a link.
+            nonlinks={str(r.get('quickgroupid')) for r in nodes(tree.get('categs') or []) if str(r.get('link'))=='0'}
+            from quote_test_scope import allowed_part
+            result.extend(dict(r) for r in legacy if str(r.get('group_id')) not in nonlinks and allowed_part(r['requested_item'],query,plan)
+                          and (family(r['requested_item'])==ident if ident else r['requested_item']==name))
+        diagnostics.append(dict(requested_item=name,family=ident,linked_categories=[dict(id=r['quickgroupid'],path=r['_path']) for r in matched],status='linked_native_categories' if matched else 'legacy_or_unavailable'))
+    unique={}
+    for row in result:unique[(row['requested_item'],row['group_id'],row.get('front'),row.get('rear'))]=row
+    return list(unique.values()),diagnostics
+
+async def targets(auto,ws,context,vin,query,plan,call_id=250):
+    lx=next(iter((context.get('lx_catalog') or {}).values()),{})
+    if not lx.get('catalog') or not lx.get('ssd') or not hasattr(auto,'_evaluate'):
+        return None,dict(status='native_taxonomy_unavailable',categories=[])
+    payload=dict(t_id='0',c_id=str(lx['catalog']),s_id=str(lx['ssd']),vin=vin)
+    expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-groups',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(payload))
+    raw=await auto._evaluate(ws,call_id,expr,True)
+    tree=json.loads(raw) if isinstance(raw,str) else raw
+    if not isinstance(tree,dict) or not isinstance(tree.get('categs'),list):
+        return None,dict(status='native_taxonomy_not_returned',categories=[])
+    result,diagnostics=select_targets(query,plan,tree,auto._oe_vin_targets(query))
+    return result,dict(status='native_taxonomy_captured',categories=diagnostics)

@@ -14,7 +14,13 @@ def family(name):
     if 'filtr' in p and re.search(r'cuti|transmis|\bcv\b',p):return 'transmission_filter'
     for ident,label in FILTERS.items():
         if text(label) in p:return ident
-    extended={'valve_cover':r'capac.*(?:chiulas|culbutor|supap)',
+    extended={'engine_oil':r'^ulei.*motor','coolant':r'^antigel$|^lichid.*racir',
+              'automatic_transmission_oil':r'^ulei.*cutie.*automat',
+              'transfer_case_oil':r'^ulei.*cutie.*transfer',
+              'transmission_oil_unknown':r'^ulei.*cutie',
+              'differential_oil_rear':r'^ulei.*diferential.*spate',
+              'differential_oil_front':r'^ulei.*diferential.*fata',
+              'valve_cover':r'capac.*(?:chiulas|culbutor|supap)',
               'coolant_flange':r'(?:corp|racord|flans).*(?:apa|racir|chiulas)',
               'gearbox_mount':r'(?:tampon|suport|suspens).*cuti',
               'egr_valve':r'\begr\b|supap.*recircul',
@@ -68,6 +74,8 @@ def scoped_plan(query,legacy,*,resolved_timing_family=None):
                   'filtru habitaclu':r'FILTRU\s+(?:HABITACLU|POLEN|CABINA)'}[name]
             rows.append(dict(requested_item=name,search=name,kind=kind))
     additions={
+        'engine_oil':('ulei motor','ulei motor',r'ULEI.*MOTOR'),
+        'coolant':('antigel','antigel',r'ANTIGEL|LICHID.*RACIR'),
         'valve_cover':('capac chiulasă','capac chiulasa',r'CAPAC.*(?:CHIULAS|CULBUTOR|SUPAP)'),
         'coolant_flange':('racord apă chiulasă','racord apa chiulasa',r'(?:RACORD|FLANS|CORP).*(?:APA|RACIR|CHIULAS)'),
         'gearbox_mount':('suport cutie viteze','suport cutie viteze',r'(?:SUPORT|TAMPON).*(?:CUTIE|TRANSMIS)'),

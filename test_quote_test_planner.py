@@ -33,7 +33,7 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         legacy=[dict(requested_item=name,search=name,kind='SYNTHETIC') for name in
                 ('filtru ulei','filtru aer','filtru combustibil','filtru habitaclu','bușon baie ulei')]
         selected=scoped_plan('ULEI + FILTRU ULEI',legacy)
-        self.assertEqual([p['requested_item'] for p in selected],['filtru ulei'])
+        self.assertEqual([p['requested_item'] for p in selected],['filtru ulei','ulei motor'])
         status=coverage('ULEI + FILTRU ULEI',selected,[dict(requested_item='filtru ulei')])
         self.assertIn('ulei motor',status['missing_requested_parts'])
         self.assertFalse(status['automatic_offer_ready'])

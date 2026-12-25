@@ -290,12 +290,51 @@ def _type_detail(type_row: dict, key_id: int) -> list[str]:
 
 
 def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrain: str,
-                         year: int | None, power_kw: int | None = None) -> dict | None:
+                         year: int | None, power_kw: int | None = None, *,
+                         displacement_cc=None,gearbox='',fuel='',engine_candidates=None) -> dict | None:
     """Select the TecDoc type using only VIN data returned independently by AutoTotal."""
+    original_count=len(types or [])
     # A VIN response with a single TecDoc type is already unambiguous even if
     # the visible page omits engine/year fields (common on PSA/Stellantis).
-    if len(types or []) == 1:
-        return types[0]
+    compact=lambda s:re.sub('[^A-Z0-9]','',str(s or '').upper())
+    primary=compact(engine)
+    pool={compact(x) for x in re.split(r'[,/;|]+',str(engine_candidates or '')) if compact(x)}
+    # A DSM list is a set of admissible engine codes, never one exact VIN code.
+    exact_primary=bool(primary and any(primary==compact(e) for r in types or [] for e in _type_detail(r,-4)))
+    compatible=[];evidence={}
+    for row in types or []:
+        engines={compact(x) for x in _type_detail(row,-4)}
+        exact=primary in engines if primary else False
+        if primary and re.fullmatch(r'(?:[A-Z]{3,5}|[A-Z]{1,5}[0-9][A-Z0-9]{1,9})',primary) and engines and not any(e[:3]==primary[:3] for e in engines):continue
+        secondary=bool(pool&engines) and (not primary or any(x[:3]==primary[:3] for x in pool&engines))
+        if exact_primary and engines and not exact:continue
+        if not exact_primary and pool and any(pool&{compact(e) for e in _type_detail(r,-4)} for r in types or []) and engines and not secondary:continue
+        powers=[float(x.replace(',','.')) for x in _type_detail(row,5) if re.fullmatch(r'\d+(?:[.,]\d+)?',x)]
+        if power_kw is not None and powers and min(abs(float(power_kw)-x) for x in powers)>(1 if exact or secondary else 0):continue
+        cc=[int(x) for x in _type_detail(row,6) if x.isdigit()]
+        if displacement_cc and cc:
+            tolerance=50 if int(displacement_cc)%100==0 else 0
+            if min(abs(int(displacement_cc)-x) for x in cc)>tolerance:continue
+        starts=[int(x[:4]) for x in _type_detail(row,3) if re.fullmatch(r'\d{6}',x)]
+        ends=[int(x[:4]) for x in _type_detail(row,4) if re.fullmatch(r'\d{6}',x)]
+        if year and ((starts and year<min(starts)) or (ends and year>max(ends))):continue
+        name=str(row.get('typeNameField') or '')
+        awd=bool(re.search(r'4x4|4wd|awd|4matic|4motion|xdrive',name,re.I))
+        if drivetrain=='4x2' and awd:continue
+        # An absent AWD word is not proof of FWD; retain otherwise compatible rows.
+        boxes=_type_detail(row,-5)
+        known_box=[x for x in boxes if compact(x) and re.search(r'(?<![A-Z0-9])'+re.escape(compact(x))+r'(?![A-Z0-9])',re.sub(r'[^A-Z0-9]+',' ',str(gearbox).upper()))]
+        if boxes and gearbox and not known_box and any(re.search(r'(?<![A-Z0-9])'+re.escape(compact(x))+r'(?![A-Z0-9])',re.sub(r'[^A-Z0-9]+',' ',str(gearbox).upper())) for r in types or [] for x in _type_detail(r,-5)):continue
+        fuels=_type_detail(row,10)
+        if fuel and fuels and _plain(fuel) not in {_plain(x) for x in fuels}:continue
+        compatible.append(row);evidence[id(row)]=dict(exact=exact,secondary=secondary,box=bool(known_box),power=power_kw is not None and bool(powers),cc=bool(displacement_cc and cc))
+    types=compatible
+    if len(types)==1:
+        e=evidence[id(types[0])]
+        if original_count==1:return types[0]
+        if len(compatible)==1 and (exact_primary or e['secondary'] or e['box'] or (e['power'] and e['cc'])):return types[0]
+        # The provider itself returned one VIN type, without contradicting facts.
+        if not any((primary,pool,power_kw,displacement_cc,gearbox,fuel)):return types[0]
     model_number = (re.search(r"\b(\d{3})\s*(?:KB|CDI)?\b", lx_name or "", re.I) or [None, ""])[1]
     normalized_engine = re.sub(r"[^A-Z0-9]", "", (engine or "").upper())
     ranked = []
@@ -358,6 +397,7 @@ def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrai
 
 def _decoded_drivetrain(native_drive):
     value=_plain(str(native_drive or '')).strip()
+    value=re.sub(r'^(?:lhd|rhd)\s+','',value)
     if re.fullmatch(r'2wd|4x2|fwd|rwd|front wheel drive|rear wheel drive|tractiune fata|tractiune spate',value):return '4x2'
     if re.fullmatch(r'4wd|awd|4x4|e4x4|4motion|4matic|all wheel drive',value):return '4x4'
     return None
@@ -643,7 +683,7 @@ def _oe_vin_targets(query: str) -> list[dict]:
 
 
 async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
-                                      query: str, call_id: int = 700) -> list[dict]:
+                                      query: str, call_id: int = 700, *, targets=None) -> list[dict]:
     """Read exact OE codes from the VIN graphical catalogue, without TecDoc."""
     lx_rows = list((identification.get("lx_catalog") or {}).values())
     if not lx_rows:
@@ -658,7 +698,7 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
     # that group once and apply every axle-specific target to the same snapshot;
     # repeated calls were occasionally throttled and produced a partial offer.
     group_cache: dict[int, dict] = {}
-    for index, target in enumerate(_oe_vin_targets(query)):
+    for index, target in enumerate(_oe_vin_targets(query) if targets is None else targets):
         group_id = int(target["group_id"])
         if group_id not in group_cache:
             payload = {"t_id": "0", "c_id": catalog, "s_id": ssd,
@@ -743,6 +783,7 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         "allowed_brands": list(target.get("allowed_brands") or ()),
                         "catalog_group_id": target["group_id"],
                         "catalog_unit": unit.get("name"),
+                        "component_only": target.get("component_only",False),
                         "vin_exact": True,
                         "identification_confidence": "VIN_EXACT_OE",
                         "requires_human_review": bool(catalog_notes),
@@ -1825,7 +1866,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             manufactured = str((lx_attributes.get('manufactured') or {}).get('value') or '')
             drive_value = str((lx_attributes.get("drive") or {}).get("value") or "")
             vehicle = {
-                "make": vehicle_match.group(1).strip() if vehicle_match else None,
+                "make": str(lx_row.get('brand') or (vehicle_match.group(1).strip() if vehicle_match else '')).strip() or None,
                 "model": vehicle_match.group(2).strip() if vehicle_match else None,
                 "engine_or_variant": (engine_match.group(1).strip() if engine_match else None),
                 "year": int(manufactured[:4]) if re.match(r'^\d{4}', manufactured) else (int(date_match.group(3)) if date_match else None),
@@ -1835,6 +1876,11 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                 ),
                 "url": await _evaluate(ws, 2, "location.href"),
             }
+            vehicle['gearbox']=str((lx_attributes.get('transmission') or {}).get('full_value') or (lx_attributes.get('transmission') or {}).get('value') or '')
+            vehicle['fuel']=str((lx_attributes.get('fuel') or {}).get('value') or '')
+            if not vehicle['year']:
+                source_year=re.search(r'\b(19\d{2}|20\d{2})\b',manufactured)
+                if source_year:vehicle['year']=int(source_year[1])
             if lx_name and (not vehicle.get("model") or "/" in str(vehicle.get("model"))):
                 vehicle["model"] = lx_name
             hint_fields_used = []
@@ -1947,7 +1993,9 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             selection_name = " ".join(str(vehicle.get(key) or "") for key in ("make", "model")).strip() or lx_name
             selected_type = _select_vehicle_type(types, selection_name, vehicle.get("engine_or_variant") or "",
                                                  vehicle.get("drivetrain") or "", vehicle.get("year"),
-                                                 vehicle.get("power_kw"))
+                                                 vehicle.get("power_kw"),displacement_cc=vehicle.get('displacement_cc'),
+                                                 gearbox=vehicle.get('gearbox') or '',fuel=vehicle.get('fuel') or '',
+                                                 engine_candidates=vehicle.get('dsm_engine_candidates'))
             if not selected_type or (identification_only and not selected_type.get('typeIdField')):
                 if identification_only:
                     save(output, {**base, 'status':'needs_vehicle_data', 'vehicle':vehicle,

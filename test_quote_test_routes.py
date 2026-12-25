@@ -12,6 +12,26 @@ from unittest import IsolatedAsyncioTestCase
 
 
 class RouteTests(TestCase):
+    def test_native_source_export_requires_master_and_an_exact_frozen_binding(self):
+        batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture());run_id,payload=lab.begin_run(self.db,ident)
+        folder=self.root/'quote_test_lab'/'runs'/run_id/'native-source-snapshots';folder.mkdir(parents=True)
+        binding=lab.latest_run(self.db,ident)['input_hash']
+        (folder/'one.json').write_text(json.dumps(dict(binding_sha256=binding,source_path='/car/getCategs',response={'categs':[]})))
+        endpoint='/api/dashboard/master/quote-tests/cases/'+ident+'/native-source-snapshots'
+        self.assertEqual(self.client.get(endpoint).status_code,403)
+        response=self.client.get(endpoint,headers=self.auth);self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json()['binding_sha256'],binding)
+        (folder/'one.json').write_text(json.dumps(dict(binding_sha256='OTHER',response={})))
+        self.assertEqual(self.client.get(endpoint,headers=self.auth).status_code,409)
+
+    def test_source_recheck_requires_explicit_operator_action_and_does_not_start_quotes(self):
+        endpoint='/api/dashboard/master/quote-tests/source/recheck'
+        self.assertEqual(self.client.post(endpoint,json={},headers=self.auth).status_code,403)
+        with patch('quote_test_source_recovery.recheck',new_callable=AsyncMock,return_value={'status':'provider_access_blocked','catalogue_queries':0}) as check,\
+             patch('quote_test_routes.run_worker',new_callable=AsyncMock) as worker:
+            response=self.client.post(endpoint,json={},headers=self.mutate)
+            self.assertEqual(response.status_code,200);check.assert_awaited_once();worker.assert_not_awaited()
+
     def test_explicit_rerun_clears_only_the_selected_batch_source_barrier(self):
         from quote_test_routes import SOURCE_BARRIERS
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())

@@ -108,6 +108,8 @@ async def execute(root):
     import autototal_request_worker as auto
     from tecrmi_technical_catalogue import read_technical
     data=json.loads((root/'input.json').read_text(encoding='utf-8'))
+    from quote_test_native_cache import NativeReads
+    native_reads=NativeReads(root/'native-source-snapshots',data)
     if data.get('history_reuse') is not False:raise ValueError('Independent intake required')
     parts_policy=data.get('parts_policy','mixed')
     if parts_policy not in {'mixed','oe_only'}:raise ValueError('Unknown parts policy')
@@ -212,7 +214,11 @@ async def execute(root):
                     result['source_evidence']['vin_decode_reused_within_run']=True
                     await evaluate(ws,call_id,'location.href='+json.dumps(vin_context['link'])+';true')
                     return json.dumps(vin_context)
-                value=await evaluate(ws,call_id,expression,await_promise)
+                cache_hit,value=native_reads.get(expression)
+                if not cache_hit:
+                    value=await evaluate(ws,call_id,expression,await_promise)
+                    native_reads.remember(expression,value)
+                result['native_source_snapshots']=native_reads.summary()
                 if 'article-card' in expression:
                     try:
                         cards=json.loads(value) if isinstance(value,str) else value

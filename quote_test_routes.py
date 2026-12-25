@@ -27,6 +27,10 @@ class BatchInput(BaseModel):
     title:str=Field(default='Comparație ofertare · 20 de devize',min_length=1,max_length=160)
 
 
+class RecheckInput(BaseModel):
+    refresh_if_available:bool=True
+
+
 class CaseInput(BaseModel):
     data:dict
     revision:int=Field(default=1,ge=1)
@@ -102,6 +106,20 @@ def install(app,data_root,require_master):
     def listing(request:Request):
         access(request);value=lab.dashboard(db,preview=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true')
         value['preview']=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true'
+        return JSONResponse(value,headers={'Cache-Control':'no-store'})
+
+    @app.post('/api/dashboard/master/quote-tests/source/recheck')
+    async def recheck_source(data:RecheckInput,request:Request):
+        access(request,True)
+        from browser_resources import busy_reason,browser_activity
+        from quote_test_source_recovery import recheck
+        async with LOCK:
+            with lab.connect(db) as con:
+                if con.execute("SELECT 1 FROM lab_runs WHERE state IN ('queued','running') LIMIT 1").fetchone():
+                    raise HTTPException(409,'Există teste active; verificarea sesiunii este amânată.')
+            if busy_reason(data_root,include_queued=False):raise HTTPException(409,'Există activitate în browser; verificarea este amânată.')
+            async with browser_activity():
+                value=await recheck(root,refresh_if_available=data.refresh_if_available)
         return JSONResponse(value,headers={'Cache-Control':'no-store'})
 
     @app.post('/api/dashboard/master/quote-tests/reference-probe')
@@ -185,6 +203,20 @@ def install(app,data_root,require_master):
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}')
     def detail(case_id:str,request:Request):
         access(request);return handle(lab.public_case,db,case_id)
+
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/native-source-snapshots')
+    def native_source_snapshots(case_id:str,request:Request):
+        access(request);run=handle(lab.latest_run,db,case_id)
+        if not run:return {'records':[],'complete':False}
+        folder=root/'runs'/run['id']/'native-source-snapshots';records=[]
+        for path in sorted(folder.glob('*.json'))[:240]:
+            try:record=json.loads(path.read_text(encoding='utf-8'))
+            except (OSError,ValueError):continue
+            if record.get('binding_sha256')!=run['input_hash']:
+                raise HTTPException(409,'Captura tehnică nu aparține intrării sigilate.')
+            records.append(record)
+        return JSONResponse(dict(records=records,complete=run['state'] in {'finished','error'},
+            binding_sha256=run['input_hash'],kind='native_technical_responses_only'),headers={'Cache-Control':'no-store'})
 
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/identity-diagnostic')
     def identity_diagnostic(case_id:str,request:Request):

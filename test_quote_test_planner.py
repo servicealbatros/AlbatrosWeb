@@ -19,6 +19,15 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         value=next(p for p in proposal if p['intent']=='alternator')
         self.assertEqual(value['status'],'ambiguous');self.assertIsNone(value['reference'])
 
+    def test_oil_filter_never_becomes_flange_or_gearbox_filter(self):
+        ops=[operation('flange','Flanșă de filtru de ulei înlocuire'),
+             operation('gearbox','Filtru de ulei transmisie înlocuire'),
+             operation('correct','Filtru de ulei de motor înlocuire'),
+             operation('oil','Ulei de motor înlocuire')]
+        rows=plan('ULEI + FILTRU ULEI',ops)
+        self.assertEqual(next(p for p in rows if p['intent']=='oil_filter')['reference'],'correct')
+        self.assertEqual(next(p for p in rows if p['intent']=='engine_oil')['reference'],'oil')
+
     async def test_multiple_source_times_are_not_blindly_summed(self):
         ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei înlocuire')]
         read=AsyncMock(side_effect=[dict(technical_hours=.2,variants=[]),dict(technical_hours=.3,variants=[])])

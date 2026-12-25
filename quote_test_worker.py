@@ -49,6 +49,15 @@ def failure_category(message):
     return 'unclassified_catalogue_error'
 
 
+def response_schema(value,depth=0):
+    """Contract diagnostics contain field names/types, never response values."""
+    if depth>3:return type(value).__name__
+    if isinstance(value,dict):return {k:response_schema(v,depth+1) for k,v in list(value.items())[:35]
+                                    if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,40}',str(k))}
+    if isinstance(value,list):return {'count':len(value),'item':response_schema(value[0],depth+1) if value else None}
+    return type(value).__name__
+
+
 async def execute(root):
     from playwright.async_api import async_playwright
     import autototal_request_worker as auto
@@ -68,7 +77,7 @@ async def execute(root):
         (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
     def blocked_diagnostics(blocked):
         result['blocked_read_count']=len(blocked)
-        result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:car|search)/(?:[A-Za-z-]+/){0,3}[A-Za-z-]+',path)
+        result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:[A-Za-z-]{1,24}/){0,3}(?:get|read|list|search)[A-Za-z-]{1,45}',path)
                                                    else '[other_resource]') for method,path in blocked})
         checkpoint(result['stage'])
     checkpoint('browser_connect')
@@ -94,7 +103,17 @@ async def execute(root):
             await isolated.route('**/*',guard)
             checkpoint('catalogue_page')
             page=await isolated.new_page()
+            async def catalogue_response(response):
+                path=urlsplit(response.url).path
+                if path not in {'/car/getArticles','/search/getArticles'}:return
+                try:
+                    payload=await response.json()
+                    result.setdefault('article_schemas',{})[path]=dict(http_status=response.status,schema=response_schema(payload))
+                    checkpoint(result['stage'])
+                except Exception:pass
+            page.on('response',catalogue_response)
             await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
+            result['catalogue_assets']=await page.evaluate("""()=>[...document.scripts].filter(s=>s.src).map(s=>new URL(s.src,location.href)).filter(u=>u.origin===location.origin&&/\\.js$/.test(u.pathname)).map(u=>u.pathname)""")
             dev=await isolated.new_cdp_session(page)
             target_id=(await dev.send('Target.getTargetInfo'))['targetInfo']['targetId']
             from urllib.request import urlopen

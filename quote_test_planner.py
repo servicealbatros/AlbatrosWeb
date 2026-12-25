@@ -15,13 +15,33 @@ def tokens(value):
 def plan(query,operations):
     from technician_request_worker_v6_time_parse_fix import detect_operations,tecrmi_row_matches_request
     output=[]
-    for intent in detect_operations(query):
+    normalized_query=query.replace('+',' si ')
+    intents=detect_operations(normalized_query)
+    if re.search(r'\bulei si filtru (?:de )?ulei\b',text(normalized_query)) and not any(i['id']=='engine_oil' for i in intents):
+        intents.append(dict(id='engine_oil',canonical='schimb ulei motor',matched_alias='ulei + filtru ulei'))
+    for intent in intents:
         candidates=[o for o in operations if tecrmi_row_matches_request(intent,o['description'])]
+        # A filter is distinct from its flange/housing and from transmission
+        # filtration. These source titles occur together in the real tree.
+        if intent['id']=='oil_filter':
+            candidates=[o for o in candidates if text(o['description']).startswith('filtru ')
+                        and not re.search(r'transmis|cutie|cutia',text(o['description']))]
+        if intent['id']=='engine_oil':
+            candidates=[o for o in candidates if text(o['description']).startswith('ulei ')]
+        if intent['id']=='air_filter':
+            candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
         if intent['id']=='timing_unknown':
             candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,30}distribut',text(o['description']))
                         and 'inlocu' in text(o['description'])]
         desired=tokens(intent['canonical'])
         exact=[o for o in candidates if tokens(o['description'])==desired]
+        if not exact:
+            # A unique minimal source title may add "de motor". The physical
+            # family was checked above; flange, sensor or gearbox never qualify.
+            supersets=[o for o in candidates if desired<=tokens(o['description'])]
+            if supersets:
+                least=min(len(tokens(o['description'])-desired) for o in supersets)
+                exact=[o for o in supersets if len(tokens(o['description'])-desired)==least]
         selected=exact[0] if len(exact)==1 else candidates[0] if len(candidates)==1 else None
         # Source identities/variants, rather than a numerical allowance, decide
         # selection. Never choose the largest norm or consult an invoice.
@@ -41,6 +61,12 @@ def plan(query,operations):
 async def extract(read,identity,vin,query,operations,explicit_reference=None):
     suggestions=plan(query,operations)
     references=list(dict.fromkeys(r['reference'] for r in suggestions if r['reference']))
+    # Capture narrow unresolved alternatives as distinct source rows, so an
+    # ambiguous operation does not silently lose all available norm evidence.
+    for suggestion in suggestions:
+        if not suggestion['reference'] and 0<len(suggestion['candidates'])<=3:
+            references.extend(c['reference'] for c in suggestion['candidates'])
+    references=list(dict.fromkeys(references))
     if explicit_reference:references=[explicit_reference]
     # Bounded by request scope. Every detail is retained independently: included
     # work and variant choices must be checked before computing an overall sum.

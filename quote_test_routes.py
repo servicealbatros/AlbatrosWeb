@@ -129,7 +129,7 @@ def install(app,data_root,require_master):
             try:destination.update(json.loads((folder/filename).read_text(encoding='utf-8')))
             except (OSError,ValueError):pass
         from quote_test_worker import failure_category
-        shown={k:value.get(k) for k in ('stage','status','exception_type','locations','blocked_read_count','blocked_paths','catalogue_error_category','last_read','identity_status','labour_status','technical_error_category','technical_exception','parts_status')}
+        shown={k:value.get(k) for k in ('stage','status','exception_type','locations','blocked_read_count','blocked_paths','catalogue_error_category','last_read','identity_status','labour_status','technical_error_category','technical_exception','parts_status','catalogue_assets','article_schemas')}
         shown.update(state=run['state'],catalogue_status=catalogue.get('status'),
                      products_captured=len(catalogue.get('products') or []),operations_captured=len(value.get('operations') or []))
         if catalogue.get('status')=='error':shown['catalogue_error_category']=failure_category(catalogue.get('message'))

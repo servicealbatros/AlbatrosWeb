@@ -1,0 +1,56 @@
+"""Bounded native VIN/taxonomy/diagram diagnostics, never commercial history."""
+import json,re,asyncio
+from urllib.parse import urlsplit
+
+def sanitize(value):
+    if isinstance(value,dict):return {k:sanitize(v) for k,v in value.items() if not re.search(r'password|token|cookie|authorization|^ssd$|^vin$|session',str(k),re.I)}
+    if isinstance(value,list):return [sanitize(v) for v in value]
+    if isinstance(value,str):return re.sub(r'\b[A-HJ-NPR-Z0-9]{17}\b','[VIN protejat]',value)
+    return value
+
+async def probe(vin,query,vehicle_label):
+    import autototal_request_worker as auto
+    from quote_test_worker import provider_state,allowed
+    from playwright.async_api import async_playwright
+    out={}
+    async with async_playwright() as pw:
+        browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
+        original=next((p for c in browser.contexts for p in c.pages if urlsplit(p.url).hostname=='www3.eoriginal.ro'),None)
+        if original is None:raise ValueError('Provider tab unavailable')
+        state=provider_state(await original.context.storage_state());isolated=await browser.new_context(storage_state=state)
+        try:
+            async def guard(route):
+                req=route.request
+                if allowed(req.method,req.url,req.resource_type):await route.continue_()
+                else:await route.abort()
+            await isolated.route('**/*',guard);page=await isolated.new_page()
+            await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
+            cdp=await isolated.new_cdp_session(page)
+            target=(await cdp.send('Target.getTargetInfo'))['targetInfo']['targetId']
+            async with auto.websockets.connect('ws://127.0.0.1:9222/devtools/page/'+target,max_size=32_000_000) as ws:
+                script="(async()=>{const post=%s;return JSON.stringify((await post('/search/searchVin',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(dict(vin=vin,return_car=1)))
+                raw=await auto._evaluate(ws,10001,script,True);native=json.loads(raw) if isinstance(raw,str) else raw
+                link=native.get('car_link') or '';parsed=urlsplit(link)
+                if parsed.hostname!='www3.eoriginal.ro' or not parsed.path.startswith('/auto/vin/'):return {'status':'vin_not_identified'}
+                td=native.get('td_catalog') or {};lx=native.get('lx_catalog') or {}
+                out.update(status='captured',td_catalog=td,lx_catalog=[{k:v for k,v in r.items() if k not in {'ssd','vin'}} for r in lx.values() if isinstance(r,dict)])
+                await page.goto(link,wait_until='domcontentloaded',timeout=30000);await asyncio.sleep(2)
+                identification=dict(link=link,td_catalog=td,lx_catalog=lx)
+                wanted=vehicle_label.split(' ',1)[1] if ' ' in vehicle_label else vehicle_label
+                models=auto._rank_standard_models(td.get('models') or [],wanted)
+                out['legacy_first_model']=models[0] if models else None
+                types=td.get('types') or await auto._standard_vin_types(ws,identification,wanted,10010)
+                out['resolved_type_candidates']=types
+                out['diagrams']=[]
+                first=next(iter(lx.values()),{})
+                if first.get('catalog') and first.get('ssd'):
+                    gids=list(dict.fromkeys(int(t['group_id']) for t in auto._oe_vin_targets(query)))[:7]
+                    for i,gid in enumerate(gids):
+                        payload=dict(t_id='0',c_id=str(first['catalog']),s_id=str(first['ssd']),g_id=gid,vin=vin)
+                        expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-categ',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(payload))
+                        raw=await auto._evaluate(ws,10100+i,expr,True);d=json.loads(raw) if isinstance(raw,str) else raw
+                        out['diagrams'].append(dict(group_id=gid,result=d))
+                if types and len(types)==1:out['standard_categories']=await auto._standard_categories(ws,str(types[0]['typeIdField']),10150)
+                out['visible_vehicle_lines']=await page.evaluate("(document.body?.innerText||'').split('\\n').filter(s=>/^(?:VIN|Motor|Engine|Putere|Power|Transmis|Cutie|Trac|Drive|Model|An fabrica)/i.test(s.trim())).slice(0,30)")
+        finally:await isolated.close()
+    return sanitize(out)

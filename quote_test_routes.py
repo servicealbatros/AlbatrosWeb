@@ -185,6 +185,17 @@ def install(app,data_root,require_master):
         from quote_test_identity import diagnostics
         return JSONResponse(diagnostics(payload),headers={'Cache-Control':'no-store'})
 
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/native-facts')
+    async def native_facts(case_id:str,request:Request):
+        access(request);case=handle(lab.read_case,db,case_id)
+        from quote_test_native_facts import probe
+        from browser_resources import browser_activity
+        try:
+            async with browser_activity():
+                result=await asyncio.wait_for(probe(case['data']['vin'],case['data']['intake'],case['data']['vehicle']),timeout=170)
+        except Exception:raise HTTPException(503,'Citirea faptelor native nu s-a încheiat.') from None
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/progress')
     def progress(case_id:str,request:Request):
         access(request);handle(lab.read_case,db,case_id)

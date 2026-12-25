@@ -97,6 +97,14 @@ def install(app,data_root,require_master):
         except Exception:raise HTTPException(503,'Citirea documentelor de referință nu s-a încheiat.') from None
         return JSONResponse({'documents':result},headers={'Cache-Control':'no-store'})
 
+    @app.get('/api/dashboard/master/quote-tests/candidate-pool')
+    def candidate_pool(request:Request,limit:int=800):
+        access(request)
+        from quote_test_candidates import pool
+        source=Path(data_root)/'dsm_history.sqlite3'
+        if not source.exists():raise HTTPException(409,'Copia de istoric nu este disponibilă.')
+        return JSONResponse(pool(source,max(20,min(limit,2000))),headers={'Cache-Control':'no-store'})
+
     @app.post('/api/dashboard/master/quote-tests/batches')
     def batch(data:BatchInput,request:Request):
         access(request,True);return {'id':lab.create_batch(db,data.title)}

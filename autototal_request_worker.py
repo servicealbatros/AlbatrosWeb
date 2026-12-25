@@ -347,7 +347,11 @@ def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrai
                 score += 10
         ranked.append((score, row))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    return ranked[0][1] if ranked and ranked[0][0] >= 100 else None
+    if not ranked or ranked[0][0]<100:return None
+    top=[r for score,r in ranked if score==ranked[0][0]]
+    # Equal evidence for distinct source identities is ambiguity, not a rank.
+    identities={str(r.get('typeIdField') or r.get('typeID') or r.get('typeId') or repr(r)) for r in top}
+    return top[0] if len(identities)==1 else None
 
 
 def _resolve_unique_power_from_types(types: list[dict], engine: str,

@@ -53,6 +53,8 @@ def validate_case(data):
     if value['work_order_id'] and not value['work_order_id'].isdigit():raise ValueError('ID deviz DSM invalid.')
     value.update(vin=vin,intake=intake,customer_type=data.get('customer_type') if data.get('customer_type') in {'individual','company'} else 'unknown',
                  references={})
+    from quote_test_identity import technical_identity
+    value['technical_identity']=technical_identity(data.get('technical_identity'))
     for stage in ('advisor','invoice'):
         doc=(data.get('references') or {}).get(stage)
         if doc is None:continue
@@ -133,6 +135,7 @@ def blind_input(case):
     # Explicit projection: no prices, history, invoice, advisor codes or labor.
     return dict(case_id=case['id'],vin=data['vin'],registration=data['registration'],
                 vehicle=data['vehicle'],query=data['intake'],intake_source=data['intake_source'],
+                technical_identity=data.get('technical_identity') or {},
                 history_reuse=False,operation_reference=data['operation_reference'])
 
 

@@ -97,7 +97,8 @@ async def execute(root):
     output=root/'catalogue.json';identity_file=root/'identity.json';hints=root/'vehicle-hints.json'
     # A nonempty identity-only hint prevents legacy fallback to production jobs.
     label=str(data['vehicle']);make=label.split(' ',1)[0]
-    hints.write_text(json.dumps({'vin':data['vin'],'vehicle':label,'make':make,'model':label[len(make):].strip()}),encoding='utf-8')
+    from quote_test_identity import hints as identity_hints
+    hints.write_text(json.dumps(identity_hints(data)),encoding='utf-8')
     result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,
         worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),
         technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],

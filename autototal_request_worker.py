@@ -980,8 +980,6 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
     ]
     if capacity <= 0 or not grades or not approvals:
         return None
-    grade = grades[0]
-    approval_tokens = [re.sub(r"[^A-Z0-9]", "", value) for value in approvals]
 
     def approval_matches(compact: str, token: str) -> bool:
         if token in compact:
@@ -996,10 +994,16 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
         title = str(card.get("title") or "").strip()
         text = str(card.get("text") or "")
         compact = re.sub(r"[^A-Z0-9]", "", (title + " " + text).upper())
-        if re.sub(r"[^A-Z0-9]", "", grade) not in compact:
-            continue
-        if approval_tokens and not any(approval_matches(compact, token) for token in approval_tokens):
-            continue
+        paired=[]
+        for option in options:
+            option_grades=[str(r.get('value') or '').upper().replace(' ','') for r in option.get('grades') or []]
+            option_approvals=[str(r.get('value') or '').upper() for r in option.get('classifications') or []]
+            for candidate_grade in option_grades:
+                if re.sub('[^A-Z0-9]','',candidate_grade) not in compact:continue
+                matching=[a for a in option_approvals if approval_matches(compact,re.sub('[^A-Z0-9]','',a))]
+                if matching:paired.append((candidate_grade,matching,option))
+        if not paired:continue
+        grade,matched_approvals,matched_option=paired[0]
         pack_match = re.search(r"Ambalare:\s*([0-9]+(?:[.,][0-9]+)?)\s*L", text, re.I)
         price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", text, re.I)
         if not pack_match or not price_match:
@@ -1012,9 +1016,12 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
         left = title.split("|", 1)[0].strip()
         code_match = re.search(r"\bOIL\s+(.+)$", left, re.I)
         code = (code_match.group(1).strip() if code_match else left.split()[-1])
+        native_oe=_autototal_oe_card_identity(title)
+        if native_oe:code=native_oe['manufacturer_ref']
         upper_card = (title + " " + text).upper()
         brand = next((value for value in ENGINE_OIL_BRANDS if value in upper_card), "")
         oe_brand = str(requirements.get('oe_brand') or '').upper().strip()
+        if native_oe:brand=native_oe['brand']
         # Manufacturer must be in the card heading, not just in an approval
         # printed in the description of an aftermarket oil.
         if oe_brand and re.search(r'^(?:OE\s+)?' + re.escape(oe_brand) + r'\b', left.upper()):
@@ -1041,10 +1048,17 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
             "price": f"{price:.2f} RON".replace(".", ","),
             "availability": delivery.group(1).strip() if delivery else "Disponibilitate afișată în AutoTotal",
             "quantity": quantity,
+            "unit": "ambalaj",
+            "quantity_confirmed": True,
+            "unit_confirmed": True,
+            "quantity_source": "TecRMI engine_capacity.value / AutoTotal explicit Ambalare L; rounded up packs",
+            "technical_quantity_unit": "l",
             "pack_liters": pack,
             "technical_liters": capacity,
             "offered_liters": round(quantity * pack, 2),
-            "oil_specification": " / ".join(approvals) + f" · SAE {grade}",
+            "oil_specification": " / ".join(matched_approvals) + f" · SAE {grade}",
+            "matched_oil_option": matched_option,
+            "requires_human_review": bool(matched_option.get('qualifiers') or matched_option.get('qualifierCollectionField')),
             "verified_from_tecrmi": True,
             "source": "AutoTotal Uleiuri — normă verificată TecRMI",
             "product_url": card.get("url") or f"https://www3.eoriginal.ro/uleiuri/#/?filter_v={grade.replace('-', '')}",
@@ -1071,11 +1085,17 @@ async def _discover_engine_oil(ws, requirements: dict, call_id: int) -> list[dic
     url = f"https://www3.eoriginal.ro/uleiuri/#/?filter_v={grade.replace('-', '')}"
     await _evaluate(ws, call_id, f"location.href={json.dumps(url)}; true")
     await asyncio.sleep(4)
-    expression = r"""(()=>JSON.stringify([...document.querySelectorAll('.article-card')].slice(0,100).map(c=>({
+    expression = r"""(()=>{const cards=[...document.querySelectorAll('.article-card')];return cards.length?JSON.stringify(cards.slice(0,100).map(c=>({
       text:c.innerText||'',title:c.querySelector('.card-title')?.innerText||'',url:location.href
-    }))))()"""
+    }))):null;})()"""
     try:
         cards = _json_value(await _wait_value(ws, expression, 20), [])
+        # Cards arrive before asynchronous price data. Wait for a complete
+        # match, rather than considering an empty/loading JSON list a result.
+        for attempt in range(8):
+            if _choose_engine_oil_card(cards,requirements):break
+            await asyncio.sleep(.6)
+            cards=_json_value(await _evaluate(ws,call_id+10+attempt,expression),[]) or cards
     except RuntimeError:
         return []
     chosen = _choose_engine_oil_card(cards, requirements)

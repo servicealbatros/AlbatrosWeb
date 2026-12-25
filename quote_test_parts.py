@@ -20,7 +20,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     if 'timing_unknown' in requested and timing in {'chain','belt'}:
         part_query=query+'; distribuție pe '+('lanț' if timing=='chain' else 'curea')
         plan=scoped_plan(part_query,auto._independent_plan(part_query))
-    products=[];failures=[];seen=set()
+    products=[];failures=[];seen=set();fluid_evidence=[]
     async def keep(rows):
         for row in rows or []:
             row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
@@ -55,6 +55,13 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         catalog={}
         if type_id:
             await standard_page(10)
+            from quote_test_fluids import FLUID_IDS,compartments
+            if requested&FLUID_IDS:
+                expression="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',{typeID:%s})).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(str(type_id)))
+                raw=await bounded('compartment_capacities',lambda:auto._evaluate(ws,90,expression,True),20,'{}')
+                try:raw=json.loads(raw) if isinstance(raw,str) else raw
+                except ValueError:raw={}
+                fluid_evidence=compartments(raw or {},requested)
             if 'engine_oil' in requested:
                 req=await bounded('oil_specification',lambda:auto._engine_oil_requirements(ws,str(type_id),100,None,vin),20,{})
                 req.update(oe_brand=vehicle.get('make') or '',oe_only=True)
@@ -73,6 +80,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         allowed_filters={p['requested_item'] for p in plan if 'filtru' in p['requested_item']}
         for i,(group,rows) in enumerate(groups.items()):
             name=group[0]
+            if auto._plain(name).startswith('ulei '):continue
             if not allowed_part(name,part_query,plan):continue
             if 'filtru' in name and name not in allowed_filters:continue
             if 'buson' in auto._plain(name) and name not in wanted:continue
@@ -87,11 +95,15 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         if type_id:
             for i,item in enumerate(plan):
                 if item['requested_item'] in found:continue
+                # Generic text/viscosity searches do not establish gearbox or
+                # differential specifications, refill quantity or application.
+                if auto._plain(item['requested_item']).startswith('ulei '):continue
                 options=await bounded('standard_part:'+item['requested_item'],lambda item=item,i=i:auto._discover_standard_product(ws,item,str(type_id),catalog,base,4000+i*50),30,[])
                 # Standard type filtering is not VIN/OE applicability proof.
                 await keep([dict(p,requires_human_review=True) for p in options])
     scope=coverage(query,plan,products)
     return dict(status='partial' if products else 'no_parts_returned',products=products,
         identified_oe_candidates=candidates,read_failures=failures,scope=scope,
+        fluid_compartments=fluid_evidence,
         quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',
         history_reuse=False)

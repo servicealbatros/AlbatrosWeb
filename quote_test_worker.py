@@ -251,6 +251,7 @@ async def execute(root):
                 result.update(parts_status=parts['status'],catalogue_status=parts['status'],
                     scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
                     identified_oe_candidates=parts.get('identified_oe_candidates') or [])
+                result['fluid_compartments']=parts.get('fluid_compartments') or []
             except asyncio.TimeoutError:
                 result['parts_status']='read_timeout';result['candidate_policy_unfinished']=True
             if 'scope_coverage' not in result:

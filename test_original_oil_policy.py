@@ -41,6 +41,18 @@ class OriginalOilTests(unittest.TestCase):
             with self.assertRaises(app.HTTPException):
                 app._require_original_oil_selection(40)
 
+    def test_oil_grade_and_approval_must_belong_to_same_option(self):
+        req={'oe_brand':'BMW','engine_capacity':{'value':5.5},'engine_oil_options':[
+            {'classifications':['BMW LL04'],'grades':['5W-30']},
+            {'classifications':['BMW LL12-FE'],'grades':['0W-30']}]}
+        card={'title':'BMW OIL TEST | ULEI MOTOR','text':'0W30 BMW LL04 Ambalare: 1L Pret vanzare (cu TVA) 100.00'}
+        self.assertIsNone(_choose_engine_oil_card([card],req))
+        valid=_choose_engine_oil_card([{**card,'text':card['text'].replace('LL04','LL12-FE')}],req)
+        self.assertEqual(valid['quantity'],6)
+        self.assertEqual(valid['unit'],'ambalaj')
+        self.assertEqual(valid['technical_liters'],5.5)
+        self.assertNotIn('LL04',valid['oil_specification'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -90,6 +90,7 @@ async def probe(cases):
             /^car_(?:brand|model|submodel|type|engine|fuel|gearbox|transmission|drive|power|horsepower|manufacture_year|tecrmi|tecdoc)/i.test(k)
             &&!/(?:price|contact|phone|owner|client|customer|vin|body_series)/i.test(k)
             &&(v===null||['string','number','boolean'].includes(typeof v))).map(([k,v])=>[k,typeof v==='string'?v.slice(0,200):v])),
+          native_power_field_labels:[...document.querySelectorAll('input[name*="horsepower"],input[id*="horsepower"]')].map(e=>({field:e.name||e.id,label:(document.querySelector('label[for="'+e.id+'"]')?.textContent||e.closest('.form-group')?.querySelector('label')?.textContent||'').trim()})),
           description:h.transaction_head__description,status:h.transaction_head__status,type:h.transaction_head__type,
           parent_code:h.parent_transaction_code,parent_type:h.parent_transaction_type,
           parts:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='P').map(r=>({code:r.transaction_row__code,manufacturer:r.transaction_row__manufacturer,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),

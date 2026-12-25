@@ -1804,7 +1804,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             await _wait_value(ws, "location.href.includes('/auto/vin/')", 25)
             await asyncio.sleep(1.5)
             text = await _wait_value(ws, "document.body && document.body.innerText", 10)
-            vehicle_match = re.search(r"\n(MERCEDES-BENZ|VOLKSWAGEN|VW|AUDI|BMW|FORD|OPEL|RENAULT|DACIA|PEUGEOT|CITROEN|SEAT|SKODA|VOLVO|HYUNDAI|NISSAN|TOYOTA|KIA|HONDA|MAZDA|SUZUKI|FIAT)\s+([^\n\t]+)", text, re.I)
+            vehicle_match = re.search(r"\n(LAND ROVER|ALFA ROMEO|MERCEDES-BENZ|VOLKSWAGEN|VW|AUDI|BMW|FORD|OPEL|RENAULT|DACIA|PEUGEOT|CITROEN|SEAT|SKODA|VOLVO|HYUNDAI|NISSAN|TOYOTA|KIA|HONDA|MAZDA|SUZUKI|FIAT)\s+([^\n\t]+)", text, re.I)
             date_match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", text)
             power_match = re.search(r"(?:Putere|Power)\s*:?\s*(\d{2,3})\s*kW", text, re.I)
             lx_rows = list((identification.get("lx_catalog") or {}).values())
@@ -1841,7 +1841,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             # Keep AutoTotal's independently decoded exact identity. DSM can
             # complete missing fields, but a list of possible DSM engine codes
             # must never overwrite the exact AutoTotal engine selected by VIN.
-            for field in ("engine_or_variant", "power_kw", "drivetrain"):
+            for field in ("engine_or_variant", "power_kw", "drivetrain", "displacement_cc", "gearbox", "fuel"):
                 if (vehicle.get(field) in (None, "")
                         and vehicle_hints.get(field) not in (None, "")):
                     vehicle[field] = vehicle_hints[field]

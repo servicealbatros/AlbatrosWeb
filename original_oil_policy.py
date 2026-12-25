@@ -28,6 +28,11 @@ def is_original_engine_oil(product, vehicle):
         return False
     heading = normalized(product.get('title') or product.get('description')).split('|', 1)[0].strip()
     brand = normalized(product.get('brand')).strip()
+    # Native supplier headings explicitly separate the retailer from the OEM.
+    # An OEM approval on an aftermarket description is not such evidence.
+    title=normalized(product.get('title') or product.get('description'))
+    native=re.match(r'^AUTOTOTAL\s+OE\s+[A-Z0-9][A-Z0-9 .-]*?(?:\s*\(AUTOTOTAL\))?\s*\|.*?\bO\.?\s*E\.?\s+([A-Z-]+)',title)
+    if native:return any(native[1] in {v, v.split('-')[0]} for v in brands)
     if any(re.match(r'^(?:OE\s+)?' + re.escape(value) + r'\b', heading) for value in brands):
         return True
     # A supplier's explicit manufacturer field is acceptable, but an OEM

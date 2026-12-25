@@ -41,9 +41,23 @@ async def probe(vin,query,vehicle_label):
                 out['legacy_first_model']=models[0] if models else None
                 types=td.get('types') or await auto._standard_vin_types(ws,identification,wanted,10010)
                 out['resolved_type_candidates']=types
+                out['direct_model_type_reads']=[]
+                for i,model in enumerate(models[:8]):
+                    mid=model.get('rangeIdField') or model.get('MOD_ID')
+                    if not mid:continue
+                    expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getTypes',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(dict(modelID=str(mid))))
+                    value=await auto._evaluate(ws,10030+i,expr,True)
+                    out['direct_model_type_reads'].append(dict(model=model,result=json.loads(value) if isinstance(value,str) else value))
+                out['native_brand_options']=await page.evaluate("[...document.querySelectorAll('option')].filter(o=>/^(?:SEAT|BMW|VOLVO|LAND ROVER|VW|VOLKSWAGEN)$/i.test(o.textContent.trim())).map(o=>({id:o.value,name:o.textContent.trim()}))")
+                out['native_client_reads']=await page.evaluate(r"""()=>{const s=[...document.scripts].filter(n=>!n.src).map(n=>n.textContent||'').join('\n');const out=[];for(const m of s.matchAll(/axios\.post\(\s*['\"](?:\/)?car\/(get-lcar-[A-Za-z-]+)['\"]/g)){if(out.some(x=>x.endpoint===m[1]))continue;out.push({endpoint:m[1],contract:s.slice(m.index,m.index+650)});}return out;}""")
                 out['diagrams']=[]
                 first=next(iter(lx.values()),{})
                 if first.get('catalog') and first.get('ssd'):
+                    payload=dict(t_id='0',c_id=str(first['catalog']),s_id=str(first['ssd']),vin=vin)
+                    for j,endpoint in enumerate(('get-lcar-groups','get-lcar-categories')):
+                        expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/%s',%s)).data?.result||{});})()"%(auto._post_helper_js(),endpoint,json.dumps(payload))
+                        value=await auto._evaluate(ws,10060+j,expr,True)
+                        out[endpoint]=json.loads(value) if isinstance(value,str) else value
                     gids=list(dict.fromkeys(int(t['group_id']) for t in auto._oe_vin_targets(query)))[:7]
                     for i,gid in enumerate(gids):
                         payload=dict(t_id='0',c_id=str(first['catalog']),s_id=str(first['ssd']),g_id=gid,vin=vin)

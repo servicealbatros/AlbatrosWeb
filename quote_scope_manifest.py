@@ -12,6 +12,16 @@ EXTRA={
  'oil_cooler_seals':('înlocuire garnituri răcitor ulei',r'garnitur\w*.*(?:termoflot|racitor.*ulei)'),
  'transmission_oil_unknown':('ulei cutie viteze — tip de confirmat',r'ulei\s+(?:(?:de\s+)?cuti\w*\s+(?:de\s+)?viteze|cv\b)'),
  'fluid_inspection':('verificare fluide',r'verific\w*.*(?:ulei|lichid)')}
+EXTRA.update({
+ 'valve_cover':('înlocuire capac chiulasă',r'capac\w*\s+(?:de\s+)?(?:culbutor\w*|supap\w*|chiulas\w*)'),
+ 'coolant_flange':('înlocuire racord lichid răcire chiulasă',r'corp\s+apa|flans\w*.*(?:apa|racir)|racord\w*.*chiulas'),
+ 'gearbox_mount':('înlocuire suport cutie viteze',r'tampon\w*\s+(?:de\s+)?cuti\w*|suport\w*\s+(?:de\s+)?cuti\w*'),
+ 'egr_valve':('înlocuire supapă recirculare gaze',r'\begr\b|supap\w*.*recircul'),
+ 'charge_air_hose':('înlocuire furtun aer supraalimentare',r'furtun\w*.*(?:intercooler|supraaliment|aer.*turbo)'),
+ 'turbo_hose_unknown':('furtun turbo — circuit de confirmat',r'furtun\w*\s+turbo\b'),
+ 'haldex_oil':('înlocuire ulei cuplaj Haldex',r'ulei\s+(?:de\s+)?haldex'),
+ 'transmission_filter':('înlocuire filtru cutie viteze',r'filtr\w*.*cuti\w*|filtr\w*.*transmis'),
+})
 INSPECT=r'verific\w*|control\w*|constatar\w*|diagno\w*|problem\w*|zgomot\w*|martor\w*|smuc\w*|pierder\w*|da fum'
 REPLACE=r'inlocu\w*|schimb\w*|montat\w*|repar\w*|curat\w*|revizi\w*'
 
@@ -23,11 +33,12 @@ def manifest(query):
     all_filters=bool(re.search(r'toate filtr|filtrele toate|all filters',plain))
     generic_service=bool(re.search(r'\brevizi\w*\b|\bfiltre\b|full service',plain))
     filter_ids=set(FILTER_PATTERNS) if all_filters or (generic_service and not explicit_filters) else explicit_filters
-    clauses=[];operations={};previous_mode='requested'
+    clauses=[];operations={};previous_mode='requested';previous_transmission=False
     for raw in re.split(r'[\n;,]+|\s*\+\s*',original):
         raw=raw.strip().lstrip('-• ').strip()
         if not raw:continue
         p=text(raw)
+        transmission_filter=bool(re.fullmatch(r'filtru(?:l)?',p) and previous_transmission)
         mode='requested' if re.search(REPLACE,p) else 'inspection' if re.search(INSPECT,p) else previous_mode
         if re.search(r'\b(?:constatar|diagno)',p):mode='diagnosis'
         if mode=='requested' and re.search(r'\bverific\w*\b',p) and not re.search(r'inlocu|schimb|montat|curat',p):mode='inspection'
@@ -39,10 +50,15 @@ def manifest(query):
         # rows, then restore only physical families evidenced in the raw text.
         detected=[r for r in detected if r['id'] not in set(FILTER_PATTERNS)|{'engine_oil'}]
         local_filters={ident for ident,pattern in FILTER_PATTERNS.items() if re.search(pattern,p)}
+        if 'oil_filter' in local_filters and re.search(r'cuti|transmis|\bcv\b',p):
+            local_filters.remove('oil_filter')
+            detected.append(dict(id='transmission_filter',canonical=EXTRA['transmission_filter'][0]))
+        if transmission_filter:detected.append(dict(id='transmission_filter',canonical=EXTRA['transmission_filter'][0]))
         if re.search(r'\brevizi\w*\b|\bfiltre\b',p):local_filters|=filter_ids
         for ident in local_filters:
             detected.append(dict(id=ident,canonical=library[ident]['canonical']))
         drivetrain=bool(re.search(r'cuti\w*|transmisi\w*|diferent\w*|\bgrup\b|\bcv\b|\batf\b|\bdtf\b',p))
+        previous_transmission=drivetrain or transmission_filter
         oil_engine=bool(re.search(r'\brevizi\w*\b|ulei\s+(?:de\s+)?motor',p))
         if re.search(r'^(?:(?:schimb\w*|inlocu\w*)\s+)?ulei\b',p) and not drivetrain:oil_engine=True
         if oil_engine:detected.append(dict(id='engine_oil',canonical=library['engine_oil']['canonical']))
@@ -50,6 +66,7 @@ def manifest(query):
             detected.append(dict(id='transmission_oil_unknown',canonical=EXTRA['transmission_oil_unknown'][0]))
         for ident,(label,pattern) in EXTRA.items():
             if ident!='transmission_oil_unknown' and re.search(pattern,p):detected.append(dict(id=ident,canonical=label))
+        if re.search(r'bielet\w*.*bara\s+stab\b',p):detected.append(dict(id='stabilizer_link_front',canonical=library['stabilizer_link_front']['canonical']))
         if 'distribut' in p and not re.search(r'cuti\w*.{0,15}distribut',p):
             if bool(re.search(r'\blant\w*\b',p)) != bool(re.search(r'\bcurea\b|\bcurele\b',p)):
                 excluded='timing_belt' if re.search(r'\blant\w*\b',p) else 'timing_chain'

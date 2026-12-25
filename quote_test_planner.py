@@ -80,7 +80,9 @@ def plan(query,operations):
     from technician_request_worker_v6_time_parse_fix import tecrmi_row_matches_request
     from quote_test_scope import intents as scope_intents
     output=[]
-    normalized_query=query.replace('+',' si ')
+    # '+' is a genuine clause boundary. Flattening it lost the second "ulei"
+    # in "filtru ulei + ulei" and hid requests from the scope manifest.
+    normalized_query=query
     intents=scope_intents(normalized_query)
     if any(i['id']=='timing_unknown' for i in intents):
         intents=[i for i in intents if i['id'] not in {'timing_belt','timing_chain'}]
@@ -88,7 +90,19 @@ def plan(query,operations):
         intents.append(dict(id='engine_oil',canonical='schimb ulei motor',matched_alias='ulei + filtru ulei'))
     for intent in intents:
         mode=intent.get('mode','requested')
-        if intent['id'] in {'intake_cleaning','oil_cooler_seals','transmission_oil_unknown'}:
+        extra_patterns={
+            'valve_cover':r'^(?:capacul?|capac)\s+(?:de\s+)?(?:chiulas|supap|culbutor)',
+            'coolant_flange':r'(?:racord|flans|carcasa).*(?:racir|lichid|termostat)',
+            'gearbox_mount':r'(?:suport|suspens|tampon).*(?:cuti|transmis)',
+            'egr_valve':r'(?:supap|ventil).*(?:recircul|egr)',
+            'charge_air_hose':r'furtun.*(?:supraaliment|intercooler|aer.*turbo)',
+            'turbo_hose_unknown':r'(?:furtun|conduct).*(?:turbo|supraaliment|intercooler)',
+            'haldex_oil':r'ulei.*(?:haldex|cuplaj.*(?:tract|integral))',
+            'transmission_filter':r'filtru.*(?:cuti|transmis)',
+        }
+        if intent['id'] in extra_patterns:
+            candidates=[o for o in operations if re.search(extra_patterns[intent['id']],native_label(o['description']))]
+        elif intent['id'] in {'intake_cleaning','oil_cooler_seals','transmission_oil_unknown'}:
             patterns={'intake_cleaning':r'curat.*(?:admis|colector)|(?:admis|colector).*curat',
                       'oil_cooler_seals':r'(?:garnitur|etans).*racitor.*ulei|racitor.*ulei.*(?:garnitur|etans)',
                       'transmission_oil_unknown':r'ulei.*(?:cuti|transmis)'}
@@ -97,6 +111,11 @@ def plan(query,operations):
         if mode!='requested':
             from tecrmi_technical_catalogue import search
             candidates=[o for o in search(operations,intent['canonical'].replace('inlocuire','')) if re.search(r'verific|control|diagn',text(o['description']))]
+            # A coolant-concentration test does not diagnose a coolant leak.
+            if re.search(r'pierder|scurger|neetan',text(intent.get('explicit_source'))):
+                candidates=[o for o in operations if re.search(r'verific|control|diagn',text(o['description']))
+                    and re.search(r'etanse|pierder|scurger|presiun',text(o['description']))
+                    and ('coolant'!=intent['id'] or re.search(r'racir|antigel',text(o['description'])))]
         # A filter is distinct from its flange/housing and from transmission
         # filtration. These source titles occur together in the real tree.
         if intent['id']=='oil_filter':
@@ -124,6 +143,7 @@ def plan(query,operations):
                 least=min(len(tokens(native_label(o['description']))-desired) for o in supersets)
                 exact=[o for o in supersets if len(tokens(native_label(o['description']))-desired)==least]
         selected=exact[0] if len(exact)==1 else candidates[0] if len(candidates)==1 else None
+        if intent['id']=='turbo_hose_unknown':selected=None
         # Source identities/variants, rather than a numerical allowance, decide
         # selection. Never choose the largest norm or consult an invoice.
         output.append(dict(intent=intent['id'],request=intent['canonical'],

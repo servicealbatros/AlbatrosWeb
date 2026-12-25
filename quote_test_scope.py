@@ -11,8 +11,18 @@ FILTERS={'oil_filter':'filtru ulei','air_filter':'filtru aer',
 
 def family(name):
     p=text(name)
+    if 'filtr' in p and re.search(r'cuti|transmis|\bcv\b',p):return 'transmission_filter'
     for ident,label in FILTERS.items():
         if text(label) in p:return ident
+    extended={'valve_cover':r'capac.*(?:chiulas|culbutor|supap)',
+              'coolant_flange':r'(?:corp|racord|flans).*(?:apa|racir|chiulas)',
+              'gearbox_mount':r'(?:tampon|suport|suspens).*cuti',
+              'egr_valve':r'\begr\b|supap.*recircul',
+              'charge_air_hose':r'furtun.*(?:supraaliment|intercooler)',
+              'haldex_oil':r'ulei.*haldex',
+              'transmission_filter':r'filtru.*(?:cuti|transmis)'}
+    for ident,pattern in extended.items():
+        if re.search(pattern,p):return ident
     axle='rear' if 'spate' in p else 'front'
     if 'placut' in p:return 'brake_pads_'+axle
     if 'disc' in p and 'fran' in p:return 'brake_discs_'+axle
@@ -58,6 +68,13 @@ def scoped_plan(query,legacy,*,resolved_timing_family=None):
                   'filtru habitaclu':r'FILTRU\s+(?:HABITACLU|POLEN|CABINA)'}[name]
             rows.append(dict(requested_item=name,search=name,kind=kind))
     additions={
+        'valve_cover':('capac chiulasă','capac chiulasa',r'CAPAC.*(?:CHIULAS|CULBUTOR|SUPAP)'),
+        'coolant_flange':('racord apă chiulasă','racord apa chiulasa',r'(?:RACORD|FLANS|CORP).*(?:APA|RACIR|CHIULAS)'),
+        'gearbox_mount':('suport cutie viteze','suport cutie viteze',r'(?:SUPORT|TAMPON).*(?:CUTIE|TRANSMIS)'),
+        'egr_valve':('supapă recirculare gaze','supapa recirculare gaze',r'(?:SUPAP|VENTIL).*(?:RECIRCUL|EGR)'),
+        'charge_air_hose':('furtun aer supraalimentare','furtun aer supraalimentare',r'FURTUN.*(?:SUPRAALIMENT|INTERCOOLER)'),
+        'haldex_oil':('ulei Haldex','ulei haldex',r'ULEI.*HALDEX'),
+        'transmission_filter':('filtru cutie viteze','filtru cutie viteze',r'FILTRU.*(?:CUTIE|TRANSMIS)'),
         'spark_plugs':('bujii','bujie',r'BUJI(?:E|I)(?!.*INCANDESC)'),
         'glow_plugs':('bujii incandescente','bujie incandescenta',r'BUJI.*INCANDESC'),
         'timing_belt':('kit distribuție pe curea','set curea distributie',r'(?:SET|KIT).*CUREA.*DISTRIBUT'),

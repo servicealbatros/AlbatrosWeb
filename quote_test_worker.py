@@ -16,6 +16,7 @@ from urllib.parse import urlsplit,urljoin,unquote
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
     '/car/get-lcar-groups','/car/getArticles','/search/getArticles',
+    '/car/get-lcar-categories','/car/getModels','/car/getTypes',
     '/getPrices','/getEcoPrices','/getLinks','/uleiuri/getArticles',
     '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
     '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd',

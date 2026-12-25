@@ -48,6 +48,32 @@ def main() -> None:
     request_text = sys.argv[3].strip()
     output = Path(sys.argv[4])
     offer_result_path = sys.argv[5].strip()
+    if '--technical-only' in sys.argv[6:]:
+        # Separate output and identity: this mode never replaces a priced offer
+        # or uses the fixed vocabulary/maximum-time policy of commercial quoting.
+        technical_output = output.with_name(output.stem + '_technical.json')
+        from worker_run_guard import register_worker_run
+        previous_run = os.environ.get('ALBATROS_WORKER_RUN_ID')
+        os.environ['ALBATROS_WORKER_RUN_ID'] = register_worker_run([technical_output, identity_path(technical_output)])
+        reference = next((arg.split('=', 1)[1] for arg in sys.argv[6:] if arg.startswith('--operation-ref=')), None)
+        async def extract():
+            from tecrmi_technical_catalogue import read_technical
+            await standalone_identity(request_id, vin, request_text, technical_output, offer_result_path)
+            return await read_technical(request_id, identity_path(technical_output), vin,
+                                        query=request_text, reference=reference)
+        try:
+            result = asyncio.run(asyncio.wait_for(extract(), timeout=240))
+        except Exception:
+            result = dict(status='error', request_id=request_id, source='TecRMI / AutoTotal',
+                          message='Extragerea tehnică nu a reușit; verifică identificarea, sesiunea și catalogul.')
+        try:
+            save(technical_output, result)
+        finally:
+            if previous_run is None:
+                os.environ.pop('ALBATROS_WORKER_RUN_ID', None)
+            else:
+                os.environ['ALBATROS_WORKER_RUN_ID'] = previous_run
+        return
     standalone = '--standalone' in sys.argv[6:]
     operations = detect_operations(request_text)
 

@@ -14,15 +14,16 @@ def demand(value,type_id,work_id):
         categories=rows,complete_repair_bom=False,source='/car/repair/getProd',
         limitations=['No OEM/article SKU in this contract','No confirmed repair quantity or UOM','Complete fastener, gasket and consumable list not proven'])
 
-def manifest(plan,details):
-    from quote_test_labour import neutral_qualifier
+def manifest(plan,details,*,vehicle=None):
+    from quote_test_labour import select_variant
     by_ref={d['operation']['reference']:d for d in details if d.get('operation')};out=[]
     for op in plan:
         d=by_ref.get(op.get('reference')) or {};variants=d.get('variants') or []
+        selected,_=select_variant(variants,vehicle)
         for v in variants:
             value=v.get('native_parts_demand') or {};parsed=value.get('parsed') or {}
             out.append(dict(intent=op['intent'],operation_reference=op.get('reference'),work_id=v.get('work_id'),
-                variant_confirmed=len(variants)==1 and neutral_qualifier(v.get('qualifiers')),
+                variant_confirmed=op.get('status')=='selected' and selected is v,
                 status=parsed.get('status') or value.get('status') or 'not_exposed',
                 categories=parsed.get('categories') or [],complete_repair_bom=False))
     return out

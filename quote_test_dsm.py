@@ -2,6 +2,15 @@
 import json
 import re
 
+def native_power_unit(labels):
+    units=set()
+    for row in labels or []:
+        if row.get('source')!='DSM transaction view car form' or row.get('field')!='car_horsepower':continue
+        label=str(row.get('label') or '')
+        if re.search(r'\bkW\b',label,re.I):units.add('kW')
+        if re.search(r'\b(?:CP|PS|HP)\b',label,re.I):units.add('horsepower')
+    return next(iter(units)) if len(units)==1 else None
+
 
 async def probe(cases):
     """Bounded, exact-ID diagnostic reads for reference-chain selection.
@@ -43,6 +52,22 @@ async def probe(cases):
         for(const k of ['contact_name__legal','contact_type','contact_type__name','person_type','customer_type','is_company','is_individual'])
           if(k in client)types[k]=safe(client[k]);
         const invoice={};for(const [k,v]of Object.entries(p))if(/invoice|factur/i.test(k))invoice[k]=safe(v);
+        let powerLabels=[],powerLabelStatus='not_requested';
+        if(input.read_power_unit===true){
+          try{
+            const r=await fetch('/special/transaction/index/'+input.id,{credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+            powerLabelStatus=r.ok&&!r.url.includes('/login')?'read':'unavailable';
+            if(powerLabelStatus==='read'){
+              const doc=new DOMParser().parseFromString(await r.text(),'text/html');
+              const fields=[...doc.querySelectorAll('input,select')].filter(e=>[e.name,e.id,e.getAttribute('v-model'),e.getAttribute('v-model.number')].some(s=>/car_horsepower/.test(s||'')));
+              const labels=fields.map(e=>[...doc.querySelectorAll('label')].find(l=>e.id&&l.htmlFor===e.id)?.textContent||e.closest('.form-group')?.querySelector('label')?.textContent||'');
+              for(const label of [...new Set(labels.map(s=>s.replace(/\s+/g,' ').trim()))]){
+                if(label.length<=90&&/putere|power|horsepower|\bkW\b|\bCP\b/i.test(label)&&!/[0-9]{7}/.test(label))
+                  powerLabels.push({field:'car_horsepower',label,source:'DSM transaction view car form'});
+              }
+            }
+          }catch(e){powerLabelStatus='unavailable';}
+        }
         let invoiceView=null;
         if(input.read_invoice===true&&String(p.invoice_info?.invoice_head__id||'').match(/^\d+$/)){
           const invoiceId=String(p.invoice_info.invoice_head__id);
@@ -90,7 +115,7 @@ async def probe(cases):
             /^car_(?:brand|model|submodel|type|engine|fuel|gearbox|transmission|drive|power|horsepower|manufacture_year|tecrmi|tecdoc)/i.test(k)
             &&!/(?:price|contact|phone|owner|client|customer|vin|body_series)/i.test(k)
             &&(v===null||['string','number','boolean'].includes(typeof v))).map(([k,v])=>[k,typeof v==='string'?v.slice(0,200):v])),
-          native_power_field_labels:[...document.querySelectorAll('input[name*="horsepower"],input[id*="horsepower"]')].map(e=>({field:e.name||e.id,label:(document.querySelector('label[for="'+e.id+'"]')?.textContent||e.closest('.form-group')?.querySelector('label')?.textContent||'').trim()})),
+          native_power_field_labels:powerLabels,native_power_label_status:powerLabelStatus,
           description:h.transaction_head__description,status:h.transaction_head__status,type:h.transaction_head__type,
           parent_code:h.parent_transaction_code,parent_type:h.parent_transaction_type,
           parts:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='P').map(r=>({code:r.transaction_row__code,manufacturer:r.transaction_row__manufacturer,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),
@@ -101,6 +126,17 @@ async def probe(cases):
       return JSON.stringify(out);
     })()'''.replace('__CASES__',json.dumps(cases))
     result=await _evaluate(expression)
+    for item in result:
+        unit=native_power_unit(item.get('native_power_field_labels'))
+        if unit=='kW':
+            value=(item.get('native_vehicle_fact_fields') or {}).get('car_horsepower')
+            try:power=float(str(value).replace(',','.'))
+            except (TypeError,ValueError):continue
+            if power.is_integer() and 1<=power<=2000:
+                identity=item.get('technical_identity') or {}
+                identity.update(power_kw=int(power),power_unit='kW',power_unit_evidence=item['native_power_field_labels'])
+                identity.setdefault('source_fields',{})['power_kw']='car_horsepower'
+                item['technical_identity']=identity
     if any(c.get('resolve_parent') for c in cases):
         from dsm_readonly import _search_transactions
         for doc,case in zip(result,cases):

@@ -138,7 +138,9 @@ async def execute(root):
             result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
             result.update(proposal)
             from quote_test_demand import manifest as demand_manifest
-            result['operation_component_manifest']=demand_manifest(result.get('operation_plan') or [],result.get('operation_details') or [])
+            from labour_vehicle import read_identity
+            native_vehicle=(read_identity(identity,1,data['vin']).get('vehicle') or {})
+            result['operation_component_manifest']=demand_manifest(result.get('operation_plan') or [],result.get('operation_details') or [],vehicle=native_vehicle)
         except Exception as exc:
             result['labour_status']='read_failed';result['technical_exception']=type(exc).__name__
             result['technical_error_category']=failure_category(str(exc))

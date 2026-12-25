@@ -203,7 +203,9 @@ def latest_run(path,case_id):
         result=json.loads(row['result_json']) if row['result_json'] else None
         review=db.execute('SELECT payload FROM lab_reviews WHERE run_id=? ORDER BY created_at DESC LIMIT 1',(row['id'],)).fetchone()
         if result and review:
-            value=json.loads(review[0]);result={**result,**{k:value[k] for k in ('parts','scope_confirmed','technical_hours')},
+            value=json.loads(review[0]);result={**result,
+                'frozen_prediction':{k:result.get(k) for k in ('parts','proposed_parts','technical_hours','scope_confirmed')},
+                **{k:value[k] for k in ('parts','scope_confirmed','technical_hours')},
                 'source_evidence':{**result['source_evidence'],'parts_reference':value['parts_reference']},
                 'human_review':value['evidence'],'validation_kind':'human_reviewed_catalogue_candidates'}
         return dict(row)|{'result':result}
@@ -226,11 +228,16 @@ def review_run(path,case_id,run_id,review):
         indices.add(index);candidate=candidates[index];q=number(row.get('quantity'));u=str(row.get('unit') or '')
         if not candidate.get('part_code') or not candidate.get('brand') or q is None or q<=0 or unit(u) is None:
             raise ValueError('Codul, marca, cantitatea pozitivă și unitatea trebuie confirmate.')
+        if case['data'].get('parts_policy')=='oe_only' and (candidate.get('brand')!='OE' or candidate.get('vin_exact_oe_cross_reference') is not True):
+            raise ValueError('Validarea OE cere un cod cu dovadă nativă de potrivire VIN pozitivă.')
         parts.append(dict(code=candidate['part_code'],manufacturer=candidate['brand'],quantity=str(q),unit=u,
                           name=candidate.get('title') or candidate.get('name') or candidate.get('requested_item') or ''))
     hours=source.get('technical_hours')
     variant=review.get('variant_index')
     if variant is not None:
+        plan=source.get('operation_plan')
+        if plan is not None and (not plan or any(p.get('status')!='selected' or not p.get('reference') for p in plan) or len({p['reference'] for p in plan})!=1):
+            raise ValueError('Alege operațiile exacte înainte de validarea variantei de manoperă.')
         variants=(source.get('technical_details') or {}).get('variants') or []
         if type(variant) is not int or not 0<=variant<len(variants) or variants[variant].get('hours_status')!='available':
             raise ValueError('Varianta de manoperă nu are un timp normat confirmat.')
@@ -261,22 +268,31 @@ def comparison(data,result):
         and evidence.get('vehicle_identity_verified') is True)
     stages={'robot':robot if independent else None,
             **{s:d if d.get('verified') and d.get('source') and d.get('id') else None for s,d in refs.items()}}
-    groups={};issues=[]
+    groups={};issues=[];oe_only=data.get('parts_policy')=='oe_only'
+    from quote_test_quality import explicit_oe
     for stage in ('robot','advisor','invoice'):
         doc=stages.get(stage)
         rows=None if doc is None else doc.get('parts')
         if stage=='robot' and not evidence.get('parts_reference'):rows=None
         if rows is None:issues.append(stage+'_parts_missing');continue
+        if oe_only:
+            original_rows=rows
+            rows=[r for r in rows if explicit_oe(r)]
+            if stage!='robot' and original_rows and not rows:issues.append(stage+'_oe_reference_missing')
+            if stage=='robot' and len(rows)!=len(original_rows):issues.append('robot_oe_policy_violation')
         for r in rows:
-            ident=(key(r.get('code')),key(r.get('manufacturer')),unit(r.get('unit')))
+            ident=(key(r.get('code')),key('OE' if oe_only else r.get('manufacturer')),unit(r.get('unit')))
             if not all(ident) or number(r.get('quantity')) is None:
                 issues.append(stage+'_part_identity_or_unit_missing');continue
-            row=groups.setdefault(ident,dict(code=r.get('code'),manufacturer=r.get('manufacturer'),name=r.get('name'),unit=r.get('unit'),robot=None,advisor=None,invoice=None))
+            row=groups.setdefault(ident,dict(code=r.get('code'),manufacturer='OE' if oe_only else r.get('manufacturer'),name=r.get('name'),unit=r.get('unit'),robot=None,advisor=None,invoice=None))
             row[stage]=str((number(row[stage]) or Decimal(0))+number(r['quantity']))
     # Show the frozen prediction beside the reference without treating a
     # proposed/default quantity or an unknown UOM as a validated catalogue row.
     for prediction in robot.get('proposed_parts') or []:
         code,brand=key(prediction.get('code')),key(prediction.get('manufacturer'))
+        if oe_only:
+            if brand!='OE' or prediction.get('vin_cross_reference') is not True:continue
+            brand='OE'
         if not code or not brand:continue
         matching=[r for r in groups.values() if key(r['code'])==code and key(r['manufacturer'])==brand]
         if not matching:
@@ -301,13 +317,8 @@ def comparison(data,result):
     cohort_ok=data['customer_type']=='individual' and bool(data['customer_type_evidence'])
     if not cohort_ok:issues.append('individual_customer_not_verified')
     comparable=not issues  # Explicit empty part lists are valid for labour-only work.
-    if data.get('parts_policy')=='oe_only':
-        # An aftermarket SKU/brand is not an OE identity. Do not score those
-        # namespaces as mismatches, or claim equivalence without native proof.
-        return dict(parts=[],hours=hours,issues=sorted(set(issues)|{'oe_parts_comparison_excluded'}),
-                    fully_comparable=False,differences=0,reference_additions=0,status='incomplete',
-                    parts_comparison='oe_only_no_aftermarket_brand_score')
     return dict(parts=list(groups.values()),hours=hours,issues=sorted(set(issues)),
+                parts_comparison='oe_code_quantity_unit_no_aftermarket_brand_score' if oe_only else 'code_brand_quantity_unit',
                 fully_comparable=comparable,
                 differences=sum(r['status']=='review' for r in groups.values()),
                 reference_additions=sum(r['invoice_addition'] for r in groups.values()),
@@ -331,15 +342,18 @@ def public_case(path,ident):
                 run=None if not run else {**{k:run[k] for k in ('id','state','created_at','finished_at','input_hash')},'stale':stale},
                 robot=None if not result else {k:v for k,v in result.items() if k not in {'vin','raw','vehicle'}},
                 comparison=comparison(data,result))
+    from quote_test_quality import per_case
+    view['quality']=per_case(view)
     return json.loads(encode(view).replace(data['vin'],details['vin_masked']))
 
 
-def dashboard(path):
+def dashboard(path,*,preview=False):
     with connect(path) as db:
         batches=[dict(r) for r in db.execute('SELECT * FROM lab_batches ORDER BY created_at DESC')]
         ids=[r[0] for r in db.execute('SELECT id FROM lab_cases ORDER BY created_at DESC')]
     cases=[public_case(path,i) for i in ids]
-    return dict(batches=batches,cases=cases,metrics=dict(cases=len(cases),
+    from quote_test_quality import batch_goal
+    return dict(batches=batches,cases=cases,quality_targets={b['id']:batch_goal([c for c in cases if c['batch_id']==b['id']],preview=preview) for b in batches},metrics=dict(cases=len(cases),
         running=sum(c['state'] in {'running','queued'} for c in cases),compared=sum(c['comparison']['fully_comparable'] for c in cases),
         needs_review=sum(c['state'] not in {'running','queued'} and not c['comparison']['fully_comparable'] for c in cases)),
         mode='isolated_test',messages_enabled=False,production_writes=False)

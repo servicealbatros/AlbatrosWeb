@@ -13,3 +13,9 @@ class DemandTests(unittest.TestCase):
         d=dict(operation={'reference':'a'},variants=[dict(work_id=77,qualifiers=['front axle'],native_parts_demand={'parsed':parsed})])
         result=manifest([dict(intent='oil_filter',reference='a')],[d])
         self.assertFalse(result[0]['variant_confirmed'])
+
+    def test_native_gearbox_variant_is_used_consistently_for_time_and_parts_demand(self):
+        variants=[dict(work_id=1,qualifiers='cu cutie de viteze automată'),dict(work_id=2,qualifiers='Standard')]
+        detail=dict(operation={'reference':'a'},variants=variants)
+        result=manifest([dict(intent='timing_chain',reference='a',status='selected')],[detail],vehicle=dict(gearbox='Automatic'))
+        self.assertEqual([r['work_id'] for r in result if r['variant_confirmed']],[1])

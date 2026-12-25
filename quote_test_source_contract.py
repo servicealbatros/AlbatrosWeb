@@ -31,7 +31,7 @@ async def inspect(source_url=None):
         value=json.loads(result) if isinstance(result,str) else result
         return json.loads(re.sub(r'\b[A-HJ-NPR-Z0-9]{17}\b','[VIN protejat]',json.dumps(value)))
 
-async def probe(type_id,work_ids):
+async def probe(type_id,work_ids,*,parts_policy='mixed'):
     import autototal_request_worker as auto
     target=auto._autototal_target();out=[]
     async with auto.websockets.connect(target['webSocketDebuggerUrl'],max_size=32_000_000) as ws:
@@ -43,8 +43,24 @@ async def probe(type_id,work_ids):
         raw=await auto._evaluate(ws,9950,expr,True)
         fluids=json.loads(raw) if isinstance(raw,str) else raw
         categories=await auto._standard_categories(ws,str(type_id),9960)
+        wanted={int(r['genArtNoField']) for part in out for r in part.get('result') or [] if isinstance(r,dict) and str(r.get('genArtNoField') or '').isdigit()}
+        leaves=[]
+        def walk(nodes,path=()):
+            for row in nodes if isinstance(nodes,list) else []:
+                if not isinstance(row,dict):continue
+                label=str(row.get('t') or '');current=(*path,label)
+                if row.get('i') and not row.get('c') and re.search(r'distrib|garnitur|filtr|surub|ulei|tension|chiulas|etan',label,re.I):leaves.append((str(row['i']),label,current))
+                walk(row.get('c'),current)
+        walk(categories.get('categs') or [])
+        labels={};reads=[]
+        for i,(ident,label,path) in enumerate(leaves[:12]):
+            expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getSubCategs',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),categ=ident)))
+            raw=await auto._evaluate(ws,9970+i,expr,True);value=json.loads(raw) if isinstance(raw,str) else raw
+            found={int(k):v[:200] for k,v in value.items() if str(k).isdigit() and int(k) in wanted and isinstance(v,str)} if isinstance(value,dict) else {}
+            labels.update(found);reads.append(dict(category_id=ident,label=label,matched_generic_ids=sorted(found)))
+            if wanted and wanted<=set(labels):break
         samples=[]
-        chosen=auto._find_category(categories.get('categs') or [],'placute frana')
+        chosen=auto._find_category(categories.get('categs') or [],'placute frana') if parts_policy!='oe_only' else None
         if chosen:
             expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getSubCategs',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),categ=chosen[1])))
             raw=await auto._evaluate(ws,9961,expr,True);groups=json.loads(raw) if isinstance(raw,str) else raw
@@ -55,4 +71,6 @@ async def probe(type_id,work_ids):
                 values=(data or {}).get('articles') or {}
                 for row in list(values.values())[:3] if isinstance(values,dict) else []:
                     samples.append({k:row.get(k) for k in ('anr','brand','articleName','genericName')})
-        return dict(type_id=str(type_id),parts=out,fluids=fluids,standard_categories=categories,native_article_samples=samples)
+        return dict(type_id=str(type_id),parts=out,fluids=fluids,standard_categories=categories,native_article_samples=samples,
+                    parts_policy=parts_policy,generic_category_labels=labels,generic_label_reads=reads,
+                    remaining_unlabeled_generic_ids=sorted(wanted-set(labels)),complete_repair_bom=False)

@@ -53,7 +53,7 @@ class PolicyTests(unittest.TestCase):
         result=robot();result['parts_policy']='oe_only'
         comparison=lab.comparison(value,result)
         self.assertEqual(comparison['parts'],[])
-        self.assertEqual(comparison['parts_comparison'],'oe_only_no_aftermarket_brand_score')
+        self.assertEqual(comparison['parts_comparison'],'oe_code_quantity_unit_no_aftermarket_brand_score')
         self.assertEqual(comparison['hours']['robot'],'1.5')
         self.assertFalse(comparison['fully_comparable'])
 

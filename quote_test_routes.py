@@ -90,7 +90,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests')
     def listing(request:Request):
-        access(request);value=lab.dashboard(db)
+        access(request);value=lab.dashboard(db,preview=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true')
         value['preview']=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true'
         return JSONResponse(value,headers={'Cache-Control':'no-store'})
 
@@ -150,7 +150,8 @@ def install(app,data_root,require_master):
                 if v.get('work_id') is not None:pairs.append((tid,v['work_id']))
         if not pairs:raise HTTPException(409,'Lipsesc ID-urile operațiilor din sursă.')
         from quote_test_source_contract import probe
-        try:result=await asyncio.wait_for(probe(pairs[0][0],[w for t,w in pairs if t==pairs[0][0]]),timeout=70)
+        case=handle(lab.read_case,db,case_id)
+        try:result=await asyncio.wait_for(probe(pairs[0][0],[w for t,w in pairs if t==pairs[0][0]],parts_policy=case['data'].get('parts_policy','mixed')),timeout=70)
         except Exception:raise HTTPException(503,'Citirea capabilităților tehnice nu s-a încheiat.') from None
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 

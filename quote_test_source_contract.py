@@ -39,4 +39,16 @@ async def probe(type_id,work_ids):
         raw=await auto._evaluate(ws,9950,expr,True)
         fluids=json.loads(raw) if isinstance(raw,str) else raw
         categories=await auto._standard_categories(ws,str(type_id),9960)
-        return dict(type_id=str(type_id),parts=out,fluids=fluids,standard_categories=categories)
+        samples=[]
+        chosen=auto._find_category(categories.get('categs') or [],'placute frana')
+        if chosen:
+            expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getSubCategs',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),categ=chosen[1])))
+            raw=await auto._evaluate(ws,9961,expr,True);groups=json.loads(raw) if isinstance(raw,str) else raw
+            gid=auto._catalogue_choice(list((groups or {}).items()),'placute frana')
+            if gid:
+                expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/getArticles',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),categ=chosen[1],gID=gid,ref='car-standard')))
+                raw=await auto._evaluate(ws,9962,expr,True);data=json.loads(raw) if isinstance(raw,str) else raw
+                values=(data or {}).get('articles') or {}
+                for row in list(values.values())[:3] if isinstance(values,dict) else []:
+                    samples.append({k:row.get(k) for k in ('anr','brand','articleName','genericName')})
+        return dict(type_id=str(type_id),parts=out,fluids=fluids,standard_categories=categories,native_article_samples=samples)

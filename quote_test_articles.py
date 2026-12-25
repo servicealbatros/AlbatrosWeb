@@ -13,9 +13,10 @@ def articles(payload,path,query=None):
         if not isinstance(r,dict) or not r.get('anr') or not r.get('brand'):continue
         criteria=filters.get(str(r.get('rID') or '')) or filters.get(str(source_id)) or [] if isinstance(filters,dict) else []
         out.append(dict(code=str(r['anr']).strip(),brand=str(r['brand']).strip(),
-            name=str(r.get('articleName') or r.get('genericName') or '')[:300],
+            name=str(r.get('genericName') or r.get('articleName') or '')[:300],
+            article_title=str(r.get('articleName') or '')[:300],
             article_id=str(r.get('rID') or r.get('aid') or ''),source_path=path,
-            source_fields={'code':'anr','brand':'brand','name':'articleName'},
+            source_fields={'code':'anr','brand':'brand','name':'genericName' if r.get('genericName') else 'articleName','title':'articleName'},
             source_type_id=str(query.get('typeID') or ''),source_generic_article_id=str(query.get('gID') or ''),
             application_criteria=[{k:str(v)[:300] for k,v in c.items() if k in {'f','i','l'}} for c in criteria if isinstance(c,dict)] if isinstance(criteria,list) else [],
             required_quantity=None,unit=None))

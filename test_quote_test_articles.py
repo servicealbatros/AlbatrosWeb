@@ -2,6 +2,12 @@ import unittest
 from quote_test_articles import articles,enrich
 
 class ArticleTests(unittest.TestCase):
+    def test_native_manufacturer_title_is_not_the_component_description(self):
+        value={'result':{'articles':{'a_1':{'anr':'00-X','brand':'BRAND','articleName':'BRAND 00-X','genericName':'SET PLACUTE FRANA'}}}}
+        row=articles(value,'/car/getArticles')[0]
+        self.assertEqual(row['name'],'SET PLACUTE FRANA')
+        self.assertEqual(row['article_title'],'BRAND 00-X')
+        self.assertEqual(row['source_fields']['name'],'genericName')
     def test_native_group_and_criteria_are_kept_without_using_stock_as_demand(self):
         value={'result':{'articles':{'a_1':{'anr':'00-X','brand':'BRAND','articleName':'Filter','rID':'a_1','qty':99}},'filters':{'a_1':[dict(f='position',i='front',l='Axa fata')]}}}
         r=articles(value,'/car/getArticles',dict(typeID='1',gID='7'))[0]

@@ -1,8 +1,13 @@
 import unittest
 from quote_test_identity import technical_identity,hints
-from autototal_request_worker import _select_vehicle_type
+from autototal_request_worker import _select_vehicle_type,_decoded_drivetrain
 
 class IdentityTests(unittest.TestCase):
+    def test_model_range_is_not_a_drivetrain_fact(self):
+        self.assertIsNone(_decoded_drivetrain('Golf/Variant/4Motion'))
+        self.assertIsNone(_decoded_drivetrain(''))
+        self.assertEqual(_decoded_drivetrain('FWD'),'4x2')
+        self.assertEqual(_decoded_drivetrain('4Motion'),'4x4')
     def test_unique_exact_engine_does_not_require_a_redundant_power_value(self):
         rows=[dict(typeIdField=1,typeDetailsField=[dict(addInfoKeyIdField=-4,addInfoKeyValueField='ABC')]),dict(typeIdField=2,typeDetailsField=[dict(addInfoKeyIdField=-4,addInfoKeyValueField='XYZ')])]
         self.assertEqual(_select_vehicle_type(rows,'','ABC','',None)['typeIdField'],1)

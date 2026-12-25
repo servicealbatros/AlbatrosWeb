@@ -356,6 +356,13 @@ def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrai
     return top[0] if len(identities)==1 else None
 
 
+def _decoded_drivetrain(native_drive):
+    value=_plain(str(native_drive or '')).strip()
+    if re.fullmatch(r'2wd|4x2|fwd|rwd|front wheel drive|rear wheel drive|tractiune fata|tractiune spate',value):return '4x2'
+    if re.fullmatch(r'4wd|awd|4x4|e4x4|4motion|4matic|all wheel drive',value):return '4x4'
+    return None
+
+
 def _resolve_unique_power_from_types(types: list[dict], engine: str,
                                      year: int | None = None) -> dict:
     """Resolve kW only when every exact-engine, date-compatible type agrees."""
@@ -1799,12 +1806,11 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                 if hint_fields_used else "AutoTotal VIN"
             )
             vehicle["identity_fields_from_dsm"] = hint_fields_used
-            identity_text = " ".join(str(vehicle.get(k) or "") for k in ("model", "engine_or_variant"))
-            identity_text += " " + lx_name + " " + drive_value
-            if re.search(r"\b(?:E?4X2|2WD|RWD|FWD)\b", identity_text, re.I):
-                vehicle["drivetrain"] = "4x2"
-            elif re.search(r"\b(?:E?4X4|4WD|AWD|4MATIC|4MOTION)\b", identity_text, re.I):
-                vehicle["drivetrain"] = "4x4"
+            # Golf/Variant/4Motion is a model range, not proof of AWD.
+            native_drive=_decoded_drivetrain(drive_value)
+            if native_drive:
+                vehicle['drivetrain']=native_drive
+                vehicle['drivetrain_source']='VIN drive attribute'
             complete = all(vehicle.get(k) not in (None, "") for k in ("make", "model", "year", "engine_or_variant", "power_kw"))
             save(output, {**base, "status": "identifying" if identification_only else "searching_parts", "vehicle": vehicle,
                           "message": "AutoTotal identifică varianta exactă pentru manoperă." if identification_only

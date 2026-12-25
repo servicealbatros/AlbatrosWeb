@@ -50,6 +50,8 @@ def part_candidates(products):
                  vin_exact_oe_cross_reference=p.get('vin_exact_oe_cross_reference'),
                  price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
                  catalog_notes=p.get('catalog_notes'),
+                 native_article=p.get('native_article'),structured_identity_status=p.get('structured_identity_status'),
+                 quantity_confirmed=p.get('quantity_confirmed') is True,unit_confirmed=p.get('unit_confirmed') is True,
                  oe_code=p.get('oe_code')) for p in products]
 
 
@@ -149,11 +151,14 @@ async def execute(root):
             await isolated.route('**/*',guard)
             checkpoint('catalogue_page')
             page=await isolated.new_page()
+            native_articles=[]
             async def catalogue_response(response):
                 path=urlsplit(response.url).path
                 if path not in {'/car/getArticles','/search/getArticles'}:return
                 try:
                     payload=await response.json()
+                    from quote_test_articles import articles
+                    native_articles.extend(articles(payload,path))
                     result.setdefault('article_schemas',{})[path]=dict(http_status=response.status,schema=response_schema(payload))
                     checkpoint(result['stage'])
                 except Exception:pass
@@ -239,7 +244,7 @@ async def execute(root):
             def parts_diagnostic(phase):
                 result['parts_phase']=phase
                 checkpoint('parts_catalogue')
-            private_identity=dict(payload,_vin_context=vin_context,
+            private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,
                                   _timing_family=timing_family(result.get('operation_plan') or []))
             try:
                 parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic),timeout=350)

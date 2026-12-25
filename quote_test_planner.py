@@ -33,7 +33,9 @@ def propose_parts(candidates,query):
         index,p=min(options,key=rank)
         proposed.append(dict(candidate_index=index,code=p['part_code'],manufacturer=p['brand'],
             name=p.get('requested_item') or p.get('name'),quantity=p.get('quantity'),unit=p.get('unit'),
-            quantity_confirmed=False,unit_confirmed=bool(p.get('unit')),
+            quantity_confirmed=p.get('quantity_confirmed') is True,unit_confirmed=p.get('unit_confirmed') is True,
+            quantity_source=p.get('quantity_source'),native_article=p.get('native_article'),
+            structured_identity_status=p.get('structured_identity_status'),
             oe_code=p.get('oe_code'),vin_cross_reference=bool(p.get('vin_exact_oe_cross_reference')),
             application_review_required=bool(p.get('requires_human_review')) or not bool(p.get('vin_exact_oe_cross_reference')),
             selection_basis='VIN/OE evidence, then predefined brand preference; no historical reference'))

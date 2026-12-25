@@ -24,6 +24,8 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     async def keep(rows):
         for row in rows or []:
             row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
+            from quote_test_articles import enrich
+            row=enrich(row,identity.get('_native_articles') or [])
             ident=tuple(str(row.get(k) or '') for k in ('requested_item','manufacturer_ref','brand','position','side'))
             if not row['manufacturer_ref'] or ident in seen:continue
             seen.add(ident);products.append(row)

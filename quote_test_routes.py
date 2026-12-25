@@ -36,6 +36,10 @@ class OperationInput(BaseModel):
     reference:str=Field(min_length=1,max_length=300)
 
 
+class ProbeInput(BaseModel):
+    cases:list[dict]=Field(min_length=1,max_length=20)
+
+
 async def run_worker(db,root,run_id,payload):
     async with LOCK:
         if not lab.activate_run(db,run_id):return
@@ -81,6 +85,17 @@ def install(app,data_root,require_master):
         access(request);value=lab.dashboard(db)
         value['preview']=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true'
         return JSONResponse(value,headers={'Cache-Control':'no-store'})
+
+    @app.post('/api/dashboard/master/quote-tests/reference-probe')
+    async def probe_references(data:ProbeInput,request:Request):
+        access(request,True)
+        from quote_test_dsm import probe
+        from browser_resources import browser_activity
+        try:
+            async with browser_activity():result=await asyncio.wait_for(probe(data.cases),timeout=150)
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+        except Exception:raise HTTPException(503,'Citirea documentelor de referință nu s-a încheiat.') from None
+        return JSONResponse({'documents':result},headers={'Cache-Control':'no-store'})
 
     @app.post('/api/dashboard/master/quote-tests/batches')
     def batch(data:BatchInput,request:Request):

@@ -3,6 +3,59 @@ import json
 import re
 
 
+async def probe(cases):
+    """Bounded, exact-ID diagnostic reads for reference-chain selection.
+
+    Does not expose client contact details, infer customer kind from a name, or
+    treat a transaction identifier as a fiscal-invoice identifier.
+    """
+    from dsm_open_orders_readonly import _evaluate
+    if not 1<=len(cases)<=20:raise ValueError('Selectează între 1 și 20 de documente.')
+    for c in cases:
+        if not str(c.get('id') or '').isdigit() or not re.fullmatch('[A-HJ-NPR-Z0-9]{17}',c.get('vin') or ''):
+            raise ValueError('Identitate de document invalidă.')
+    expression=r'''(async()=>{
+      const inputs=__CASES__,out=[];
+      const csrf=document.querySelector('meta[name="csrf-token"]')?.content||'';
+      const read=async(url,data)=>{
+        const r=await fetch(url,{method:data?'POST':'GET',credentials:'same-origin',signal:AbortSignal.timeout(15000),
+          headers:{Accept:'application/json',...(data?{'Content-Type':'application/x-www-form-urlencoded','X-CSRF-TOKEN':csrf}:{})},
+          ...(data?{body:new URLSearchParams(data)}:{})});
+        if(!r.ok||r.url.includes('/login'))throw Error('DSM read unavailable');return r.json();
+      };
+      const safe=(v,depth=0)=>{
+        if(depth>4)return null;
+        if(Array.isArray(v))return v.slice(0,30).map(x=>safe(x,depth+1));
+        if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).filter(([k])=>
+          !/contact|client|customer|phone|mobile|iban|bank|cnp|address|email/i.test(k)).map(([k,x])=>[k,safe(x,depth+1)]));
+        return typeof v==='string'?v.slice(0,400):v;
+      };
+      for(const input of inputs){try{
+        const p=await read('/special/transaction/get_transaction/'+input.id),h=p.transaction||{};
+        if(String(h.transaction_head__id)!==input.id||String(h.car_body_series||'').trim().toUpperCase()!==input.vin
+          ||(input.code&&h.transaction_head__code!==input.code))throw Error('identity mismatch');
+        const [car,client]=await Promise.all([
+          h.car_id?read('/special/car/get_car',{car_id:String(h.car_id)}):{},
+          h.contact_id?read('/special/contact/get_client',{contact_id:String(h.contact_id),transaction_id:input.id}):{}]);
+        const types={};
+        for(const [k,v] of Object.entries(client))if(/(?:^|_)(?:type|kind|individual|person|legal|natural|is_company)(?:_|$)/i.test(k)
+          &&!/(?:phone|mobile|iban|address|email|^contact_name$)/i.test(k))types[k]=safe(v);
+        const invoice={};for(const [k,v]of Object.entries(p))if(/invoice|factur/i.test(k))invoice[k]=safe(v);
+        out.push({id:input.id,code:h.transaction_head__code,vin:input.vin,
+          registered_car_vin:String(car.car_body_series||'').trim().toUpperCase(),
+          registration:h.car_auto_number,vehicle:[h.car_brand__name||car.car_brand__name,h.car_model__name||car.car_model__name].filter(Boolean).join(' '),
+          description:h.transaction_head__description,status:h.transaction_head__status,type:h.transaction_head__type,
+          parent_code:h.parent_transaction_code,parent_type:h.parent_transaction_type,
+          parts:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='P').map(r=>({code:r.transaction_row__code,manufacturer:r.transaction_row__manufacturer,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),
+          labors:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='W').map(r=>({code:r.transaction_row__code,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),
+          source_fields:Object.keys(p),head_fields:Object.keys(h),client_fields:Object.keys(client),client_type_fields:types,
+          children:safe(p.transaction_head_childs||[]),invoice_fields:invoice});
+      }catch(e){out.push({id:input.id,error:'reference_read_failed'});}}
+      return JSON.stringify(out);
+    })()'''.replace('__CASES__',json.dumps(cases))
+    return await _evaluate(expression)
+
+
 def document(payload,vin,expected_id):
     h=payload.get('transaction') or {}
     if str(h.get('transaction_head__id'))!=str(expected_id) or h.get('car_body_series')!=vin:

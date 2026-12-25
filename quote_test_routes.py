@@ -105,6 +105,14 @@ def install(app,data_root,require_master):
         if not source.exists():raise HTTPException(409,'Copia de istoric nu este disponibilă.')
         return JSONResponse(pool(source,max(20,min(limit,2000))),headers={'Cache-Control':'no-store'})
 
+    @app.get('/api/dashboard/master/quote-tests/source-contract')
+    async def source_contract(request:Request):
+        access(request)
+        from quote_test_source_contract import inspect
+        try:result=await asyncio.wait_for(inspect(),timeout=70)
+        except Exception:raise HTTPException(503,'Contractul sursei nu a putut fi citit.') from None
+        return JSONResponse({'assets':result},headers={'Cache-Control':'no-store'})
+
     @app.post('/api/dashboard/master/quote-tests/batches')
     def batch(data:BatchInput,request:Request):
         access(request,True);return {'id':lab.create_batch(db,data.title)}

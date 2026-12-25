@@ -81,6 +81,14 @@ class LaboratoryTests(TestCase):
         self.assertEqual(cmp['reference_additions'],1);self.assertEqual(cmp['hours']['invoice_delta'],'0.5')
         self.assertEqual(cmp['status'],'differences')
 
+    def test_blind_proposal_is_visible_but_never_counted_as_validated_quantity(self):
+        data=lab.validate_case(fixture());result=robot();result['parts']=None
+        result['proposed_parts']=[dict(code='001-A',manufacturer='BRAND',quantity=2,unit=None)]
+        cmp=lab.comparison(data,result)
+        self.assertFalse(cmp['fully_comparable']);self.assertIn('robot_parts_missing',cmp['issues'])
+        self.assertIsNone(cmp['parts'][0]['robot'])
+        self.assertEqual(cmp['parts'][0]['proposal'],dict(quantity=2,unit=None,validated=False))
+
     def test_unknown_units_or_unverified_scope_are_not_successes(self):
         data=lab.validate_case(fixture());result=robot()
         result['parts'][0]['unit']='ml';self.assertEqual(lab.comparison(data,result)['differences'],2)

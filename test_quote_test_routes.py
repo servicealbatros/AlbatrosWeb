@@ -60,7 +60,7 @@ class RouteTests(TestCase):
         run,_=lab.begin_run(self.db,ident);lab.activate_run(self.db,run)
         folder=self.root/'quote_test_lab'/'runs'/run;folder.mkdir(parents=True)
         (folder/'result.json').write_text(json.dumps(dict(stage='parts_catalogue',vin=fixture()['vin'],secret='PRIVATE')))
-        (folder/'catalogue.json').write_text(json.dumps(dict(status='error',message='401 PRIVATE TOKEN',vin=fixture()['vin'],products=[])))
+        (folder/'catalogue.json').write_text(json.dumps(dict(status='error',message='HTTP 401 PRIVATE TOKEN',vin=fixture()['vin'],products=[])))
         url='/api/dashboard/master/quote-tests/cases/'+ident+'/progress'
         self.assertEqual(self.client.get(url).status_code,403)
         response=self.client.get(url,headers=self.auth)

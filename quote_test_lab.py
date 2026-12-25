@@ -263,6 +263,18 @@ def comparison(data,result):
                 issues.append(stage+'_part_identity_or_unit_missing');continue
             row=groups.setdefault(ident,dict(code=r.get('code'),manufacturer=r.get('manufacturer'),name=r.get('name'),unit=r.get('unit'),robot=None,advisor=None,invoice=None))
             row[stage]=str((number(row[stage]) or Decimal(0))+number(r['quantity']))
+    # Show the frozen prediction beside the reference without treating a
+    # proposed/default quantity or an unknown UOM as a validated catalogue row.
+    for prediction in robot.get('proposed_parts') or []:
+        code,brand=key(prediction.get('code')),key(prediction.get('manufacturer'))
+        if not code or not brand:continue
+        matching=[r for r in groups.values() if key(r['code'])==code and key(r['manufacturer'])==brand]
+        if not matching:
+            ident=(code,brand,unit(prediction.get('unit')) or 'proposal_unverified')
+            matching=[groups.setdefault(ident,dict(code=prediction['code'],manufacturer=prediction['manufacturer'],
+                name=prediction.get('name'),unit=prediction.get('unit') or '',robot=None,advisor=None,invoice=None))]
+        for row in matching:
+            row['proposal']=dict(quantity=prediction.get('quantity'),unit=prediction.get('unit'),validated=False)
     for row in groups.values():
         values=[row[k] for k in ('robot','advisor','invoice')]
         row['status']='same' if all(v is not None for v in values) and len({number(v) for v in values})==1 else 'review'

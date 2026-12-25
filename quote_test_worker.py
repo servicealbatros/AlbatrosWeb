@@ -11,13 +11,17 @@ from pathlib import Path
 import re
 import sys
 import traceback
-from urllib.parse import urlsplit
+import time
+from urllib.parse import urlsplit,urljoin,unquote
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
     '/car/get-lcar-groups','/car/getArticles','/search/getArticles',
     '/getPrices','/getLinks',
     '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
-    '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd'})
+    '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd',
+    # Native Echo client authenticates the catalogue's price/stock read channel.
+    '/broadcasting/auth'})
+READ_GETS=frozenset({'/maintenance/getAuthenticationVrid'})
 
 
 def allowed(method,url,resource_type=''):
@@ -26,8 +30,11 @@ def allowed(method,url,resource_type=''):
     if parsed.hostname!='www3.eoriginal.ro':return False
     if method=='POST':return parsed.path in READ_POSTS
     if method not in {'GET','HEAD'}:return False
-    if re.search(r'(?:^|/)(?:logout|cart|basket|checkout|order|orders|save|delete|send|reserve|add)(?:/|$)',parsed.path,re.I):return False
-    return resource_type in {'script','stylesheet','image','font','document'} or parsed.path in READ_POSTS or parsed.path=='/'
+    path=unquote(unquote(parsed.path))
+    if re.search(r'(?:^|/)(?:logout|cart|basket|checkout|orders?|devize(?:-ordered)?|clients|fleet|mess)(?:/|$)',path,re.I):return False
+    if any(segment.casefold().startswith(('save','delete','remove','send','reserve','approve','confirm','mark-','update','add-'))
+           for segment in path.split('/')):return False
+    return resource_type in {'script','stylesheet','image','font','document'} or parsed.path in READ_POSTS|READ_GETS or parsed.path=='/'
 
 
 def part_candidates(products):
@@ -45,7 +52,10 @@ def part_candidates(products):
 
 def failure_category(message):
     value=str(message).casefold()
-    if any(w in value for w in ('401','403','login','autentific')):return 'authentication_required'
+    status=re.search(r'(?:http|status(?:\s+code)?)[^0-9]{0,20}(401|403|429)\b',value)
+    if status:
+        return {'401':'authentication_required','403':'read_forbidden_or_throttled','429':'read_throttled'}[status.group(1)]
+    if any(w in value for w in ('login','autentific')):return 'authentication_required'
     if 'mentenan' in value:return 'provider_maintenance'
     if any(w in value for w in ('err_failed','failed to fetch','networkerror')):return 'network_read_failed'
     if '35 secunde' in value:return 'browser_read_timeout'
@@ -64,6 +74,17 @@ def response_schema(value,depth=0):
     return type(value).__name__
 
 
+def identity_response(value):
+    """One-run source cache; no history, credentials or other vehicle input."""
+    try:payload=json.loads(value) if isinstance(value,str) else value
+    except (ValueError,TypeError):return None
+    if not isinstance(payload,dict):return None
+    link=urlsplit(urljoin('https://www3.eoriginal.ro/',str(payload.get('link') or '')))
+    if link.scheme!='https' or link.hostname!='www3.eoriginal.ro' or not link.path.startswith('/auto/vin/'):return None
+    if not isinstance(payload.get('td_catalog'),dict) or not isinstance(payload.get('lx_catalog'),dict):return None
+    return {**{k:payload[k] for k in ('td_catalog','lx_catalog')},'link':link.geturl()}
+
+
 async def execute(root):
     from playwright.async_api import async_playwright
     import autototal_request_worker as auto
@@ -75,6 +96,7 @@ async def execute(root):
     label=str(data['vehicle']);make=label.split(' ',1)[0]
     hints.write_text(json.dumps({'vin':data['vin'],'vehicle':label,'make':make,'model':label[len(make):].strip()}),encoding='utf-8')
     result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,
+        worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),
         technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],
         source_evidence=dict(provider='TecRMI via AutoTotal',captured_at=datetime.now(timezone.utc).isoformat(),
                              vehicle_identity_verified=False,parts_reference=None,hours_reference=None))
@@ -86,6 +108,20 @@ async def execute(root):
         result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:[A-Za-z-]{1,24}/){0,3}(?:get|read|list|search)[A-Za-z-]{1,45}',path)
                                                    else '[other_resource]') for method,path in blocked})
         checkpoint(result['stage'])
+    async def technical_from(identity):
+        checkpoint('technical_catalogue')
+        try:
+            technical=await asyncio.wait_for(read_technical(1,identity,data['vin']),timeout=45)
+            result['operations']=technical.get('operations') or []
+            checkpoint('technical_detail')
+            from quote_test_planner import extract
+            proposal=await asyncio.wait_for(extract(read_technical,identity,data['vin'],data['query'],
+                result['operations'],data.get('operation_reference')),timeout=90)
+            result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
+            result.update(proposal)
+        except Exception as exc:
+            result['labour_status']='read_failed';result['technical_exception']=type(exc).__name__
+            result['technical_error_category']=failure_category(str(exc))
     checkpoint('browser_connect')
     async with async_playwright() as pw:
         browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
@@ -131,36 +167,54 @@ async def execute(root):
                 webSocketDebuggerUrl='ws://127.0.0.1:9222/devtools/page/'+target_id))
             auto._autototal_target=lambda:target
             evaluate=auto._evaluate
+            vin_context=None;vin_read_at=0.0
             async def observed(ws,call_id,expression,await_promise=False):
+                nonlocal vin_context,vin_read_at
                 result['last_read']=next((p for p in READ_POSTS if p in expression),'page_script')
                 checkpoint(result['stage'])
-                return await evaluate(ws,call_id,expression,await_promise)
+                if '/search/searchVin' in expression and result['stage']=='parts_catalogue' and vin_context and time.monotonic()-vin_read_at<300:
+                    # The exact VIN was already decoded in this same private
+                    # run. Reuse that response, including its source page URL,
+                    # rather than making a redundant decode that can be 403'd.
+                    result['source_evidence']['vin_decode_reused_within_run']=True
+                    await evaluate(ws,call_id,'location.href='+json.dumps(vin_context['link'])+';true')
+                    return json.dumps(vin_context)
+                value=await evaluate(ws,call_id,expression,await_promise)
+                if '/search/searchVin' in expression:
+                    captured=identity_response(value)
+                    if captured:vin_context=captured;vin_read_at=time.monotonic()
+                return value
             auto._evaluate=observed
+            captured_products={}
+            def observe_products(fn):
+                async def tracked(*args,**kwargs):
+                    products=await fn(*args,**kwargs)
+                    for part in part_candidates(products or []):
+                        ident=tuple(str(part.get(k) or '') for k in ('requested_item','part_code','brand','position','side'))
+                        captured_products[ident]=part
+                    if captured_products:
+                        result['part_candidates']=list(captured_products.values())
+                        from quote_test_planner import propose_parts
+                        result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
+                        checkpoint(result['stage'])
+                    return products
+                return tracked
+            for name in ('_search_oe_code_options','_discover_standard_product','_discover_engine_oil','_discover_known_preferred_engine_oil'):
+                setattr(auto,name,observe_products(getattr(auto,name)))
             async def responsive():return None
             auto.ensure_autototal_responsive=responsive
             # The imported worker sees only this private directory via env vars.
             checkpoint('vehicle_identification')
-            await asyncio.wait_for(auto.run(1,data['vin'],data['query'],identity_file,hints_path=hints,identification_only=True),timeout=90)
-            payload=json.loads(identity_file.read_text(encoding='utf-8'))
+            try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],identity_file,hints_path=hints,identification_only=True),timeout=90)
+            except asyncio.TimeoutError:result['identity_status']='read_timeout'
+            payload=json.loads(identity_file.read_text(encoding='utf-8')) if identity_file.exists() else {'vin':data['vin']}
             result['identity_status']=payload.get('status')
             identity=(payload.get('vehicle') or {}).get('autototal_type_id')
             if payload.get('vin')!=data['vin'] or not identity:
                 result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
             else:
                 result['source_evidence']['vehicle_identity_verified']=True
-                checkpoint('technical_catalogue')
-                try:
-                    technical=await asyncio.wait_for(read_technical(1,identity_file,data['vin']),timeout=45)
-                    result['operations']=technical.get('operations') or []
-                    checkpoint('technical_detail')
-                    from quote_test_planner import extract
-                    proposal=await asyncio.wait_for(extract(read_technical,identity_file,data['vin'],data['query'],
-                        result['operations'],data.get('operation_reference')),timeout=90)
-                    result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
-                    result.update(proposal)
-                except Exception as exc:
-                    result['labour_status']='read_failed';result['technical_exception']=type(exc).__name__
-                    result['technical_error_category']=failure_category(str(exc))
+                await technical_from(identity_file)
             # Parts cannot hold the already captured technical result hostage.
             checkpoint('parts_catalogue')
             try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=180)
@@ -171,10 +225,18 @@ async def execute(root):
                 result['catalogue_status']=payload.get('status')
                 result.setdefault('parts_status',payload.get('status'))
                 if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
-                result['part_candidates']=part_candidates(payload.get('products') or [])
+                if payload.get('status') in {'ready','partial'}:
+                    result['part_candidates']=part_candidates(payload.get('products') or [])
+                elif result.get('part_candidates'):
+                    result['candidate_policy_unfinished']=True
+                    result['part_candidates']=[dict(p,requires_human_review=True) for p in result['part_candidates']]
                 from quote_test_planner import propose_parts
                 result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
                 result['proposal_policy']='independent_test_proposal_not_validated_for_sending'
+                if not result['source_evidence']['vehicle_identity_verified'] and (payload.get('vehicle') or {}).get('autototal_type_id'):
+                    result['source_evidence']['vehicle_identity_verified']=True
+                    result.pop('reason',None)
+                    await technical_from(output)
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')

@@ -55,7 +55,7 @@ async def run_worker(db,root,run_id,payload):
             async with browser_activity():
                 proc=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('quote_test_worker.py')),str(run_root),
                     env=env,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(proc.wait(),timeout=450)
+                await asyncio.wait_for(proc.wait(),timeout=480)
             result=json.loads((run_root/'result.json').read_text(encoding='utf-8'))
         except (Exception,asyncio.CancelledError):
             if proc and proc.returncode is None:

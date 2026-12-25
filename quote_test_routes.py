@@ -15,6 +15,13 @@ import quote_test_lab as lab
 LOCK=asyncio.Lock()
 
 
+def completed_result(result,return_code):
+    if result.get('status')!='error' and (return_code!=0 or result.get('stage')!='completed'):
+        return dict(result,status='error',error='test_interrupted',interrupted_stage=result.get('stage'),
+                    candidate_policy_unfinished=True)
+    return result
+
+
 class BatchInput(BaseModel):
     title:str=Field(default='Comparație ofertare · 20 de devize',min_length=1,max_length=160)
 
@@ -57,6 +64,7 @@ async def run_worker(db,root,run_id,payload):
                     env=env,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
                 await asyncio.wait_for(proc.wait(),timeout=660)
             result=json.loads((run_root/'result.json').read_text(encoding='utf-8'))
+            result=completed_result(result,proc.returncode)
         except (Exception,asyncio.CancelledError):
             if proc and proc.returncode is None:
                 proc.kill();await proc.wait()

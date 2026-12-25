@@ -6,12 +6,22 @@ from unittest.mock import AsyncMock,patch
 from fastapi import FastAPI,HTTPException
 from starlette.testclient import TestClient
 import quote_test_lab as lab
-from quote_test_routes import install
+from quote_test_routes import install,completed_result
 from test_quote_test_lab import fixture
 from unittest import IsolatedAsyncioTestCase
 
 
 class RouteTests(TestCase):
+    def test_partial_checkpoint_cannot_be_a_successful_completed_run(self):
+        partial=dict(status='needs_review',stage='parts_catalogue',part_candidates=[{'part_code':'SYNTHETIC'}])
+        for return_code in (0,-15,1):
+            result=completed_result(partial,return_code)
+            self.assertEqual(result['status'],'error')
+            self.assertEqual(result['error'],'test_interrupted')
+            self.assertEqual(result['part_candidates'],partial['part_candidates'])
+        complete=dict(status='needs_review',stage='completed')
+        self.assertEqual(completed_result(complete,0),complete)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.db=self.root/'quote_test_lab'/'laboratory.sqlite3'

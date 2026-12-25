@@ -83,7 +83,7 @@ def plan(query,operations):
             candidates=[o for o in candidates if text(o['description']).startswith('ulei ')]
         if intent['id']=='air_filter':
             candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
-        if intent['id']=='timing_unknown':
+        if intent['id']=='timing_unknown' and mode=='requested':
             candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',native_label(o['description']))
                         and re.search(r'^(?:set\s+(?:de\s+)?)?(?:curea|lant)',native_label(o['description']))
                         and re.search(r'inlocu|demontare.*montare',text(o['description']))

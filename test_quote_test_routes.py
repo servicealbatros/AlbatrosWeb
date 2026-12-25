@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 import quote_test_lab as lab
 from quote_test_routes import install
 from test_quote_test_lab import fixture
+from unittest import IsolatedAsyncioTestCase
 
 
 class RouteTests(TestCase):
@@ -56,3 +57,15 @@ class RouteTests(TestCase):
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
         response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident,json={'data':fixture(),'revision':9},headers=self.mutate)
         self.assertEqual(response.status_code,409)
+
+
+class ReferenceProbeTests(IsolatedAsyncioTestCase):
+    async def test_only_exact_ids_and_known_read_namespaces_are_accepted(self):
+        from quote_test_dsm import probe
+        with patch('dsm_open_orders_readonly._evaluate',new_callable=AsyncMock,return_value=[]) as evaluate:
+            await probe([dict(id='1',vin=fixture()['vin'],code='TEST-1',read_invoice=True)])
+            expression=evaluate.call_args.args[0]
+            self.assertIn('/special/transaction/get_transaction/',expression)
+            self.assertIn('/fas/cashier/invoices/',expression)
+            self.assertNotIn('contact_legal__cnp_or_cui',expression)
+            with self.assertRaises(ValueError):await probe([dict(id='../1',vin=fixture()['vin'])])

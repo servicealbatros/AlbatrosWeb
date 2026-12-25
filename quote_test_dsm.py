@@ -27,7 +27,7 @@ async def probe(cases):
         if(depth>4)return null;
         if(Array.isArray(v))return v.slice(0,30).map(x=>safe(x,depth+1));
         if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).filter(([k])=>
-          !/contact|client|customer|phone|mobile|iban|bank|cnp|address|email/i.test(k)).map(([k,x])=>[k,safe(x,depth+1)]));
+          !/contact|client|customer|phone|mobile|iban|bank|cnp|cui|address|email/i.test(k)).map(([k,x])=>[k,safe(x,depth+1)]));
         return typeof v==='string'?v.slice(0,400):v;
       };
       for(const input of inputs){try{
@@ -38,9 +38,32 @@ async def probe(cases):
           h.car_id?read('/special/car/get_car',{car_id:String(h.car_id)}):{},
           h.contact_id?read('/special/contact/get_client',{contact_id:String(h.contact_id),transaction_id:input.id}):{}]);
         const types={};
-        for(const [k,v] of Object.entries(client))if(/(?:^|_)(?:type|kind|individual|person|legal|natural|is_company)(?:_|$)/i.test(k)
-          &&!/(?:phone|mobile|iban|address|email|^contact_name$)/i.test(k))types[k]=safe(v);
+        for(const k of ['contact_name__legal','contact_type','contact_type__name','person_type','customer_type','is_company','is_individual'])
+          if(k in client)types[k]=safe(client[k]);
         const invoice={};for(const [k,v]of Object.entries(p))if(/invoice|factur/i.test(k))invoice[k]=safe(v);
+        let invoiceView=null;
+        if(input.read_invoice===true&&String(p.invoice_info?.invoice_head__id||'').match(/^\d+$/)){
+          const invoiceId=String(p.invoice_info.invoice_head__id);
+          try{
+            const ir=await fetch('/fas/cashier/invoices/'+invoiceId,{credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+            if(!ir.ok||ir.url.includes('/login'))throw Error('Invoice read unavailable');
+            const html=await ir.text(),d=new DOMParser().parseFromString(html,'text/html');
+            const clean=e=>(e?.textContent||'').replace(/\s+/g,' ').trim().slice(0,400);
+            const tables=[];
+            for(const table of d.querySelectorAll('table')){
+              const headers=[...table.querySelectorAll(':scope > thead th')].map(clean);
+              if(!/cant/i.test(headers.join(' '))||!/denum|articol|produs|descrier|servicii/i.test(headers.join(' ')))continue;
+              tables.push({headers,rows:[...table.querySelectorAll(':scope > tbody > tr')].slice(0,250).map(tr=>[...tr.children].map(cell=>({text:clean(cell),inputs:[...cell.querySelectorAll('input,select')].filter(el=>!/token|contact|client|cnp|cui|phone/i.test(el.name||'')).map(el=>({name:el.name,value:el.value})).slice(0,10)})))});
+            }
+            const fields=[...d.querySelectorAll('input,select')].filter(el=>/(?:invoice|document).*(?:__id|__code|__type|__date|__status)$/.test(el.name||'')&&!/contact|client|cnp|cui|token/i.test(el.name)).map(el=>({name:el.name,value:el.value}));
+            const scripts=[...d.scripts].filter(s=>s.src).map(s=>new URL(s.getAttribute('src'),ir.url).pathname);
+            const inline=[...d.scripts].filter(s=>!s.src).map(s=>s.textContent||'').join('\n');
+            const variables=[...inline.matchAll(/\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)/g)].map(m=>m[1]);
+            const readPaths=[...html.matchAll(/\/(?:fas|special)\/[A-Za-z0-9_/-]*(?:invoice|transaction)[A-Za-z0-9_/-]*/gi)].map(m=>m[0]);
+            const codes=[...new Set((d.body.textContent||'').match(/\bPHALB-\d+\b/g)||[])];
+            invoiceView={id:invoiceId,path:new URL(ir.url).pathname,codes,fields,tables,script_paths:[...new Set(scripts)],inline_variables:[...new Set(variables)],observed_paths:[...new Set(readPaths)]};
+          }catch(e){invoiceView={id:invoiceId,error:'invoice_view_unavailable'};}
+        }
         out.push({id:input.id,code:h.transaction_head__code,vin:input.vin,
           registered_car_vin:String(car.car_body_series||'').trim().toUpperCase(),
           registration:h.car_auto_number,vehicle:[h.car_brand__name||car.car_brand__name,h.car_model__name||car.car_model__name].filter(Boolean).join(' '),
@@ -49,7 +72,7 @@ async def probe(cases):
           parts:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='P').map(r=>({code:r.transaction_row__code,manufacturer:r.transaction_row__manufacturer,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),
           labors:(p.transaction_rows||[]).filter(r=>r.transaction_row__type==='W').map(r=>({code:r.transaction_row__code,name:r.transaction_row__name,quantity:r.transaction_row__qty__line,unit:r.transaction_row__stock__id__uom})),
           source_fields:Object.keys(p),head_fields:Object.keys(h),client_fields:Object.keys(client),client_type_fields:types,
-          children:safe(p.transaction_head_childs||[]),invoice_fields:invoice});
+          children:safe(p.transaction_head_childs||[]),related_documents:safe(p.transaction_head_transactions||[]),invoice_fields:invoice,invoice_view:invoiceView});
       }catch(e){out.push({id:input.id,error:'reference_read_failed'});}}
       return JSON.stringify(out);
     })()'''.replace('__CASES__',json.dumps(cases))

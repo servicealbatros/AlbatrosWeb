@@ -6,13 +6,13 @@ fallback, supplier cart, orders or business offer persistence.
 import asyncio,json
 from collections import defaultdict
 from urllib.parse import urlsplit
-from quote_test_scope import scoped_plan,coverage,intents,clean_code
+from quote_test_scope import scoped_plan,coverage,intents,clean_code,allowed_part
 
 async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     vehicle=identity.get('vehicle') or {};type_id=vehicle.get('autototal_type_id')
     context=identity.get('_vin_context') or {};link=context.get('link') or vehicle.get('url') or ''
     if urlsplit(link).hostname!='www3.eoriginal.ro':return dict(status='identity_unconfirmed',products=[],scope=coverage(query,[],[]))
-    plan=scoped_plan(query,auto._independent_plan(query));requested={i['id'] for i in intents(query)}
+    plan=scoped_plan(query,auto._independent_plan(query));requested={i['id'] for i in intents(query) if i.get('mode')=='requested'}
     # Resolve a previously unspecified timing family only when the VIN-selected
     # technical catalogue exposes one family, never from adviser/invoice codes.
     timing=identity.get('_timing_family')
@@ -71,6 +71,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         allowed_filters={p['requested_item'] for p in plan if 'filtru' in p['requested_item']}
         for i,(group,rows) in enumerate(groups.items()):
             name=group[0]
+            if not allowed_part(name,part_query,plan):continue
             if 'filtru' in name and name not in allowed_filters:continue
             if 'buson' in auto._plain(name) and name not in wanted:continue
             # Keep source variants separate; cap per-family price reads while

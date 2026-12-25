@@ -51,7 +51,16 @@ def plan(query,operations):
     if re.search(r'\bulei si filtru (?:de )?ulei\b',text(normalized_query)) and not any(i['id']=='engine_oil' for i in intents):
         intents.append(dict(id='engine_oil',canonical='schimb ulei motor',matched_alias='ulei + filtru ulei'))
     for intent in intents:
-        candidates=[o for o in operations if tecrmi_row_matches_request(intent,o['description'])]
+        mode=intent.get('mode','requested')
+        if intent['id'] in {'intake_cleaning','oil_cooler_seals','transmission_oil_unknown'}:
+            patterns={'intake_cleaning':r'curat.*(?:admis|colector)|(?:admis|colector).*curat',
+                      'oil_cooler_seals':r'(?:garnitur|etans).*racitor.*ulei|racitor.*ulei.*(?:garnitur|etans)',
+                      'transmission_oil_unknown':r'ulei.*(?:cuti|transmis)'}
+            candidates=[o for o in operations if re.search(patterns[intent['id']],text(o['description']))]
+        else:candidates=[o for o in operations if tecrmi_row_matches_request(intent,o['description'])]
+        if mode!='requested':
+            from tecrmi_technical_catalogue import search
+            candidates=[o for o in search(operations,intent['canonical'].replace('inlocuire','')) if re.search(r'verific|control|diagn',text(o['description']))]
         # A filter is distinct from its flange/housing and from transmission
         # filtration. These source titles occur together in the real tree.
         if intent['id']=='oil_filter':
@@ -66,7 +75,8 @@ def plan(query,operations):
                         and re.search(r'inlocu|demontare.*montare',text(o['description']))
                         and not re.search(r'capac|carcasa|senzor|verific|reglaj',text(o['description']))]
             complete_sets=[o for o in candidates if re.search(r'\bset\s+(?:de\s+)?(?:lant|cure)',text(o['description']))]
-            if complete_sets:candidates=complete_sets
+            families={'chain' if 'lant' in text(o['description']) else 'belt' for o in candidates}
+            if complete_sets and len(families)==1:candidates=complete_sets
         desired=tokens(intent['canonical'])
         exact=[o for o in candidates if tokens(o['description'])==desired]
         if not exact:
@@ -80,15 +90,20 @@ def plan(query,operations):
         # Source identities/variants, rather than a numerical allowance, decide
         # selection. Never choose the largest norm or consult an invoice.
         output.append(dict(intent=intent['id'],request=intent['canonical'],
+            mode=mode,
             status='selected' if selected else 'ambiguous' if candidates else 'not_found',
             reference=selected['reference'] if selected else None,
             candidates=[dict(reference=o['reference'],description=o['description']) for o in candidates]))
+    from quote_scope_manifest import manifest
+    unresolved=manifest(query)['unresolved_clauses']
     if not output:
         from tecrmi_technical_catalogue import search
         candidates=search(operations,query)
         output.append(dict(intent='catalogue_query',request=query,status='selected' if len(candidates)==1 else 'ambiguous' if candidates else 'not_found',
             reference=candidates[0]['reference'] if len(candidates)==1 else None,
             candidates=[dict(reference=o['reference'],description=o['description']) for o in candidates]))
+    elif unresolved:
+        for clause in unresolved:output.append(dict(intent='unresolved_clause',request=clause,status='not_found',reference=None,candidates=[]))
     return output
 
 

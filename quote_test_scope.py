@@ -9,20 +9,41 @@ from tecrmi_technical_catalogue import text
 FILTERS={'oil_filter':'filtru ulei','air_filter':'filtru aer',
          'cabin_filter':'filtru habitaclu','fuel_filter':'filtru combustibil'}
 
+def family(name):
+    p=text(name)
+    for ident,label in FILTERS.items():
+        if text(label) in p:return ident
+    axle='rear' if 'spate' in p else 'front'
+    if 'placut' in p:return 'brake_pads_'+axle
+    if 'disc' in p and 'fran' in p:return 'brake_discs_'+axle
+    if 'etrier' in p:return 'brake_caliper_'+axle
+    if 'pivot' in p:return 'ball_joint_front'
+    if 'cap' in p and 'bara' in p:return 'tie_rod'
+    if 'bielet' in p and 'axial' in p:return 'axial_tie_rod'
+    if 'bielet' in p and ('stabiliz' in p or 'antiruliu' in p):return 'stabilizer_link_front'
+    if 'bascul' in p or 'brat suspensie' in p:return 'lower_arm_front'
+    if 'curea' in p and 'accesor' in p:return 'drive_belt'
+    if 'pompa' in p and 'apa' in p:return 'water_pump'
+    if 'amortizor' in p:return 'shock_'+axle
+    if 'rulment' in p and 'roata' in p:return 'wheel_bearing_'+axle
+    if 'distribut' in p:return 'timing_chain' if 'lant' in p else 'timing_belt' if 'curea' in p else 'timing_unknown'
+    return None
+
+def allowed_part(name,query,plan):
+    requested={i['id'] for i in intents(query) if i.get('mode')=='requested'}
+    f=family(name)
+    if f:return f in requested or (f.startswith('timing_') and 'timing_unknown' in requested)
+    return text(name) in {text(p['requested_item']) for p in plan}
+
 def intents(query):
-    from technician_request_worker_v6_time_parse_fix import detect_operations
-    result=detect_operations(query.replace('+',' si '))
-    plain=text(query)
-    if re.search(r'\bulei (?:si )?filtru (?:de )?ulei\b',plain) and not any(i['id']=='engine_oil' for i in result):
-        result.append(dict(id='engine_oil',canonical='schimb ulei motor'))
-    return result
+    from quote_scope_manifest import manifest
+    return manifest(query)['operations']
 
 def scoped_plan(query,legacy):
     """Keep exact requested filters; add missing primary mechanical families."""
-    requested={i['id'] for i in intents(query)}
+    requested={i['id'] for i in intents(query) if i.get('mode')=='requested'}
     wanted={name for ident,name in FILTERS.items() if ident in requested}
-    rows=[dict(p) for p in legacy if p['requested_item'] not in FILTERS.values()
-          or p['requested_item'] in wanted]
+    rows=[dict(p) for p in legacy if family(p['requested_item']) in requested]
     # A drain plug is a possible associated item, never a mandatory requested
     # component unless explicitly requested or its replacement is source-backed.
     rows=[p for p in rows if 'buson' not in text(p['requested_item']) or re.search(r'buson|surub.*golire',text(query))]
@@ -46,6 +67,13 @@ def scoped_plan(query,legacy):
         'radiator':('radiator răcire','radiator racire',r'RADIATOR.*RACIRE'),
         'ac_compressor':('compresor aer condiționat','compresor aer conditionat',r'COMPRESOR.*(?:AER|CLIMA)'),
         'battery':('baterie','baterie',r'BATERIE|ACUMULATOR'),
+        'oil_cooler_seals':('garnituri răcitor ulei','garnitura radiator ulei',r'GARNITUR.*(?:RADIATOR|RACITOR|ULEI)'),
+        'automatic_transmission_oil':('ulei cutie automată','ulei cutie automata',r'ULEI.*(?:AUTOMAT|ATF)'),
+        'automatic_transmission_service':('kit service cutie automată','set schimb ulei cutie automata',r'(?:SET|KIT).*CUTIE'),
+        'transmission_oil_unknown':('ulei cutie viteze','ulei cutie viteze',r'ULEI.*(?:TRANSMIS|CUTIE)'),
+        'transfer_case_oil':('ulei cutie transfer','ulei cutie transfer',r'ULEI.*TRANSFER'),
+        'differential_oil_front':('ulei diferențial față','ulei diferential',r'ULEI.*(?:DIFERENT|TRANSMIS)'),
+        'differential_oil_rear':('ulei diferențial spate','ulei diferential',r'ULEI.*(?:DIFERENT|TRANSMIS)'),
     }
     # A bare "distributie" must not default to belt; source identification is
     # required before either kit is selected. Both remain missing if unresolved.
@@ -61,12 +89,23 @@ def clean_code(value):
     return re.sub(r'^\s*(?:-\s*)?STOC\s+AD\s+', '',str(value or ''),flags=re.I).strip()
 
 def coverage(query,plan,products):
-    requested={i['id'] for i in intents(query)}
+    from quote_scope_manifest import manifest
+    scope=manifest(query)
+    requested={i['id'] for i in scope['operations'] if i.get('mode')=='requested'}
     present={text(p.get('requested_item')) for p in products}
     missing=[p['requested_item'] for p in plan if text(p['requested_item']) not in present]
     if 'engine_oil' in requested and 'ulei motor' not in present:missing.append('ulei motor')
     if 'timing_unknown' in requested and not any('distribut' in p for p in present):missing.append('distribuție — tip/componente de confirmat')
+    mapped={i for i in requested if i in FILTERS or i in {'engine_oil','timing_unknown','timing_belt','timing_chain','spark_plugs','glow_plugs','clutch','flywheel','alternator','starter','thermostat','radiator','ac_compressor','battery'}}
+    mapped|={'oil_cooler_seals','automatic_transmission_oil','automatic_transmission_service','transmission_oil_unknown','transfer_case_oil','differential_oil_front','differential_oil_rear'}
+    mapped|={family(p['requested_item']) for p in plan if family(p['requested_item'])}
+    unsupported=sorted(requested-mapped)
+    for ident in unsupported:
+        if not any(text(p.get('requested_item'))==text(next(i['canonical'] for i in scope['operations'] if i['id']==ident)) for p in products):
+            missing.append(next(i['canonical'] for i in scope['operations'] if i['id']==ident))
     return dict(requested_operations=sorted(requested),missing_requested_parts=sorted(set(missing)),
+        manifest=scope,unresolved_clauses=scope['unresolved_clauses'],unsupported_part_operations=unsupported,
+        inspection_requires_confirmation=bool(scope['inspection_clauses']),
         scope_recognition='recognized' if requested else 'diagnosis_or_scope_required',
         part_applications_require_review=True,
         automatic_offer_ready=False)

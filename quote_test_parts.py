@@ -113,6 +113,19 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
             from quote_test_oe_catalogue import targets
             oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy',lambda:targets(auto,ws,context,vin,part_query,plan),25,(None,{}))
         candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
+        if oe_only and oe_targets is not None:
+            from quote_test_oe_catalogue import full_targets
+            present={family(p['requested_item']) for p in candidates if p.get('match')==1}
+            missing={family(p['requested_item']) for p in plan}-present
+            fallback=await bounded('vin_oe_original_categories',lambda:full_targets(auto,ws,context,vin,plan,missing),25,[])
+            if fallback:
+                native_navigation['full_category_fallbacks']=[{k:v for k,v in t.items() if k in {'requested_item','full_category_id','native_category_path'}} for t in fallback]
+                extra=await bounded('vin_oe_original_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,700,targets=fallback),100,[])
+                merged={(r['requested_item'],r['manufacturer_ref']):r for r in candidates}
+                for row in extra:
+                    key=(row['requested_item'],row['manufacturer_ref'])
+                    if key not in merged or int(row.get('match') or 0)>int(merged[key].get('match') or 0):merged[key]=row
+                candidates=list(merged.values())
         groups=defaultdict(list);scoped_oe_candidates=[]
         for row in candidates:groups[(row['requested_item'],row.get('position'),row.get('side'))].append(row)
         # Strict scope also applies to the legacy OE target expansion.

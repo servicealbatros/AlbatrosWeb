@@ -35,6 +35,49 @@ RULES={
  'charge_air_hose':(r'furtun|conduct',r'supraaliment|admis',('charge air hose','pressure hose','intercooler hose','furtun supraalimentare','furtun aer'),('oil pipe','coolant')),
 }
 
+FULL_RULES={
+ 'lower_arm_front':(r'tren fata|suspensie fata|brat suspens',('wishbone','control arm','brat suspensie','brat inf','brat sup','bascula'),('bolt','surub','bucsa','bushing')),
+ 'stabilizer_link_front':(r'tren fata|bara stabiliz|antiruliu',('stabilizer link','stabiliser link','anti-roll bar link','bieleta antiruliu','bieleta stabiliz'),('bushing','bucsa','bolt','surub')),
+ 'valve_cover':(r'capac culbut|capac supap|capac chiulas',RULES['valve_cover'][2],RULES['valve_cover'][3]),
+ 'coolant_flange':(r'termostat|circuit racire|racire motor',RULES['coolant_flange'][2],RULES['coolant_flange'][3]),
+ 'gearbox_mount':(r'suport.*cuti|suspendare.*cuti',RULES['gearbox_mount'][2],RULES['gearbox_mount'][3]),
+ 'egr_valve':(r'recircul|antipoluare|depoluare',RULES['egr_valve'][2],RULES['egr_valve'][3]),
+ 'timing_belt':(r'distribut',RULES['timing_belt'][2],RULES['timing_belt'][3]),
+ 'timing_chain':(r'distribut',RULES['timing_chain'][2],RULES['timing_chain'][3]),
+}
+
+async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
+    relevant=[p for p in plan if family(p['requested_item']) in missing and family(p['requested_item']) in FULL_RULES]
+    lx=next(iter((context.get('lx_catalog') or {}).values()),{})
+    if not relevant or not lx.get('catalog') or not lx.get('ssd'):return []
+    payload=dict(t_id='0',c_id=str(lx['catalog']),s_id=str(lx['ssd']),vin=vin)
+    expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-categories',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(payload))
+    raw=await auto._evaluate(ws,call_id,expr,True);tree=json.loads(raw) if isinstance(raw,str) else raw
+    output=[]
+    for item in relevant:
+        ident=family(item['requested_item']);pattern,terms,exclude=FULL_RULES[ident]
+        candidates=[r for r in nodes((tree or {}).get('categs')) if str(r.get('categoryid') or '').isdigit() and re.search(pattern,text(r['name']))]
+        for row in sorted(candidates,key=lambda r:len(r['_path']))[:2]:
+            output.append(dict(requested_item=item['requested_item'],group_id=int(row['categoryid']),full_category_id=str(row['categoryid']),
+                full_category_ssd=row.get('ssd'),native_category_path=row['_path'],terms=terms,exclude=exclude,
+                component_only=ident.startswith('timing_'),front=ident.endswith('_front'),require_position_context=ident.endswith('_front')))
+    return output
+
+async def full_group(auto,ws,payload,target,call_id):
+    """Adapt only the verified native subcat -> image -> repere contract."""
+    p=dict(payload,s_id=target.get('full_category_ssd') or payload['s_id'],g_id=target['full_category_id'])
+    expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-subcat',%s)).data?.result||[]);})()"%(auto._post_helper_js(),json.dumps(p))
+    raw=await auto._evaluate(ws,call_id,expr,True);units=json.loads(raw) if isinstance(raw,str) else raw
+    group=dict(name=target.get('native_category_path'),units=[])
+    for i,unit in enumerate(units[:3] if isinstance(units,list) else []):
+        if not isinstance(unit,dict) or not unit.get('unitid'):continue
+        q=dict(p,s_id=unit.get('ssd') or p['s_id'],u_id=unit['unitid'],repere=True)
+        expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-image',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(q))
+        raw=await auto._evaluate(ws,call_id+i+1,expr,True);image=json.loads(raw) if isinstance(raw,str) else raw
+        details=(image or {}).get('repere')
+        if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),attributes=unit.get('attributes') or [],details=details))
+    return dict(groups=[group])
+
 def select_targets(query,plan,tree,legacy):
     linked=[r for r in nodes(tree.get('categs') or []) if str(r.get('link'))=='1' and str(r.get('quickgroupid') or '').isdigit()]
     result=[];diagnostics=[]

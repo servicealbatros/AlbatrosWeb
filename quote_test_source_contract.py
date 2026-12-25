@@ -16,6 +16,10 @@ async def inspect(source_url=None):
             let s=u.inline;
             if(s===undefined){const r=await fetch(u.href,{credentials:'same-origin',signal:AbortSignal.timeout(15000)});if(!r.ok)continue;s=await r.text();}if(s.length>12000000)continue;
             const matches=[];
+            for(const m of s.matchAll(/\bvinSearch\s*\([^)]*\)\s*\{/g)){
+              if(matches.filter(v=>v.needle==='native_vin_search').length>=3)break;
+              matches.push({needle:'native_vin_search',context:s.slice(m.index,m.index+4000)});
+            }
             for(const needle of ['getProd','getRepairTime','capacitati-umplere','/car/getArticles','car/getArticles','getSubCategs','getArticles','WorkCalc','PartsForWorks','necesarPiese[','allLub','exclusiveWorkPositionsField','get-lcar-categ','get-lcar-groups','get-lcar-details','getModels','getTypes','td.types','rangeIdField','typeIdField','manufacturers','Power','horsepower','car_horsepower']){
               let i=s.indexOf(needle),count=0;
               while(i>=0&&count++<4){matches.push({needle,context:s.slice(Math.max(0,i-350),i+650)});i=s.indexOf(needle,i+needle.length);}

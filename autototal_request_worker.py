@@ -697,21 +697,27 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
     # Several requested parts often share one graphical catalogue group. Read
     # that group once and apply every axle-specific target to the same snapshot;
     # repeated calls were occasionally throttled and produced a partial offer.
-    group_cache: dict[int, dict] = {}
+    group_cache: dict[tuple, dict] = {}
     for index, target in enumerate(_oe_vin_targets(query) if targets is None else targets):
         group_id = int(target["group_id"])
-        if group_id not in group_cache:
+        cache_key=('full' if target.get('full_category_id') else 'quick',group_id)
+        if cache_key not in group_cache:
             payload = {"t_id": "0", "c_id": catalog, "s_id": ssd,
                        "g_id": group_id, "vin": vin}
             expression = "(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-categ',%s)).data?.result||{});})()" % (_post_helper_js(), json.dumps(payload))
             try:
-                raw = await _evaluate(ws, call_id + index, expression, True)
-                group_cache[group_id] = _json_value(raw, {})
+                if target.get('full_category_id'):
+                    from quote_test_oe_catalogue import full_group
+                    import sys
+                    group_cache[cache_key]=await full_group(sys.modules[__name__],ws,payload,target,call_id+index*10)
+                else:
+                    raw = await _evaluate(ws, call_id + index, expression, True)
+                    group_cache[cache_key] = _json_value(raw, {})
             except Exception:
                 # One inaccessible OE diagram must not discard other results
                 # or prevent the independent TecDoc/oil search.
-                group_cache[group_id] = {}
-        result = group_cache[group_id]
+                group_cache[cache_key] = {}
+        result = group_cache[cache_key]
         for group in result.get("groups") or []:
             for unit in group.get("units") or []:
                 unit_note = " ".join(str(x.get("value") or "") for x in unit.get("attributes") or [])
@@ -814,6 +820,17 @@ def _rank_standard_models(models: list[dict], wanted_model: str) -> list[dict]:
     return sorted(models, key=rank)
 
 
+def _vin_body_models(models,wanted):
+    """Keep the decoded body when scanning VIN-declared model generations."""
+    label=_plain(wanted)
+    body=bool(re.search(r'\b(?:variant|avant|touring|break|estate|kombi)\b',label))
+    ranked=_rank_standard_models(models,wanted)
+    if body:
+        same=[m for m in ranked if re.search(r'\b(?:variant|avant|touring|break|estate|kombi)\b',_plain(m.get('rangeNameField')))]
+        if same:return same
+    return ranked
+
+
 async def _standard_vin_types(ws, identification: dict, wanted_model: str,
                               call_id: int = 50) -> list[dict]:
     """Complete a VIN decode through AutoTotal's standard catalogue.
@@ -839,24 +856,31 @@ async def _standard_vin_types(ws, identification: dict, wanted_model: str,
       const select=[...document.querySelectorAll('select')]
         .find(node=>[...node.options].some(option=>option.value===modelId));
       if(!select)return false;
-      const previousTypes=JSON.stringify(window.td?.types||[]);
+      // The visible standard catalogue uses the reactive tecCarData.types.
+      // window.td is a boot-time snapshot and does not change with the model.
+      const components=[...new Set([...document.querySelectorAll('*')].map(n=>n.__vue__).filter(Boolean))];
+      const owner=components.find(v=>typeof v.vinSearch==='function' &&
+        Array.isArray(v.tecCarData?.models) && v.tecCarData.models.some(m=>String(m.rangeIdField)===modelId));
+      const read=()=>owner?.tecCarData?.types||window.td?.types||[];
+      const previousTypes=JSON.stringify(read());
       const changed=select.value!==modelId;
+      window.__albatrosTypeRead={owner,modelId,changed};
       select.value=modelId;
       select.dispatchEvent(new Event('input',{bubbles:true}));
       select.dispatchEvent(new Event('change',{bubbles:true}));
-      return {changed,previousTypes};
+      return {changed,previousTypes,reactive:!!owner};
     })()""" % json.dumps(model_id)
     selection_state = await _evaluate(ws, call_id + 1, selection, True)
     if not selection_state:
         return []
     fresh_types = ''
     if isinstance(selection_state, dict) and selection_state.get('changed'):
-        fresh_types = ' && JSON.stringify(window.td.types) !== ' + json.dumps(selection_state['previousTypes'])
+        fresh_types = ' && JSON.stringify(types) !== ' + json.dumps(selection_state['previousTypes'])
     try:
         raw = await _wait_value(
             ws,
-            "window.td && Array.isArray(window.td.types) && window.td.types.length " + fresh_types +
-            "? JSON.stringify(window.td.types) : ''",
+            "(()=>{const probe=window.__albatrosTypeRead;const types=probe?.owner?.tecCarData?.types||(!probe?.changed?window.td?.types:null);return Array.isArray(types) && types.length " + fresh_types +
+            "? JSON.stringify(types) : '';})()",
             15,
         )
         return _json_value(raw, [])
@@ -1941,6 +1965,17 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                 )
                 if refreshed.get("link"):
                     identification = refreshed
+            if identification_only and not types:
+                model_rows=(identification.get('td_catalog') or {}).get('models') or []
+                wanted=str(vehicle_hints.get('model') or vehicle.get('model') or lx_name)
+                ranked=_vin_body_models(model_rows,wanted)
+                first=(_rank_standard_models(model_rows,wanted) or [{}])[0].get('rangeIdField')
+                collected={}
+                for j,model_row in enumerate([m for m in ranked if m.get('rangeIdField')!=first][:2]):
+                    source={**identification,'td_catalog':{**(identification.get('td_catalog') or {}),'models':[model_row]}}
+                    for row in await _standard_vin_types(ws,source,wanted,110+j*20):
+                        if row.get('typeIdField'):collected[str(row['typeIdField'])]=row
+                types=list(collected.values())
             power_resolution = {"status": "not_needed"}
             if types and vehicle.get("engine_or_variant") and vehicle.get("power_kw") in (None, ""):
                 power_resolution = _resolve_unique_power_from_types(
@@ -1996,6 +2031,26 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                                                  vehicle.get("power_kw"),displacement_cc=vehicle.get('displacement_cc'),
                                                  gearbox=vehicle.get('gearbox') or '',fuel=vehicle.get('fuel') or '',
                                                  engine_candidates=vehicle.get('dsm_engine_candidates'))
+            if identification_only and not selected_type:
+                # The first model may be an older generation retained in DSM.
+                # Try only other models returned by THIS VIN decode, retaining
+                # native body constraints and all distinct type alternatives.
+                model_rows=(identification.get('td_catalog') or {}).get('models') or []
+                wanted=str(vehicle_hints.get('model') or vehicle.get('model') or lx_name)
+                ranked=_vin_body_models(model_rows,wanted)
+                first=(_rank_standard_models(model_rows,wanted) or [{}])[0].get('rangeIdField')
+                native_types={str(r.get('typeIdField')):r for r in types if r.get('typeIdField')}
+                for j,model_row in enumerate([m for m in ranked if m.get('rangeIdField')!=first][:3]):
+                    source={**identification,'td_catalog':{**(identification.get('td_catalog') or {}),'models':[model_row]}}
+                    candidates=await _standard_vin_types(ws,source,wanted,130+j*20)
+                    for row in candidates:
+                        if row.get('typeIdField'):native_types[str(row['typeIdField'])]=row
+                types=list(native_types.values())
+                selected_type=_select_vehicle_type(types,selection_name,vehicle.get('engine_or_variant') or '',
+                    vehicle.get('drivetrain') or '',vehicle.get('year'),vehicle.get('power_kw'),
+                    displacement_cc=vehicle.get('displacement_cc'),gearbox=vehicle.get('gearbox') or '',
+                    fuel=vehicle.get('fuel') or '',engine_candidates=vehicle.get('dsm_engine_candidates'))
+                vehicle['native_model_scan_count']=min(4,len(ranked))
             if not selected_type or (identification_only and not selected_type.get('typeIdField')):
                 if identification_only:
                     save(output, {**base, 'status':'needs_vehicle_data', 'vehicle':vehicle,

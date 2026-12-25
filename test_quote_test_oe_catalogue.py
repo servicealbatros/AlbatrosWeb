@@ -1,7 +1,9 @@
-import unittest
-from quote_test_oe_catalogue import select_targets
+import unittest,json
+from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from quote_test_oe_catalogue import select_targets,full_group
 from quote_test_scope import scoped_plan
-from autototal_request_worker import _select_vehicle_type,_decoded_drivetrain
+from autototal_request_worker import _select_vehicle_type,_decoded_drivetrain,_vin_body_models
 from quote_test_labour import select_variant
 from quote_test_worker import allowed
 
@@ -34,6 +36,11 @@ class LinkedOeTests(unittest.TestCase):
         chosen=_select_vehicle_type(rows,'S-MAX','T7CI','4x2',2015,110,displacement_cc=1997,gearbox='MPS6 Automatic')
         self.assertEqual(chosen['typeIdField'],1)
 
+    def test_scanning_generations_stays_in_the_vin_declared_body(self):
+        rows=[dict(rangeIdField=i,rangeNameField=n) for i,n in enumerate(['PASSAT B7','PASSAT B7 Variant','PASSAT B8','PASSAT B8 Variant'])]
+        found=_vin_body_models(rows,'PASSAT Variant (old chassis)')
+        self.assertEqual({r['rangeNameField'] for r in found},{'PASSAT B7 Variant','PASSAT B8 Variant'})
+
     def test_single_native_type_cannot_override_contradictory_facts(self):
         row=vehicle(1,'2.0',**{'-4':'ABCD','5':110,'6':1997,'3':'201001','4':'201412'})
         for kwargs in (dict(year=2016),dict(power_kw=150),dict(displacement_cc=1598),dict(engine='XYZW')):
@@ -53,3 +60,13 @@ class LinkedOeTests(unittest.TestCase):
             self.assertTrue(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
         for endpoint in ('get-lcar-reset','save','order','add-cart'):
             self.assertFalse(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
+
+class OriginalCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_image_parts_keep_source_match_without_inventing_applicability(self):
+        parts=[dict(oem='OE-1',name='BRAT INF',match=0,attributes=None),dict(oem='OE-2',name='BRAT INF',match=1,attributes=[])]
+        auto=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=[json.dumps([dict(unitid='UNIT',name='Tren față')]),json.dumps(dict(repere=parts,coord=[]))]))
+        value=await full_group(auto,None,dict(s_id='PRIVATE_CONTEXT',t_id='0'),dict(full_category_id='12',native_category_path='Tren față'),100)
+        self.assertEqual(value['groups'][0]['units'][0]['details'],parts)
+        self.assertEqual(auto._evaluate.await_count,2)
+        self.assertIn('get-lcar-subcat',auto._evaluate.await_args_list[0].args[2])
+        self.assertIn('get-lcar-image',auto._evaluate.await_args_list[1].args[2])

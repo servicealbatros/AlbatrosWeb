@@ -234,7 +234,7 @@ async def execute(root):
             auto.ensure_autototal_responsive=responsive
             # The imported worker sees only this private directory via env vars.
             checkpoint('vehicle_identification')
-            try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],identity_file,hints_path=hints,identification_only=True),timeout=90)
+            try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],identity_file,hints_path=hints,identification_only=True),timeout=150)
             except asyncio.TimeoutError:result['identity_status']='read_timeout'
             payload=json.loads(identity_file.read_text(encoding='utf-8')) if identity_file.exists() else {'vin':data['vin']}
             result['identity_status']=payload.get('status')

@@ -850,8 +850,35 @@ def _catalogue_choice(rows,wanted):
 
 
 def _find_category(categs: list[dict], wanted: str) -> tuple[str, str] | None:
-    return _catalogue_choice([((str(p.get('i') or ''),str(c.get('i') or '')),c.get('t') or '')
-        for p in categs or [] for c in p.get('c') or []],wanted)
+    rows=[];roots={}
+    def walk(nodes,root):
+        for node in nodes or []:
+            if not isinstance(node,dict):continue
+            ident=str(node.get('i') or '')
+            if ident:
+                rows.append((ident,node.get('t') or ''))
+                roots.setdefault(ident,root)
+            walk(node.get('c') or [],root)
+    for parent in categs or []:
+        if not isinstance(parent,dict):continue
+        root=str(parent.get('i') or '')
+        walk(parent.get('c') or [],root)
+    found=_catalogue_choice(rows,wanted)
+    return (roots[found],found) if found else None
+
+
+def _primary_component_title(requested,title):
+    """An accessory mentioning the component is not that primary component."""
+    wanted=_plain(requested);label=_plain(title)
+    if 'placut' in wanted and 'senzor' not in wanted:
+        primary=re.search(r'placut',label)
+        accessory=re.search(r'senzor|indicator|contact|(?:set|kit)\s+(?:de\s+)?montaj',label)
+        if primary and accessory and accessory.start()<primary.start():return False
+    if 'disc' in wanted and 'fran' in wanted:
+        primary=re.search(r'disc',label)
+        accessory=re.search(r'aparatoare|protector|surub|butuc|senzor|(?:set|kit)\s+(?:de\s+)?montaj',label)
+        if primary and accessory and accessory.start()<primary.start():return False
+    return True
 
 
 def _history_search_candidates(vehicle_context: dict, query: str) -> list[dict]:
@@ -1252,6 +1279,8 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
             unique={(article_key(r['code']),article_key(r['brand'])) for r in native}
             if len(unique)==1:brand=native[-1]['brand']
         if not brand or not kind.search(re.sub(r'\bde\b',' ',_plain(upper)).upper()):
+            continue
+        if identification_only and not _primary_component_title(item['requested_item'],head):
             continue
         price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", _plain(card.get("text") or ""), re.I)
         if not price_match and not identification_only:

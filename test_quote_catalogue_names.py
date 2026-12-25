@@ -1,7 +1,19 @@
 import unittest
-from autototal_request_worker import _find_category,_catalogue_choice,_catalogue_name
+from autototal_request_worker import _find_category,_catalogue_choice,_catalogue_name,_primary_component_title
 
 class CatalogueNames(unittest.TestCase):
+    def test_nested_brake_components_are_not_lost_to_a_shallower_wear_sensor(self):
+        tree=[dict(i='brakes',c=[dict(i='wear',t='Indicator de uzura placute frana'),dict(i='disc-brake',t='Frana disc',c=[dict(i='discs',t='Disc frana'),dict(i='pads',t='Set placute frana')])])]
+        self.assertEqual(_find_category(tree,'disc frana'),('brakes','discs'))
+        self.assertEqual(_find_category(tree,'placute frana'),('brakes','pads'))
+        tree.append(dict(i='duplicate-parent',c=[dict(i='pads',t='Set placute frana')]))
+        self.assertEqual(_find_category(tree,'placute frana'),('brakes','pads'))
+
+    def test_primary_pad_or_disc_is_distinct_from_its_named_accessory(self):
+        self.assertFalse(_primary_component_title('plăcuțe frână față','TEXTAR X | SENZOR UZURA PLACUTE FRANA'))
+        self.assertTrue(_primary_component_title('plăcuțe frână față','TEXTAR Y | SET PLACUTE FRANA CU SENZOR'))
+        self.assertFalse(_primary_component_title('discuri frână față','SURUB DISC FRANA'))
+        self.assertTrue(_primary_component_title('discuri frână față','DISC FRANA VENTILAT'))
     def test_accents_and_romanian_connectors_do_not_erase_components(self):
         tree=[dict(i='brakes',c=[dict(i='discs',t='Disc de frână')])]
         self.assertEqual(_find_category(tree,'disc frana'),('brakes','discs'))

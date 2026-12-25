@@ -118,6 +118,23 @@ def install(app,data_root,require_master):
     def detail(case_id:str,request:Request):
         access(request);return handle(lab.public_case,db,case_id)
 
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/progress')
+    def progress(case_id:str,request:Request):
+        access(request);handle(lab.read_case,db,case_id)
+        run=handle(lab.latest_run,db,case_id)
+        if not run:return {'state':'pending'}
+        # A run ID comes exclusively from our database, never a caller path.
+        folder=root/'runs'/run['id'];value={};catalogue={}
+        for filename,destination in [('result.json',value),('catalogue.json',catalogue)]:
+            try:destination.update(json.loads((folder/filename).read_text(encoding='utf-8')))
+            except (OSError,ValueError):pass
+        from quote_test_worker import failure_category
+        shown={k:value.get(k) for k in ('stage','status','exception_type','locations','blocked_read_count','blocked_paths','catalogue_error_category')}
+        shown.update(state=run['state'],catalogue_status=catalogue.get('status'),
+                     products_captured=len(catalogue.get('products') or []),operations_captured=len(value.get('operations') or []))
+        if catalogue.get('status')=='error':shown['catalogue_error_category']=failure_category(catalogue.get('message'))
+        return JSONResponse(shown,headers={'Cache-Control':'no-store'})
+
     @app.post('/api/dashboard/master/quote-tests/cases/{case_id}/read-advisor')
     async def read_advisor(case_id:str,request:Request):
         access(request,True)

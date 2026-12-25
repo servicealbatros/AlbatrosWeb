@@ -54,6 +54,19 @@ class RouteTests(TestCase):
     def test_unknown_reference_document_and_revision_conflict_are_explicit(self):
         response=self.client.get('/api/dashboard/master/quote-tests/cases/missing',headers=self.auth)
         self.assertEqual(response.status_code,409)
+
+    def test_progress_exposes_only_lab_stage_and_sanitized_error_category(self):
+        batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
+        run,_=lab.begin_run(self.db,ident);lab.activate_run(self.db,run)
+        folder=self.root/'quote_test_lab'/'runs'/run;folder.mkdir(parents=True)
+        (folder/'result.json').write_text(json.dumps(dict(stage='parts_catalogue',vin=fixture()['vin'],secret='PRIVATE')))
+        (folder/'catalogue.json').write_text(json.dumps(dict(status='error',message='401 PRIVATE TOKEN',vin=fixture()['vin'],products=[])))
+        url='/api/dashboard/master/quote-tests/cases/'+ident+'/progress'
+        self.assertEqual(self.client.get(url).status_code,403)
+        response=self.client.get(url,headers=self.auth)
+        self.assertNotIn('PRIVATE',response.text);self.assertNotIn(fixture()['vin'],response.text)
+        self.assertEqual(response.json()['catalogue_error_category'],'authentication_required')
+        self.assertEqual(response.json()['stage'],'parts_catalogue')
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
         response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident,json={'data':fixture(),'revision':9},headers=self.mutate)
         self.assertEqual(response.status_code,409)

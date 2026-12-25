@@ -1,8 +1,9 @@
 # Laborator separat pentru comparația ofertării
 
-Implementat local pe ramura `codex/tecrmi-technical-catalogue`. **Nu este încă
-publicat în Render.** Pagina pregătită este `/acuratete/teste`, cu acces master,
-și are legătură din pagina existentă de acuratețe.
+Publicat în workerul Render de test, din ramura `codex/render-robot-linux`.
+Pagina este `/acuratete/teste`, cu acces master, și are legătură din pagina
+existentă de acuratețe. Datele și rezultatele laboratorului sunt separate de
+cererile și programările operaționale.
 
 ## Funcții disponibile
 
@@ -58,18 +59,21 @@ nu poate introduce în acest pas codul din factura consilierului.
 - „Citește oferta din DSM” folosește un ID exact de deviz și confirmă VIN-ul,
   codul documentului și legătura explicită cu oferta inițială. Dacă legătura
   nu este univocă, se păstrează starea de verificat.
-- **Citirea automată a pozițiilor facturii fiscale nu este încă implementată.**
-  Factura se introduce în formularul separat, cu număr, ID, sursă, poziții și
-  confirmarea verificării. Statutul „billed” al devizului nu înlocuiește factura.
-  Nu se confundă ID-urile facturilor cu cele ale tranzacțiilor DSM.
-- Clasificarea PF/PJ nu este disponibilă în oglinda istorică folosită. Este
-  confirmată explicit, cu dovadă, înaintea includerii la comparații integral
-  eligibile. Citirile native de factură și clasificare pot fi extinse numai
-  după verificarea contractelor reale ale DSM.
-- Workerul de laborator și filtrul său de rețea **nu sunt încă validate live
-  în Render**. Este posibil ca o citire legitimă suplimentară să necesite
-  verificare și includere în listă. Un astfel de blocaj nu este prezentat ca
-  rezultat corect sau ca ofertă completă.
+- Sonda protejată `reference-probe` citește documentele exacte în sesiunile
+  existente. Confirmă relația ofertă → deviz facturat → factură fiscală prin
+  identificatorii nativi. Factura este în spațiul `/fas/cashier/invoices/`,
+  distinct de tranzacții; statutul „billed” al devizului nu o înlocuiește.
+  Tabelul fiscal furnizează codul, producătorul, cantitatea și unitatea; orele
+  se preiau numai din pozițiile de manoperă cu unitate explicită orară.
+- PF/PJ se verifică prin discriminatorul nativ `individual`/`legal`.
+  Nu se exportă numele, telefonul sau identificatorii fiscali ai clientului.
+- Pentru lotul real inițial s-au sigilat 20 de intrări și cele două seturi de
+  referințe înainte de lansarea robotului. Verificarea documentelor de
+  referință nu înseamnă că ofertarea robotului a reușit.
+- Rulările live păstrează etapa și clasa erorii, fără textul privat al
+  excepțiilor. Piesele capturate rămân salvate dacă citirea orelor eșuează.
+  Citirile suplimentare se validează înainte de extinderea listei de rețea;
+  blocajele nu sunt prezentate ca oferte corecte sau complete.
 - O validare umană a variantelor este etichetată în detaliu și în export.
   Nu este raportată ca identificare integral automată sau ca procent de
   precizie demonstrat pe 20 de cazuri.

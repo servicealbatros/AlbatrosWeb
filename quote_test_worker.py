@@ -28,6 +28,26 @@ def allowed(method,url,resource_type=''):
     return resource_type in {'script','stylesheet','image','font','document'} or parsed.path in READ_POSTS or parsed.path=='/'
 
 
+def part_candidates(products):
+    """Normalize the existing supplier contract without inventing quantities."""
+    return [dict(part_code=p.get('part_code') or p.get('manufacturer_ref'),
+                 brand=p.get('brand'),title=p.get('title') or p.get('description'),
+                 name=p.get('name') or p.get('description'),requested_item=p.get('requested_item'),
+                 quantity=p.get('quantity'),unit=p.get('unit'),
+                 vin_exact_oe_cross_reference=p.get('vin_exact_oe_cross_reference'),
+                 oe_code=p.get('oe_code')) for p in products]
+
+
+def failure_category(message):
+    value=str(message).casefold()
+    if any(w in value for w in ('401','403','login','autentific')):return 'authentication_required'
+    if 'mentenan' in value:return 'provider_maintenance'
+    if any(w in value for w in ('err_failed','failed to fetch','networkerror')):return 'network_read_failed'
+    if '35 secunde' in value:return 'browser_read_timeout'
+    if 'nu a identificat vin' in value:return 'vin_not_identified'
+    return 'unclassified_catalogue_error'
+
+
 async def execute(root):
     from playwright.async_api import async_playwright
     import autototal_request_worker as auto
@@ -85,14 +105,14 @@ async def execute(root):
             await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=240)
             payload=json.loads(output.read_text(encoding='utf-8'))
             result['catalogue_status']=payload.get('status')
+            if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
             identity=(payload.get('vehicle') or {}).get('autototal_type_id')
             if payload.get('vin')!=data['vin'] or not identity:
                 result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
             else:
                 result['source_evidence']['vehicle_identity_verified']=True
                 # Alternatives stay candidates. Unknown quantity/unit is not 1 pc.
-                result['part_candidates']=[{k:p.get(k) for k in ('part_code','brand','title','name','requested_item','quantity','unit','vin_exact_oe_cross_reference','oe_code')}
-                                           for p in payload.get('products') or []]
+                result['part_candidates']=part_candidates(payload.get('products') or [])
                 checkpoint('technical_catalogue')
                 technical=await asyncio.wait_for(read_technical(1,output,data['vin'],query=data['query']),timeout=45)
                 if not technical.get('operations'):
@@ -112,6 +132,9 @@ async def execute(root):
             checkpoint('completed')
         finally:
             result['blocked_read_count']=len(blocked) if 'blocked' in locals() else 0
+            # Only endpoint patterns, without URL queries, credentials or VINs.
+            result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:car|search)/(?:[A-Za-z-]+/){0,3}[A-Za-z-]+',path)
+                                                       else '[other_resource]') for method,path in blocked}) if 'blocked' in locals() else []
             (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
             await isolated.close()
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
@@ -127,6 +150,13 @@ def main():
         # Exception messages may contain identifiers/session data: expose only
         # the class and code locations, with no arguments, locals or source.
         result=json.loads((root/'result.json').read_text(encoding='utf-8')) if (root/'result.json').exists() else {}
+        catalogue=root/'catalogue.json'
+        if catalogue.exists():
+            captured=json.loads(catalogue.read_text(encoding='utf-8'))
+            if captured.get('vin')==data['vin']:
+                result['catalogue_status']=captured.get('status')
+                result['part_candidates']=part_candidates(captured.get('products') or [])
+                result['catalogue_error_category']=failure_category(captured.get('message')) if captured.get('status')=='error' else None
         result.update(status='error',vin=data['vin'],history_reuse=False,
             error='catalogue_read_failed',exception_type=type(exc).__name__,
             locations=[dict(file=Path(f.filename).name,line=f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-5:]],

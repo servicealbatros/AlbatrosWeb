@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
     '/car/get-lcar-groups','/car/getArticles','/search/getArticles',
+    '/getPrices','/getLinks',
     '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
     '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd'})
 
@@ -35,6 +36,9 @@ def part_candidates(products):
                  brand=p.get('brand'),title=p.get('title') or p.get('description'),
                  name=p.get('name') or p.get('description'),requested_item=p.get('requested_item'),
                  quantity=p.get('quantity'),unit=p.get('unit'),
+                 position=p.get('position'),side=p.get('side'),
+                 requires_human_review=p.get('requires_human_review'),
+                 pack_liters=p.get('pack_liters'),technical_liters=p.get('technical_liters'),
                  vin_exact_oe_cross_reference=p.get('vin_exact_oe_cross_reference'),
                  oe_code=p.get('oe_code')) for p in products]
 
@@ -52,6 +56,8 @@ def failure_category(message):
 def response_schema(value,depth=0):
     """Contract diagnostics contain field names/types, never response values."""
     if depth>3:return type(value).__name__
+    if isinstance(value,dict) and value and all(str(k).startswith('a_') for k in value):
+        return {'map_count':len(value),'item':response_schema(next(iter(value.values())),depth)}
     if isinstance(value,dict):return {k:response_schema(v,depth+1) for k,v in list(value.items())[:35]
                                     if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,40}',str(k))}
     if isinstance(value,list):return {'count':len(value),'item':response_schema(value[0],depth+1) if value else None}
@@ -166,6 +172,9 @@ async def execute(root):
                 result.setdefault('parts_status',payload.get('status'))
                 if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
                 result['part_candidates']=part_candidates(payload.get('products') or [])
+                from quote_test_planner import propose_parts
+                result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
+                result['proposal_policy']='independent_test_proposal_not_validated_for_sending'
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')

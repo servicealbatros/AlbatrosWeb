@@ -11,7 +11,7 @@ import quote_test_worker as worker
 
 class WorkerFailureTests(TestCase):
     def test_catalogue_article_reads_are_allowed_but_orders_remain_blocked(self):
-        for path in ('/car/get-lcar-groups','/car/getArticles','/search/getArticles'):
+        for path in ('/car/get-lcar-groups','/car/getArticles','/search/getArticles','/getPrices','/getLinks'):
             self.assertTrue(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))
         for path in ('/cart/add','/order/save','/search/send','/car/delete'):
             self.assertFalse(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))

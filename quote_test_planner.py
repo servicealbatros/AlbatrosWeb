@@ -12,6 +12,34 @@ def tokens(value):
             if w not in {'de','din','pentru','si','la','cu','a','al','ale'}}
 
 
+def propose_parts(candidates,query):
+    """Freeze one independent proposal, distinct from validated billable parts.
+
+    A proposed/default quantity or unknown UOM is explicitly unverified. No
+    historical code, price, invoice or advisor document participates in ranking.
+    """
+    groups={}
+    for index,p in enumerate(candidates):
+        if not p.get('part_code') or not p.get('brand'):continue
+        group=(p.get('requested_item') or p.get('name'),p.get('position'),p.get('side'))
+        groups.setdefault(group,[]).append((index,p))
+    proposed=[]
+    for group,options in groups.items():
+        item=text(group[0]);preferences=('MANN-FILTER','BOSCH','MAHLE','HENGST','PURFLUX','OE') if 'filtr' in item else ('TRW','DELPHI','LEMFORDER','OE') if any(w in item for w in ('bara','bielet','brat','pivot')) else ('OE','CONTITECH','DAYCO','INA','SKF','SACHS','LUK')
+        def rank(option):
+            _,p=option;brand=str(p['brand']).upper()
+            return (bool(p.get('requires_human_review')),not bool(p.get('vin_exact_oe_cross_reference')),
+                    preferences.index(brand) if brand in preferences else len(preferences),str(p['part_code']))
+        index,p=min(options,key=rank)
+        proposed.append(dict(candidate_index=index,code=p['part_code'],manufacturer=p['brand'],
+            name=p.get('requested_item') or p.get('name'),quantity=p.get('quantity'),unit=p.get('unit'),
+            quantity_confirmed=False,unit_confirmed=bool(p.get('unit')),
+            oe_code=p.get('oe_code'),vin_cross_reference=bool(p.get('vin_exact_oe_cross_reference')),
+            application_review_required=bool(p.get('requires_human_review')) or not bool(p.get('vin_exact_oe_cross_reference')),
+            selection_basis='VIN/OE evidence, then predefined brand preference; no historical reference'))
+    return proposed
+
+
 def plan(query,operations):
     from technician_request_worker_v6_time_parse_fix import detect_operations,tecrmi_row_matches_request
     output=[]

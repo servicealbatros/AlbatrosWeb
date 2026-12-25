@@ -755,7 +755,14 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                     name_norm = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode("ascii")
                     detail_values = " ".join(str(x.get("value") or "") for x in detail.get("attributes") or [])
                     detail_norm = unicodedata.normalize("NFKD", detail_values.casefold()).encode("ascii", "ignore").decode("ascii")
-                    name_matches = any(term in name_norm for term in target['terms'])
+                    # The native OE catalogues vary punctuation (EGR-valve,
+                    # oil-filter, profile-gasket). Match component words rather
+                    # than treating a hyphen as a different physical part.
+                    def component_words(value):
+                        value=unicodedata.normalize('NFKD',str(value).casefold()).encode('ascii','ignore').decode('ascii')
+                        return ' '.join(re.sub(r'[^a-z0-9]+',' ',value).split())
+                    name_words=component_words(name_norm)
+                    name_matches = any(component_words(term) in name_words for term in target['terms'] if component_words(term))
                     if (_revision_product_kind(target['requested_item']) == 'oil_drain_plug'
                             and re.match(r'^screw plug(?:\b|,)', name_norm)
                             and re.search(r'\boil (?:pan|sump)\b', unit_norm)):
@@ -765,7 +772,7 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                     # with", not the identity of the main OE component.
                     main_description=re.split(r'\b(?:with|incl(?:uding|udes|uded)?|contain(?:s|ing)?|contine|inclusiv|include|cu)\b',name_norm,maxsplit=1)[0]
                     if (not code or not name_matches
-                            or any(term in main_description for term in target.get("exclude", ()) )):
+                            or any(component_words(term) in component_words(main_description) for term in target.get("exclude", ()) if component_words(term))):
                         continue
                     if "nu pentru acest model" in (name_norm + " " + detail_norm):
                         continue

@@ -51,6 +51,15 @@ class Demands(unittest.TestCase):
         self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
 
 class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_native_hyphen_does_not_hide_the_egr_valve(self):
+        value=dict(groups=[dict(units=[dict(details=[dict(oem='EGR',name='EGR-valve',match=1),
+            dict(oem='COOLER',name='exhaust cooler',match=1),dict(oem='SEAL',name='Gasket, EGR-valve',match=1)])])])
+        target=dict(requested_item='supapa recirculare gaze',group_id=1,terms=('egr valve',),exclude=('gasket',))
+        with patch.object(auto,'_evaluate',AsyncMock(return_value=json.dumps(value))):
+            rows=await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),
+                'SYNTHETIC','EGR',100,targets=[target])
+        self.assertEqual([r['manufacturer_ref'] for r in rows],['EGR'])
+
     async def test_complete_thermostat_with_sensor_is_not_confused_with_a_separate_sensor(self):
         details=[dict(oem='ASSEMBLY',name='Carcasa - termostat, Conține senzor temperatură lichid de răcire',match=1),
                  dict(oem='SENSOR',name='Senzor temperatura termostat',match=1),

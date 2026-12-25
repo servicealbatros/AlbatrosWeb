@@ -96,6 +96,17 @@ class LinkedOeTests(unittest.TestCase):
             self.assertFalse(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
 
 class OriginalCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_rear_pads_use_only_scoped_english_original_categories(self):
+        from quote_test_oe_catalogue import full_targets
+        tree=dict(categs=[dict(name='Brakes',childs=[dict(name='Front brake / brake disc',categoryid='1'),
+            dict(name='Rear brake / brake pad / wear sensor',categoryid='2')])])
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value=json.dumps(tree)))
+        query='placute fata spate';plan=scoped_plan(query,[])
+        rows=await full_targets(native,None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),
+            'SYNTHETIC',plan,{'brake_pads_rear'})
+        self.assertEqual([r['full_category_id'] for r in rows],['2'])
+        self.assertTrue(rows[0]['rear']);self.assertTrue(rows[0]['require_position_context'])
+
     async def test_vin_model_types_use_the_verified_native_vin_contract(self):
         from unittest.mock import patch
         import autototal_request_worker as auto

@@ -48,15 +48,17 @@ def positive_timing_family(candidates):
     return next(iter(found)).split('_',1)[1] if len(found)==1 else None
 
 FULL_RULES={
+ 'brake_pads_front':(r'front.*brake|fran.*fata',RULES['brake_pads_front'][2],RULES['brake_pads_front'][3]),
+ 'brake_pads_rear':(r'rear.*brake|fran.*spate',RULES['brake_pads_rear'][2],RULES['brake_pads_rear'][3]),
  'thermostat':(r'termostat|circuit racire|racire motor',RULES['thermostat'][2],RULES['thermostat'][3]),
  'lower_arm_front':(r'tren fata|suspensie fata|brat suspens',('wishbone','control arm','brat suspensie','brat inf','brat sup','bascula'),('bolt','surub','bucsa','bushing')),
  'stabilizer_link_front':(r'tren fata|bara stabiliz|antiruliu',('stabilizer link','stabiliser link','anti-roll bar link','bieleta antiruliu','bieleta stabiliz'),('bushing','bucsa','bolt','surub')),
- 'valve_cover':(r'capac culbut|capac supap|capac chiulas',RULES['valve_cover'][2],RULES['valve_cover'][3]),
- 'coolant_flange':(r'termostat|circuit racire|racire motor',RULES['coolant_flange'][2],RULES['coolant_flange'][3]),
- 'gearbox_mount':(r'suport.*cuti|suspendare.*cuti',RULES['gearbox_mount'][2],RULES['gearbox_mount'][3]),
+ 'valve_cover':(r'capac culbut|capac supap|capac chiulas|cylinder head|valve cover|rocker.*cover',RULES['valve_cover'][2],RULES['valve_cover'][3]),
+ 'coolant_flange':(r'termostat|circuit racire|racire motor|engine cooling|cooling system coolant hoses',RULES['coolant_flange'][2],RULES['coolant_flange'][3]),
+ 'gearbox_mount':(r'suport.*cuti|suspendare.*cuti|gearbox suspension|transmission.*(?:suspension|mounting)',RULES['gearbox_mount'][2],RULES['gearbox_mount'][3]),
  'egr_valve':(r'recircul|antipoluare|depoluare',RULES['egr_valve'][2],RULES['egr_valve'][3]),
- 'timing_belt':(r'distribut',RULES['timing_belt'][2],RULES['timing_belt'][3]),
- 'timing_chain':(r'distribut',RULES['timing_chain'][2],RULES['timing_chain'][3]),
+ 'timing_belt':(r'distribut|valve train|timing belt',RULES['timing_belt'][2],RULES['timing_belt'][3]),
+ 'timing_chain':(r'distribut|valve train|timing chain',RULES['timing_chain'][2],RULES['timing_chain'][3]),
 }
 
 async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
@@ -74,7 +76,8 @@ async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
         for row in ordered[:8]:
             output.append(dict(requested_item=item['requested_item'],group_id=int(row['categoryid']),full_category_id=str(row['categoryid']),
                 full_category_ssd=row.get('ssd'),native_category_path=row['_path'],terms=terms,exclude=exclude,
-                component_only=ident.startswith('timing_'),front=ident.endswith('_front'),require_position_context=ident.endswith('_front'),
+                component_only=ident.startswith('timing_'),front=ident.endswith('_front'),rear=ident.endswith('_rear'),
+                require_position_context=ident.endswith(('_front','_rear')),
                 category_scan=dict(available=len(ordered),selected=min(8,len(ordered)),truncated=len(ordered)>8)))
     return output
 

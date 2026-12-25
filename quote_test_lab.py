@@ -133,10 +133,12 @@ def blind_input(case):
     if not data['intake'] or not data['intake_source']:
         raise ValueError('Completează solicitarea inițială și sursa ei. Nu folosi lista finală de piese.')
     # Explicit projection: no prices, history, invoice, advisor codes or labor.
-    return dict(case_id=case['id'],vin=data['vin'],registration=data['registration'],
+    payload=dict(case_id=case['id'],vin=data['vin'],registration=data['registration'],
                 vehicle=data['vehicle'],query=data['intake'],intake_source=data['intake_source'],
-                technical_identity=data.get('technical_identity') or {},
                 history_reuse=False,operation_reference=data['operation_reference'])
+    # Existing immutable runs predate this optional field; preserve their hash.
+    if data.get('technical_identity'):payload['technical_identity']=data['technical_identity']
+    return payload
 
 
 def begin_run(path,ident):

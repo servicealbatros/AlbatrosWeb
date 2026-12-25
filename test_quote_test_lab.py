@@ -47,6 +47,13 @@ class LaboratoryTests(TestCase):
         with self.assertRaises(ValueError):lab.begin_run(self.path,ident)
         self.assertEqual(lab.dashboard(self.path)['metrics']['compared'],0)
 
+    def test_native_identity_is_frozen_without_invalidating_legacy_empty_projection(self):
+        value=lab.validate_case(fixture())
+        self.assertNotIn('technical_identity',lab.blind_input(dict(id='synthetic',data=value)))
+        value['technical_identity']={'source':'DSM /special/car/get_car','year':2015}
+        frozen=lab.blind_input(dict(id='synthetic',data=value))
+        self.assertEqual(frozen['technical_identity']['year'],2015)
+
     def test_batch_is_bounded_at_twenty_without_writing_other_files(self):
         sentinel=Path(self.temp.name)/'business.db';sentinel.write_bytes(b'production sentinel')
         for i in range(20):

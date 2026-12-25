@@ -109,7 +109,15 @@ def install(app,data_root,require_master):
     async def source_contract(request:Request):
         access(request)
         from quote_test_source_contract import inspect
-        try:result=await asyncio.wait_for(inspect(),timeout=70)
+        source_url=None
+        from urllib.parse import urlsplit
+        for folder in sorted((root/'runs').glob('*'),reverse=True):
+            try:identity=json.loads((folder/'identity.json').read_text(encoding='utf-8'))
+            except (OSError,ValueError):continue
+            url=(identity.get('vehicle') or {}).get('url') or ''
+            if urlsplit(url).hostname=='www3.eoriginal.ro' and urlsplit(url).path.startswith('/auto/vin/'):
+                source_url=url;break
+        try:result=await asyncio.wait_for(inspect(source_url),timeout=70)
         except Exception:raise HTTPException(503,'Contractul sursei nu a putut fi citit.') from None
         return JSONResponse({'assets':result},headers={'Cache-Control':'no-store'})
 

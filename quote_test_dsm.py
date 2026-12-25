@@ -108,8 +108,13 @@ async def probe(cases):
     return result
 
 async def live_candidates(offset=0):
-    from dsm_open_orders_readonly import _listing_page
-    page=await _listing_page(offset);rows=page.get('rows') or [];out=[]
+    from dsm_open_orders_readonly import _evaluate
+    # Native history uses mode 3; mode 1 only lists active work and is not a
+    # source for selecting billed comparison cases. This does not run imports.
+    expression=r'''(async()=>{
+      const r=await fetch('/special/home/get-transactions',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded','X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]')?.content||''},body:new URLSearchParams({offset:__OFFSET__,limit:100,show_completed_transactions:3}),signal:AbortSignal.timeout(15000)});
+      if(!r.ok||r.url.includes('/login'))throw Error('DSM unavailable');const p=await r.json();return JSON.stringify({rows:Array.isArray(p)?p:p.transactions,limit:p.limit||100});})()'''.replace('__OFFSET__',str(offset))
+    page=await _evaluate(expression);rows=page.get('rows') or [];out=[]
     for r in rows:
         ident=str(r.get('transaction_id') or r.get('id') or '')
         status=str(r.get('status') or r.get('transaction_head__status') or '')

@@ -59,7 +59,7 @@ class RouteTests(TestCase):
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
         run,_=lab.begin_run(self.db,ident);lab.activate_run(self.db,run)
         folder=self.root/'quote_test_lab'/'runs'/run;folder.mkdir(parents=True)
-        (folder/'result.json').write_text(json.dumps(dict(stage='parts_catalogue',vin=fixture()['vin'],secret='PRIVATE')))
+        (folder/'result.json').write_text(json.dumps(dict(stage='parts_catalogue',vin=fixture()['vin'],secret='PRIVATE',part_candidates=[dict(part_code='SYNTHETIC')])))
         (folder/'catalogue.json').write_text(json.dumps(dict(status='error',message='HTTP 401 PRIVATE TOKEN',vin=fixture()['vin'],products=[])))
         url='/api/dashboard/master/quote-tests/cases/'+ident+'/progress'
         self.assertEqual(self.client.get(url).status_code,403)
@@ -67,6 +67,7 @@ class RouteTests(TestCase):
         self.assertNotIn('PRIVATE',response.text);self.assertNotIn(fixture()['vin'],response.text)
         self.assertEqual(response.json()['catalogue_error_category'],'authentication_required')
         self.assertEqual(response.json()['stage'],'parts_catalogue')
+        self.assertEqual(response.json()['products_captured'],1)
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
         response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident,json={'data':fixture(),'revision':9},headers=self.mutate)
         self.assertEqual(response.status_code,409)

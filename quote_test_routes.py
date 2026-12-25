@@ -131,7 +131,7 @@ def install(app,data_root,require_master):
         from quote_test_worker import failure_category
         shown={k:value.get(k) for k in ('stage','status','exception_type','locations','blocked_read_count','blocked_paths','catalogue_error_category','last_read','identity_status','labour_status','technical_error_category','technical_exception','parts_status','parts_phase','catalogue_assets','article_schemas')}
         shown.update(state=run['state'],catalogue_status=catalogue.get('status'),
-                     products_captured=len(catalogue.get('products') or []),operations_captured=len(value.get('operations') or []))
+                     products_captured=len(value.get('part_candidates') or catalogue.get('products') or []),operations_captured=len(value.get('operations') or []))
         if catalogue.get('status')=='error':shown['catalogue_error_category']=failure_category(catalogue.get('message'))
         return JSONResponse(shown,headers={'Cache-Control':'no-store'})
 

@@ -23,7 +23,7 @@ class WorkerFailureTests(TestCase):
         self.assertIsNone(worker.identity_response({'link':value['link']}))
 
     def test_catalogue_article_reads_are_allowed_but_orders_remain_blocked(self):
-        for path in ('/car/get-lcar-groups','/car/getArticles','/search/getArticles','/uleiuri/getArticles','/getPrices','/getLinks','/broadcasting/auth'):
+        for path in ('/car/get-lcar-groups','/car/getArticles','/search/getArticles','/uleiuri/getArticles','/getPrices','/getEcoPrices','/getLinks','/broadcasting/auth'):
             self.assertTrue(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))
         for path in ('/cart/add','/order/save','/search/send','/car/delete'):
             self.assertFalse(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))

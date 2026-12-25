@@ -930,11 +930,18 @@ def _normalize_oil_requirements(data):
             continue
         normalized = dict(option)
         for field in ('classifications', 'grades'):
-            normalized[field] = [{'value': str(row.get('value') if isinstance(row,dict) else row)}
+            normalized[field] = [dict(row) if isinstance(row,dict) else {'value':str(row)}
                                  for row in option.get(field) or [] if row]
+        for row in normalized['grades']:
+            row['sae_grade']=_sae_grade(row.get('value'))
         options.append(normalized)
     result['engine_oil_options'] = options
     return result
+
+
+def _sae_grade(value):
+    match=re.search(r'\b(\d{1,2})\s*W\s*[- ]?\s*(\d{2})\b',str(value or ''),re.I)
+    return match.group(1)+'W-'+match.group(2) if match else ''
 
 
 def _confirmed_oil_requirements(request_id, vin):
@@ -978,7 +985,7 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
         if row.get("value")
     ]
     grades = [
-        str(row.get("value") or "").upper().replace(" ", "")
+        _sae_grade(row.get("value"))
         for option in options for row in option.get("grades") or []
         if row.get("value")
     ]
@@ -1000,10 +1007,10 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
         compact = re.sub(r"[^A-Z0-9]", "", (title + " " + text).upper())
         paired=[]
         for option in options:
-            option_grades=[str(r.get('value') or '').upper().replace(' ','') for r in option.get('grades') or []]
+            option_grades=[_sae_grade(r.get('value')) for r in option.get('grades') or []]
             option_approvals=[str(r.get('value') or '').upper() for r in option.get('classifications') or []]
             for candidate_grade in option_grades:
-                if re.sub('[^A-Z0-9]','',candidate_grade) not in compact:continue
+                if not candidate_grade or re.sub('[^A-Z0-9]','',candidate_grade) not in compact:continue
                 matching=[a for a in option_approvals if approval_matches(compact,re.sub('[^A-Z0-9]','',a))]
                 if matching:paired.append((candidate_grade,matching,option))
         if not paired:continue
@@ -1062,7 +1069,7 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
             "offered_liters": round(quantity * pack, 2),
             "oil_specification": " / ".join(matched_approvals) + f" · SAE {grade}",
             "matched_oil_option": matched_option,
-            "requires_human_review": bool(matched_option.get('qualifiers') or matched_option.get('qualifierCollectionField')),
+            "requires_human_review": bool(matched_option.get('qualifiers') or matched_option.get('qualifierCollectionField') or (matched_option.get('temperature') or {}).get('range')),
             "verified_from_tecrmi": True,
             "source": "AutoTotal Uleiuri — normă verificată TecRMI",
             "product_url": card.get("url") or f"https://www3.eoriginal.ro/uleiuri/#/?filter_v={grade.replace('-', '')}",
@@ -1080,66 +1087,47 @@ def _choose_engine_oil_card(cards: list[dict], requirements: dict) -> dict | Non
 
 
 async def _discover_engine_oil(ws, requirements: dict, call_id: int) -> list[dict]:
-    options = requirements.get("engine_oil_options") or []
-    grades = [str(row.get("value") or "").upper().replace(" ", "")
-              for option in options for row in option.get("grades") or [] if row.get("value")]
-    if not grades:
-        return []
-    grade = grades[0]
-    url = f"https://www3.eoriginal.ro/uleiuri/#/?filter_v={grade.replace('-', '')}"
-    await _evaluate(ws, call_id, f"location.href={json.dumps(url)}; true")
-    await asyncio.sleep(4)
-    expression = r"""(()=>{const cards=[...document.querySelectorAll('.article-card')];return cards.length?JSON.stringify(cards.slice(0,100).map(c=>({
-      text:c.innerText||'',title:c.querySelector('.card-title')?.innerText||'',url:location.href
-    }))):null;})()"""
-    try:
-        cards = _json_value(await _wait_value(ws, expression, 20), [])
-        # Cards arrive before asynchronous price data. Wait for a complete
-        # match, rather than considering an empty/loading JSON list a result.
-        for attempt in range(8):
-            if _choose_engine_oil_card(cards,requirements):break
-            await asyncio.sleep(.6)
-            cards=_json_value(await _evaluate(ws,call_id+10+attempt,expression),[]) or cards
-    except RuntimeError:
-        return []
-    chosen = _choose_engine_oil_card(cards, requirements)
-    # The dedicated oil page may initially expose only its promoted brand.
-    # Search the approved brands explicitly before declaring the oil missing.
-    if not chosen:
-        approvals = [
-            str(row.get("value") or "")
-            for option in options for row in option.get("classifications") or []
-            if row.get("value")
-        ]
-        approval = approvals[0] if approvals else ""
-        accumulated = list(cards)
-        search_brands = [requirements.get('oe_brand')]
-        for offset, brand in enumerate(search_brands, start=1):
-            search = " ".join(value for value in (brand, grade, approval) if value)
-            script = """(async()=>{
-              const post=%s;
-              const response=await post('/search/doSearch',{
-                search:%s,searchType:0,section:section,ref:'robot-oil',autoSelection:1,useAiSearch:false
-              });
-              const result=response?.data?.result||{};
-              const target=[response?.data?.redirect,result.result,result.redirect]
-                .find(value=>typeof value==='string' && value.startsWith('http'))||'';
-              if(!target) return '';
-              location.href=target; return target;
-            })()""" % (_post_helper_js(), json.dumps(search))
+    """Read live price cards for paired SAE/approval options, bounded in time."""
+    requirements=_normalize_oil_requirements(requirements)
+    options=requirements.get('engine_oil_options') or []
+    grades=list(dict.fromkeys(_sae_grade(r.get('value')) for o in options for r in o.get('grades') or [] if _sae_grade(r.get('value'))))
+    if not grades:return []
+    loop=asyncio.get_running_loop();deadline=loop.time()+37
+    expression=r"""(()=>{const cards=[...document.querySelectorAll('.article-card')];return cards.length?JSON.stringify(cards.slice(0,100).map(c=>({text:c.innerText||'',title:c.querySelector('.card-title')?.innerText||'',url:location.href}))):null;})()"""
+    async def price_cards(ident,seconds):
+        until=min(deadline,loop.time()+seconds)
+        while loop.time()<until:
             try:
-                target = await _evaluate(ws, call_id + offset * 100, script, True)
-                if not target:
-                    continue
-                await asyncio.sleep(3)
-                brand_cards = _json_value(await _wait_value(ws, expression, 15), [])
-                accumulated.extend(brand_cards)
-                chosen = _choose_engine_oil_card(accumulated, requirements)
-                if chosen:
-                    break
-            except Exception as exc:
-                print(f"AUTOTOTAL oil search failed brand={brand}: {exc}", flush=True)
-    return [chosen] if chosen else []
+                rows=_json_value(await _evaluate(ws,ident,expression),[]) or []
+                chosen=_choose_engine_oil_card(rows,requirements)
+                if chosen:return chosen
+            except RuntimeError as exc:
+                if not any(w in str(exc).casefold() for w in ('context','navigat','target')):raise
+            await asyncio.sleep(.5)
+        return None
+    for i,grade in enumerate(grades[:3]):
+        if loop.time()>=deadline:break
+        base_id=call_id+i*100
+        url='https://www3.eoriginal.ro/uleiuri/#/?filter_v='+grade.replace('-','')
+        await _evaluate(ws,base_id,'location.href='+json.dumps(url)+';true')
+        await asyncio.sleep(2)
+        chosen=await price_cards(base_id+1,5)
+        if chosen:return [chosen]
+        # Search only an approval belonging to this same viscosity option.
+        paired=[o for o in options if grade in {_sae_grade(r.get('value')) for r in o.get('grades') or []}]
+        approval=next((str(r.get('value') or '') for o in paired for r in o.get('classifications') or [] if r.get('value')),'')
+        search=' '.join(str(v) for v in (requirements.get('oe_brand'),grade,approval) if v)
+        if not search or loop.time()>=deadline:continue
+        script="""(async()=>{const post=%s;const r=await post('/search/doSearch',{search:%s,searchType:0,section:section,ref:'robot-oil',autoSelection:1,useAiSearch:false});const x=r?.data?.result||{};const target=[r?.data?.redirect,x.result,x.redirect].find(v=>typeof v==='string'&&v.startsWith('https://www3.eoriginal.ro/'));if(target)location.href=target;return target||'';})()"""%(_post_helper_js(),json.dumps(search))
+        try:
+            target=await _evaluate(ws,base_id+20,script,True)
+            if target:
+                await asyncio.sleep(2)
+                chosen=await price_cards(base_id+21,5)
+                if chosen:return [chosen]
+        except Exception:
+            continue
+    return []
 
 
 async def _discover_known_preferred_engine_oil(ws, requirements: dict, call_id: int) -> list[dict]:
@@ -1198,6 +1186,12 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
     if not group_id and wanted == "filtruhabitaclu":
         group_id = next((str(key) for key, value in groups.items()
                          if normalize(value) in {"filtruaerhabitaclu", "filtruhabitaclu"}), None)
+    source_ids={str(i) for i in item.get('source_generic_ids') or []}
+    if source_ids:
+        if group_id and group_id not in source_ids:return []
+        if not group_id:
+            exact=[str(k) for k in groups if str(k) in source_ids]
+            if len(exact)==1:group_id=exact[0]
     if not group_id:
         return []
     url = f"{base_url}#/standard?ti={type_id}&mcat={main_category}&cat={category}&gr={group_id}"
@@ -1251,6 +1245,9 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
             "source": "AutoTotal",
             "product_url": card.get("url") or url,
             "discovered_by": "AutoTotal VIN + catalog standard",
+            "generic_article_id": group_id,
+            "generic_article_label": groups.get(group_id),
+            "work_category_link_verified": bool(source_ids and group_id in source_ids),
         })
     # Keep every preferred-brand alternative visible for human verification.
     # Similar vehicles can legitimately have multiple codes in the same group.

@@ -20,6 +20,12 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     if 'timing_unknown' in requested and timing in {'chain','belt'}:
         part_query=query+'; distribuție pe '+('lanț' if timing=='chain' else 'curea')
         plan=scoped_plan(part_query,auto._independent_plan(part_query))
+    from quote_test_scope import family
+    for item in plan:
+        ident=family(item['requested_item'])
+        matched=[m for m in identity.get('_component_manifest') or [] if m['intent']==ident and m['variant_confirmed']]
+        source_ids=sorted({c['generic_article_id'] for m in matched for c in m['categories']})
+        if source_ids:item['source_generic_ids']=source_ids
     products=[];failures=[];seen=set();fluid_evidence=[]
     async def keep(rows):
         for row in rows or []:
@@ -102,6 +108,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
                 # Standard type filtering is not VIN/OE applicability proof.
                 await keep([dict(p,requires_human_review=True) for p in options])
     scope=coverage(query,plan,products)
+    scope['operation_components_require_validation']=any(not m.get('complete_repair_bom') for m in identity.get('_component_manifest') or [])
     return dict(status='partial' if products else 'no_parts_returned',products=products,
         identified_oe_candidates=candidates,read_failures=failures,scope=scope,
         fluid_compartments=fluid_evidence,

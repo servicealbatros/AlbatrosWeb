@@ -84,7 +84,7 @@ class ReaderTests(IsolatedAsyncioTestCase):
                 if '/car/repair/getRepairTime' in expression:
                     return json.dumps([{'workIdField':77,'workTimeField':1.25}])
                 if '/car/repair/getProd' in expression:
-                    return json.dumps([{'name':'synthetic required component','quantity':2}])
+                    return json.dumps([{'itemMpIdField':122,'genArtNoField':7,'genCritNoField':0,'genCritValueField':''}])
                 return json.dumps(tree())
             context=MagicMock();context.__aenter__=AsyncMock(return_value=object());context.__aexit__=AsyncMock(return_value=False)
             with patch.object(auto,'_autototal_target',return_value={'url':'https://www3.eoriginal.ro/','webSocketDebuggerUrl':'ws://test'}) as target, \
@@ -99,7 +99,8 @@ class ReaderTests(IsolatedAsyncioTestCase):
         self.assertEqual(result['operation']['description'],FAMILIES[-1]+' înlocuire')
         demand=result['variants'][0]['native_parts_demand']
         self.assertEqual(demand['work_id'],77)
-        self.assertEqual(demand['native_response'][0]['quantity'],2)
+        self.assertEqual(demand['parsed']['categories'][0]['generic_article_id'],7)
+        self.assertIsNone(demand['parsed']['categories'][0]['required_quantity'])
         self.assertTrue(any('/car/repair/getProd' in x and '"wID": 77' in x and '"typeID": "123"' in x for x in expressions))
         for expression in expressions:
             self.assertNotIn('basket',expression)

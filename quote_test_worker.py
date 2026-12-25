@@ -51,6 +51,8 @@ def part_candidates(products):
                  price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
                  catalog_notes=p.get('catalog_notes'),
                  native_article=p.get('native_article'),structured_identity_status=p.get('structured_identity_status'),
+                 generic_article_id=p.get('generic_article_id'),generic_article_label=p.get('generic_article_label'),
+                 work_category_link_verified=p.get('work_category_link_verified') is True,
                  quantity_confirmed=p.get('quantity_confirmed') is True,unit_confirmed=p.get('unit_confirmed') is True,
                  oe_code=p.get('oe_code')) for p in products]
 
@@ -125,6 +127,8 @@ async def execute(root):
                 result['operations'],data.get('operation_reference')),timeout=90)
             result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
             result.update(proposal)
+            from quote_test_demand import manifest as demand_manifest
+            result['operation_component_manifest']=demand_manifest(result.get('operation_plan') or [],result.get('operation_details') or [])
         except Exception as exc:
             result['labour_status']='read_failed';result['technical_exception']=type(exc).__name__
             result['technical_error_category']=failure_category(str(exc))
@@ -244,7 +248,7 @@ async def execute(root):
             def parts_diagnostic(phase):
                 result['parts_phase']=phase
                 checkpoint('parts_catalogue')
-            private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,
+            private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,_component_manifest=result.get('operation_component_manifest') or [],
                                   _timing_family=timing_family(result.get('operation_plan') or []))
             try:
                 parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic),timeout=350)

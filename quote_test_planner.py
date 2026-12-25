@@ -36,6 +36,8 @@ def propose_parts(candidates,query):
             quantity_confirmed=p.get('quantity_confirmed') is True,unit_confirmed=p.get('unit_confirmed') is True,
             quantity_source=p.get('quantity_source'),native_article=p.get('native_article'),
             structured_identity_status=p.get('structured_identity_status'),
+            generic_article_id=p.get('generic_article_id'),generic_article_label=p.get('generic_article_label'),
+            work_category_link_verified=p.get('work_category_link_verified') is True,
             oe_code=p.get('oe_code'),vin_cross_reference=bool(p.get('vin_exact_oe_cross_reference')),
             application_review_required=bool(p.get('requires_human_review')) or not bool(p.get('vin_exact_oe_cross_reference')),
             selection_basis='VIN/OE evidence, then predefined brand preference; no historical reference'))

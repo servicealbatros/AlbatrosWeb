@@ -53,6 +53,14 @@ class OriginalOilTests(unittest.TestCase):
         self.assertEqual(valid['technical_liters'],5.5)
         self.assertNotIn('LL04',valid['oil_specification'])
 
+    def test_native_synthetic_suffix_is_not_part_of_the_sae_filter(self):
+        req={'oe_brand':'BMW','engine_capacity':{'value':5},'engine_oil_options':[{'classifications':['BMW LL12-FE'],'grades':['0W-30 Sintetic']}]}
+        card={'title':'BMW OIL TEST | ULEI MOTOR','text':'0W30 BMW LL12-FE Ambalare: 1L Pret vanzare (cu TVA) 100.00'}
+        oil=_choose_engine_oil_card([card],req)
+        self.assertIsNotNone(oil)
+        self.assertEqual(oil['quantity'],5)
+        self.assertIn('SAE 0W-30',oil['oil_specification'])
+
 
 if __name__ == '__main__':
     unittest.main()

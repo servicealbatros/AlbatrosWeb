@@ -90,7 +90,7 @@ def operation_details(operation, rows):
             description=str(row.get('full_text') or row.get('workTextField') or operation['description']),
             technical_hours=hours if hours_valid else None, source_time=row.get('workTimeField'),
             time_unit=unit, hours_status='available' if hours_valid else 'needs_verification',
-            qualifiers=row.get('qualifierCollectionField') or row.get('qualifiers') or None,
+            qualifiers=row.get('qualifierCollectionField') or row.get('qualifiers') or row.get('qualColTextField') or None,
             included_operations=_collection(row, ('exclusiveWorkPositionsField','ExclusiveWorkPositions','included_operations')),
             additional_operations=_collection(row, ('optionalExclusivePositionsField','OptionalExclusivePositions','additional_operations')),
             required_parts=_collection(row, ('requiredPartsField','requiredParts','required_parts')),
@@ -149,7 +149,8 @@ async def read_technical(request_id, identity_file, expected_vin, *, query='', r
                     expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/repair/getProd',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),wID=wid)))
                     value=await auto._evaluate(ws,8100+len(cache),expr,await_promise=True)
                     value=json.loads(value) if isinstance(value,str) else value
-                    cache[ident]=dict(status='source_response_captured',source='/car/repair/getProd',type_id=str(type_id),work_id=wid,native_response=value)
+                    from quote_test_demand import demand
+                    cache[ident]=dict(status='source_response_captured',source='/car/repair/getProd',type_id=str(type_id),work_id=wid,native_response=value,parsed=demand(value,type_id,wid))
                 except Exception:cache[ident]=dict(status='read_failed',source='/car/repair/getProd',work_id=wid,native_response=None)
             variant['native_parts_demand']=cache[ident]
         return dict(details,request_id=request_id)

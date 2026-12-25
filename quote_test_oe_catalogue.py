@@ -17,6 +17,9 @@ def nodes(value,path=()):
 # Native labels in the quick taxonomy, native part descriptions in diagrams.
 # Match physical components, never a generic "engine" or full vehicle BOM.
 RULES={
+ 'thermostat':(r'termostat',r'racir',('thermostat','termostat'),('seal','gasket','garnitura','sensor','senzor','bolt','surub')),
+ 'brake_pads_front':(r'placut.*fran|set.*placut',r'fran',('brake pads','brake pad set','disc brake pad','placute frana','set placute'),('sensor','senzor','wear indicator','disc brake rotor')),
+ 'brake_pads_rear':(r'placut.*fran|set.*placut',r'fran',('brake pads','brake pad set','disc brake pad','placute frana','set placute'),('sensor','senzor','wear indicator','disc brake rotor')),
  'oil_filter':(r'filtru (?:de )?ulei',r'motor|filtre',('oil filter','oil-filter','filtru ulei','filtru de ulei','cartus filtru+garnit'),('transmission','gearbox','cutie')),
  'air_filter':(r'filtru (?:de )?aer',r'filtre|admisie',('air filter','air-filter','filtru de aer','filtru aer','cartus filtru de aer'),('housing','carcasa','gasket','garnitura')),
  'fuel_filter':(r'filtru (?:de )?combustibil',None,('fuel filter','fuel-filter','filtru de combustibil','filtru combustibil','cartus filtru+garnit'),('pump','pompa','sender','senzor')),
@@ -45,6 +48,7 @@ def positive_timing_family(candidates):
     return next(iter(found)).split('_',1)[1] if len(found)==1 else None
 
 FULL_RULES={
+ 'thermostat':(r'termostat|circuit racire|racire motor',RULES['thermostat'][2],RULES['thermostat'][3]),
  'lower_arm_front':(r'tren fata|suspensie fata|brat suspens',('wishbone','control arm','brat suspensie','brat inf','brat sup','bascula'),('bolt','surub','bucsa','bushing')),
  'stabilizer_link_front':(r'tren fata|bara stabiliz|antiruliu',('stabilizer link','stabiliser link','anti-roll bar link','bieleta antiruliu','bieleta stabiliz'),('bushing','bucsa','bolt','surub')),
  'valve_cover':(r'capac culbut|capac supap|capac chiulas',RULES['valve_cover'][2],RULES['valve_cover'][3]),
@@ -109,6 +113,7 @@ def select_targets(query,plan,tree,legacy):
             exact=[op['id'] for op in manifest(query)['operations'] if text(op.get('canonical'))==text(name)]
             ident=exact[0] if len(exact)==1 else None
         custom=item.get('oe_rule') if item.get('source_component_demand') else None
+        axle_intent=(item.get('source_component_demand') or {}).get('intent') if custom else ident
         rule=(custom['category_pattern'],custom.get('context_pattern'),tuple(custom['terms']),tuple(custom.get('exclude') or [])) if custom else RULES.get(ident)
         matched=[]
         if rule:
@@ -121,6 +126,7 @@ def select_targets(query,plan,tree,legacy):
             for row in matched:
                 result.append(dict(requested_item=name,group_id=int(row['quickgroupid']),terms=terms,exclude=exclude,
                     native_category_path=row['_path'],component_only=bool(custom or ident and ident.startswith('timing_')),
+                    **(dict(front=axle_intent.endswith('_front'),rear=axle_intent.endswith('_rear'),require_position_context=True) if axle_intent and axle_intent.startswith('brake_pads_') else {}),
                     source_component_demand=item.get('source_component_demand'),
                     category_scan=dict(available=len(ordered),selected=len(matched),truncated=len(ordered)>len(matched))))
         if not matched:

@@ -52,7 +52,7 @@ def metadata_leaves(tree,demands):
     return sorted(unique.values(),key=lambda r:(r['priority'],r['path'],r['category_id']))
 
 
-async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=96,budget=45):
+async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=256,budget=45):
     demands=confirmed_categories(manifest)
     wanted={r['generic_article_id'] for r in demands}
     if not wanted:return {},dict(status='no_confirmed_operation_demands',reads=[],remaining_generic_ids=[])
@@ -84,7 +84,7 @@ async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=96,budg
             reads.append(dict(category_id=row.get('category_id'),matched_generic_ids=sorted(found),error=row.get('error')))
     missing=sorted(i for i in wanted if not labels.get(i))
     return labels,dict(status='resolved' if not missing else 'partial',reads=reads,remaining_generic_ids=missing,
-        available_category_count=len(leaves),read_limit=max_reads,complete_repair_bom=False)
+        resolved_generic_labels=labels,available_category_count=len(leaves),read_limit=max_reads,complete_repair_bom=False)
 
 
 # These are component semantics, not manufacturer part numbers. Native labels
@@ -114,13 +114,17 @@ def associated_plan(manifest,labels,plan):
         if str(demand.get('criterion_id') or '0')!='0' or str(demand.get('criterion_value') or '').strip():
             unresolved.append(dict(generic_article_id=demand['generic_article_id'],reason='source_criterion_unconfirmed'));continue
         matches=[rule for rule in ASSOCIATED_RULES if re.search(rule[0],text(label))]
-        if len(matches)!=1 or text(label) in existing:continue
+        if len(matches)!=1:continue
+        name=label
+        if (demand.get('intent') or '').startswith('brake_pads_'):
+            name+=' — '+('spate' if demand['intent'].endswith('_rear') else 'față')
+        if text(name) in existing:continue
         _,category,context,terms,exclude=matches[0]
-        existing.add(text(label))
+        existing.add(text(name))
         # Oil sump sealing is compartment specific, even with identical labels.
         if re.search(r'baie.*ulei',text(label)):
             context=r'cutie.*viteze' if 'transmission' in demand['intent'] else r'motor.*(?:ungere|baie ulei)'
-        out.append(dict(requested_item=label,identification_only=True,component_only=True,
+        out.append(dict(requested_item=name,identification_only=True,component_only=True,
             source_component_demand=dict(demand,native_label=label),
             oe_rule=dict(category_pattern=category,context_pattern=context,terms=terms,exclude=exclude)))
     return out,unresolved

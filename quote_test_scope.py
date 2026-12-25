@@ -15,6 +15,7 @@ def family(name):
     for ident,label in FILTERS.items():
         if text(label) in p:return ident
     extended={'engine_oil':r'^ulei.*motor','coolant':r'^antigel$|^lichid.*racir',
+              'thermostat':r'termostat',
               'automatic_transmission_oil':r'^ulei.*cutie.*automat',
               'transfer_case_oil':r'^ulei.*cutie.*transfer',
               'transmission_oil_unknown':r'^ulei.*cutie',
@@ -82,6 +83,8 @@ def scoped_plan(query,legacy,*,resolved_timing_family=None):
                   'filtru habitaclu':r'FILTRU\s+(?:HABITACLU|POLEN|CABINA)'}[name]
             rows.append(dict(requested_item=name,search=name,kind=kind))
     additions={
+        'brake_pads_front':('plăcuțe frână față','placute frana',r'PLACUT.*FRAN'),
+        'brake_pads_rear':('plăcuțe frână spate','placute frana',r'PLACUT.*FRAN'),
         'engine_oil':('ulei motor','ulei motor',r'ULEI.*MOTOR'),
         'coolant':('antigel','antigel',r'ANTIGEL|LICHID.*RACIR'),
         'valve_cover':('capac chiulasă','capac chiulasa',r'CAPAC.*(?:CHIULAS|CULBUTOR|SUPAP)'),

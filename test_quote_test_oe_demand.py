@@ -12,6 +12,17 @@ def manifest(confirmed=True,criterion=0):
             source='/car/repair/getProd',work_id=12,type_id='1')])]
 
 class Demands(unittest.TestCase):
+    def test_same_sensor_category_keeps_distinct_front_and_rear_work_demands(self):
+        works=[]
+        for i,axle in enumerate(['front','rear'],1):
+            work=manifest()[0];work.update(intent='brake_pads_'+axle,work_id=i,operation_reference='WORK-'+str(i))
+            works.append(work)
+        rows,_=associated_plan(works,{135:'Contact avertizare, uzura placute frana'},[])
+        self.assertEqual(len(rows),2)
+        tree=dict(categs=[dict(name='Sistem franare',link=0,childs=[dict(name='Placute frana',link=1,quickgroupid=1)])])
+        targets,_=select_targets('placute fata spate',rows,tree,[])
+        self.assertEqual({(r['front'],r['rear']) for r in targets},{(True,False),(False,True)})
+
     def test_only_confirmed_native_work_demands_can_expand_scope(self):
         labels={135:'Inel etansare, surub drena ulei'}
         self.assertEqual(associated_plan(manifest(False),labels,[])[0],[])

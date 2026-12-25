@@ -11,6 +11,23 @@ def node(g,name,link=1,childs=None):return dict(quickgroupid=str(g),name=name,li
 def vehicle(i,name,**facts):return dict(typeIdField=i,typeNameField=name,typeDetailsField=[dict(addInfoKeyIdField=int(k),addInfoKeyValueField=str(v)) for k,v in facts.items()])
 
 class LinkedOeTests(unittest.TestCase):
+    def test_explicit_front_and_rear_pad_request_gets_two_axle_specific_targets(self):
+        tree=dict(categs=[node(1,'Sistem de franare',0,[node(2,'Placute frana')])])
+        query='inloc placute fata spate';plan=scoped_plan(query,[])
+        targets,_=select_targets(query,plan,tree,[])
+        self.assertEqual(len(targets),2)
+        self.assertEqual({(t['front'],t['rear']) for t in targets},{(True,False),(False,True)})
+        self.assertTrue(all(t['require_position_context'] for t in targets))
+
+    def test_thermostat_scope_is_not_lost_between_intake_and_native_targets(self):
+        from quote_test_scope import family
+        query='CORP TERMOSTAT,VERIFICARE SI COMPLETARE ULEI'
+        tree=dict(categs=[node(1,'Sistem de racire motor',0,[node(2,'Termostat')])])
+        plan=scoped_plan(query,[]);self.assertEqual(family('termostat'),'thermostat')
+        targets,_=select_targets(query,plan,tree,[])
+        self.assertEqual([r['group_id'] for r in targets],[2])
+        self.assertNotIn('engine_oil',{family(p['requested_item']) for p in plan})
+
     def test_timing_can_be_resolved_independently_only_from_one_positive_oe_family(self):
         chain=dict(requested_item='kit distribuție pe lanț',vin_exact=True,match=1)
         belt=dict(requested_item='kit distribuție pe curea',vin_exact=True,match=0)

@@ -727,8 +727,12 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                     read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read_failed',exception=type(exc).__name__))
         result = group_cache[cache_key]
         if read_diagnostics is not None:
+            native_details=[d for g in result.get('groups') or [] for u in g.get('units') or [] for d in u.get('details') or []]
+            positives=[d for d in native_details if d.get('match')==1]
             read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read' if result else 'empty',
-                category_scan=target.get('category_scan'),unit_scan=result.get('read_diagnostics')))
+                requested_item=target['requested_item'],category_scan=target.get('category_scan'),unit_scan=result.get('read_diagnostics'),
+                native_detail_count=len(native_details),native_positive_detail_count=len(positives),
+                native_positive_name_samples=list(dict.fromkeys(str(d.get('name') or '') for d in positives))[:24]))
         for group in result.get("groups") or []:
             for unit in group.get("units") or []:
                 unit_note = " ".join(str(x.get("value") or "") for x in unit.get("attributes") or [])

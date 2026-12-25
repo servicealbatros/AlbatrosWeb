@@ -130,6 +130,22 @@ def install(app,data_root,require_master):
         except Exception:raise HTTPException(503,'Lista DSM nu a putut fi citită.') from None
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
 
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/source-capabilities')
+    async def source_capabilities(case_id:str,request:Request):
+        access(request);run=handle(lab.latest_run,db,case_id)
+        if not run:raise HTTPException(409,'Lipsește rezultatul tehnic.')
+        result=run.get('result') or {};pairs=[]
+        for detail in result.get('operation_details') or []:
+            try:tid=json.loads(detail['operation']['reference'])[0]
+            except (KeyError,ValueError,TypeError):continue
+            for v in detail.get('variants') or []:
+                if v.get('work_id') is not None:pairs.append((tid,v['work_id']))
+        if not pairs:raise HTTPException(409,'Lipsesc ID-urile operațiilor din sursă.')
+        from quote_test_source_contract import probe
+        try:result=await asyncio.wait_for(probe(pairs[0][0],[w for t,w in pairs if t==pairs[0][0]]),timeout=70)
+        except Exception:raise HTTPException(503,'Citirea capabilităților tehnice nu s-a încheiat.') from None
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @app.post('/api/dashboard/master/quote-tests/batches')
     def batch(data:BatchInput,request:Request):
         access(request,True);return {'id':lab.create_batch(db,data.title)}

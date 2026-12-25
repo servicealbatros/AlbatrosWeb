@@ -725,6 +725,10 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         "brand": "OE",
                         "description": name,
                         "quantity": quantity,
+                        "source_quantity_raw": amount,
+                        "quantity_source": "VIN/OE diagram amount" if amount is not None and not target.get('forced_quantity') else "unconfirmed_axle_assumption" if target.get('forced_quantity') else "unconfirmed_default",
+                        "quantity_confirmed": False,
+                        "unit_confirmed": False,
                         "position": "SPATE" if target.get("rear") else ("FATA" if target.get("front") else None),
                         "side": "STANGA" if inferred_left else ("DREAPTA" if inferred_right else None),
                         "allowed_brands": list(target.get("allowed_brands") or ()),
@@ -1625,6 +1629,10 @@ async def _search_oe_code_options_once(ws, candidate: dict, call_id: int) -> lis
             "availability": delivery.strip() or "Disponibilitate afișată în AutoTotal",
             "quantity": candidate.get("quantity") or 1,
             "position": candidate.get("position"),
+            "source_quantity_raw": candidate.get('source_quantity_raw'),
+            "quantity_source": candidate.get('quantity_source') or 'unconfirmed_default',
+            "quantity_confirmed": False,
+            "unit_confirmed": False,
             "side": candidate.get("side"),
             "source": "AutoTotal — echivalență după cod OE/VIN",
             "product_url": card.get("url") or target,
@@ -1753,7 +1761,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                         and vehicle_hints.get(field) not in (None, "")):
                     vehicle[field] = vehicle_hints[field]
                     hint_fields_used.append(field)
-            vehicle["dsm_engine_candidates"] = vehicle_hints.get("engine_or_variant") or ""
+            vehicle["dsm_engine_candidates"] = vehicle_hints.get('dsm_engine_candidates') or vehicle_hints.get("engine_or_variant") or ""
             for field in ("make", "model", "year", "first_registration"):
                 generic_model = field == "model" and str(vehicle.get(field) or "").strip().casefold() in {"model", "unknown"}
                 if (vehicle.get(field) in (None, "") or generic_model) and vehicle_hints.get(field) not in (None, ""):

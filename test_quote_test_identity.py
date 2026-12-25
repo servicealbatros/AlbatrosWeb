@@ -13,3 +13,8 @@ class IdentityTests(unittest.TestCase):
     def test_tied_distinct_types_remain_ambiguous(self):
         rows=[dict(typeIdField=1,typeNameField='320'),dict(typeIdField=2,typeNameField='320')]
         self.assertIsNone(_select_vehicle_type(rows,'320','','',None))
+
+    def test_list_of_dsm_engines_is_not_an_exact_engine(self):
+        v=hints(dict(vin='TEST',vehicle='BMW X1',technical_identity={'source':'DSM /special/car/get_car','engine_or_variant':'N47/N57'}))
+        self.assertNotIn('engine_or_variant',v)
+        self.assertEqual(v['dsm_engine_candidates'],'N47/N57')

@@ -16,7 +16,7 @@ async def inspect(source_url=None):
             let s=u.inline;
             if(s===undefined){const r=await fetch(u.href,{credentials:'same-origin',signal:AbortSignal.timeout(15000)});if(!r.ok)continue;s=await r.text();}if(s.length>12000000)continue;
             const matches=[];
-            for(const needle of ['getProd','getRepairTime','capacitati-umplere','getArticles','WorkCalc','PartsForWorks']){
+            for(const needle of ['getProd','getRepairTime','capacitati-umplere','getArticles','WorkCalc','PartsForWorks','necesarPiese[','allLub','exclusiveWorkPositionsField']){
               let i=s.indexOf(needle),count=0;
               while(i>=0&&count++<4){matches.push({needle,context:s.slice(Math.max(0,i-350),i+650)});i=s.indexOf(needle,i+needle.length);}
             }
@@ -26,3 +26,15 @@ async def inspect(source_url=None):
         result=await auto._evaluate(ws,9800,script.replace('__SOURCE__',json.dumps(source_url)),True)
         value=json.loads(result) if isinstance(result,str) else result
         return json.loads(re.sub(r'\b[A-HJ-NPR-Z0-9]{17}\b','[VIN protejat]',json.dumps(value)))
+
+async def probe(type_id,work_ids):
+    import autototal_request_worker as auto
+    target=auto._autototal_target();out=[]
+    async with auto.websockets.connect(target['webSocketDebuggerUrl'],max_size=32_000_000) as ws:
+        for i,wid in enumerate(work_ids[:3]):
+            expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/repair/getProd',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),wID=wid)))
+            raw=await auto._evaluate(ws,9900+i,expr,True)
+            out.append(dict(work_id=wid,result=json.loads(raw) if isinstance(raw,str) else raw))
+        expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id))))
+        raw=await auto._evaluate(ws,9950,expr,True)
+        return dict(type_id=str(type_id),parts=out,fluids=json.loads(raw) if isinstance(raw,str) else raw)

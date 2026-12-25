@@ -30,6 +30,11 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(value['automatic_offer_ready'])
         self.assertIn('unresolved_clause',{r['intent'] for r in plan('schimb ulei motor; calibrare aparat necunoscut',[])})
 
+    def test_oil_cooler_seal_does_not_add_engine_oil_service(self):
+        value=manifest('inlocuire garnituri racitor ulei')
+        self.assertIn('oil_cooler_seals',{o['id'] for o in value['operations']})
+        self.assertNotIn('engine_oil',{o['id'] for o in value['operations']})
+
     def test_belt_and_chain_never_choose_one_from_set_title(self):
         rows=[dict(reference='a',description='set lant distributie inlocuire',path=['set lant distributie inlocuire']),dict(reference='b',description='curea distributie inlocuire',path=['curea distributie inlocuire'])]
         value=plan('schimb distributie',rows)

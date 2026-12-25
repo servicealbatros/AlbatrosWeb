@@ -24,5 +24,8 @@ def technical_identity(value):
 def hints(data):
     label=str(data.get('vehicle') or '').strip();make=label.split(' ',1)[0]
     native=technical_identity(data.get('technical_identity'))
-    return dict(vin=data['vin'],vehicle=label,make=make,model=label[len(make):].strip(),**{
+    result=dict(vin=data['vin'],vehicle=label,make=make,model=label[len(make):].strip(),**{
         k:v for k,v in native.items() if k in {'year','engine_or_variant','power_kw','displacement_cc','gearbox','fuel'}})
+    if re.search(r'[,/;|]',str(result.get('engine_or_variant') or '')):
+        result['dsm_engine_candidates']=result.pop('engine_or_variant')
+    return result

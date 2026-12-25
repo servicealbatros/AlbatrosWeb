@@ -44,7 +44,7 @@ def manifest(query):
             detected.append(dict(id=ident,canonical=library[ident]['canonical']))
         drivetrain=bool(re.search(r'cuti\w*|transmisi\w*|diferent\w*|\bgrup\b|\bcv\b|\batf\b|\bdtf\b',p))
         oil_engine=bool(re.search(r'\brevizi\w*\b|ulei\s+(?:de\s+)?motor',p))
-        if re.search(r'\bulei\b',p) and not drivetrain and not re.search(r'^filtr',p):oil_engine=True
+        if re.search(r'^(?:(?:schimb\w*|inlocu\w*)\s+)?ulei\b',p) and not drivetrain:oil_engine=True
         if oil_engine:detected.append(dict(id='engine_oil',canonical=library['engine_oil']['canonical']))
         if re.search(r'ulei\s+(?:de\s+)?cuti\w*(?:\s+de\s+viteze)?\b|ulei\s+cv\b',p) and not re.search(r'automat|transfer|distribut',p):
             detected.append(dict(id='transmission_oil_unknown',canonical=EXTRA['transmission_oil_unknown'][0]))

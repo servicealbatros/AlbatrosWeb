@@ -135,4 +135,21 @@ async def read_technical(request_id, identity_file, expected_vin, *, query='', r
             auto._post_helper_js(), json.dumps(payload))
         raw = await auto._evaluate(ws, 8001, expression, await_promise=True)
         rows = json.loads(raw) if isinstance(raw, str) else raw
-        return dict(operation_details(selected, rows), request_id=request_id)
+        details=operation_details(selected,rows)
+        # Native AutoTotal repairParts(workID) contract, verified in its client:
+        # POST car/repair/getProd {typeID, wID}. This reads technical demand,
+        # without touching the supplier's commercial basket.
+        cache={}
+        for variant in details['variants'][:8]:
+            wid=variant.get('work_id')
+            if wid is None:continue
+            ident=str(wid)
+            if ident not in cache:
+                try:
+                    expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/repair/getProd',%s)).data?.result);})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),wID=wid)))
+                    value=await auto._evaluate(ws,8100+len(cache),expr,await_promise=True)
+                    value=json.loads(value) if isinstance(value,str) else value
+                    cache[ident]=dict(status='source_response_captured',source='/car/repair/getProd',type_id=str(type_id),work_id=wid,native_response=value)
+                except Exception:cache[ident]=dict(status='read_failed',source='/car/repair/getProd',work_id=wid,native_response=None)
+            variant['native_parts_demand']=cache[ident]
+        return dict(details,request_id=request_id)

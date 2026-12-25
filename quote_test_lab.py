@@ -53,6 +53,10 @@ def validate_case(data):
     if value['work_order_id'] and not value['work_order_id'].isdigit():raise ValueError('ID deviz DSM invalid.')
     value.update(vin=vin,intake=intake,customer_type=data.get('customer_type') if data.get('customer_type') in {'individual','company'} else 'unknown',
                  references={})
+    policy=data.get('parts_policy','mixed')
+    if not isinstance(policy,str) or policy not in {'mixed','oe_only'}:raise ValueError('Politică de piese invalidă.')
+    # Keep every existing mixed run's frozen projection unchanged.
+    if policy=='oe_only':value['parts_policy']=policy
     from quote_test_identity import technical_identity
     value['technical_identity']=technical_identity(data.get('technical_identity'))
     for stage in ('advisor','invoice'):
@@ -138,6 +142,7 @@ def blind_input(case):
                 history_reuse=False,operation_reference=data['operation_reference'])
     # Existing immutable runs predate this optional field; preserve their hash.
     if data.get('technical_identity'):payload['technical_identity']=data['technical_identity']
+    if data.get('parts_policy')=='oe_only':payload['parts_policy']='oe_only'
     return payload
 
 
@@ -296,6 +301,12 @@ def comparison(data,result):
     cohort_ok=data['customer_type']=='individual' and bool(data['customer_type_evidence'])
     if not cohort_ok:issues.append('individual_customer_not_verified')
     comparable=not issues  # Explicit empty part lists are valid for labour-only work.
+    if data.get('parts_policy')=='oe_only':
+        # An aftermarket SKU/brand is not an OE identity. Do not score those
+        # namespaces as mismatches, or claim equivalence without native proof.
+        return dict(parts=[],hours=hours,issues=sorted(set(issues)|{'oe_parts_comparison_excluded'}),
+                    fully_comparable=False,differences=0,reference_additions=0,status='incomplete',
+                    parts_comparison='oe_only_no_aftermarket_brand_score')
     return dict(parts=list(groups.values()),hours=hours,issues=sorted(set(issues)),
                 fully_comparable=comparable,
                 differences=sum(r['status']=='review' for r in groups.values()),

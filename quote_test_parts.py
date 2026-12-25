@@ -17,7 +17,18 @@ def oe_identification(row):
         requires_human_review=True,quantity_confirmed=False,unit_confirmed=False,
         identification_only=True,source='AutoTotal VIN/OE diagram; price not yet returned')
 
-async def read_parts(auto,identity,vin,query,on_products,diagnostic):
+def oe_only_product(row):
+    """Native positive VIN/OE evidence; no aftermarket article or guessed qty."""
+    value=oe_identification(row)
+    if value is None:return None
+    value.pop('allowed_brands',None)
+    value.update(quantity=None,unit=None,identification_kind='vin_oe_diagram')
+    return value
+
+
+async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_policy='mixed'):
+    if parts_policy not in {'mixed','oe_only'}:raise ValueError('Unknown parts policy')
+    oe_only=parts_policy=='oe_only'
     vehicle=identity.get('vehicle') or {};type_id=vehicle.get('autototal_type_id')
     context=identity.get('_vin_context') or {};link=context.get('link') or vehicle.get('url') or ''
     if urlsplit(link).hostname!='www3.eoriginal.ro':return dict(status='identity_unconfirmed',products=[],scope=coverage(query,[],[]))
@@ -75,7 +86,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
                 await asyncio.sleep(.5)
             raise RuntimeError('Catalogue navigation did not finish')
         catalog={}
-        if type_id:
+        if type_id and not oe_only:
             await standard_page(10)
             from quote_test_fluids import FLUID_IDS,compartments
             if requested&FLUID_IDS:
@@ -95,7 +106,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         # OEM diagrams identify applications. Price availability is a separate
         # read and cannot erase a successfully identified OEM reference.
         candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400),65,[])
-        groups=defaultdict(list)
+        groups=defaultdict(list);scoped_oe_candidates=[]
         for row in candidates:groups[(row['requested_item'],row.get('position'),row.get('side'))].append(row)
         # Strict scope also applies to the legacy OE target expansion.
         wanted={p['requested_item'] for p in plan}
@@ -106,8 +117,10 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
             if not allowed_part(name,part_query,plan):continue
             if 'filtru' in name and name not in allowed_filters:continue
             if 'buson' in auto._plain(name) and name not in wanted:continue
-            native=[p for row in rows if (p:=oe_identification(row)) is not None]
+            scoped_oe_candidates.extend(rows)
+            native=[p for row in rows if (p:=(oe_only_product(row) if oe_only else oe_identification(row))) is not None]
             if native:await keep(native)
+            if oe_only:continue
             # Keep source variants separate; cap per-family price reads while
             # retaining every identified OEM option for human review.
             for j,row in enumerate(rows[:2]):
@@ -117,7 +130,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
                     options=[dict(p,requires_human_review=True) for p in options]
                 await keep(options)
         found={p['requested_item'] for p in products if p.get('price_ron') is not None}
-        if type_id:
+        if type_id and not oe_only:
             for i,item in enumerate(plan):
                 if item['requested_item'] in found:continue
                 # Generic text/viscosity searches do not establish gearbox or
@@ -128,8 +141,10 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
                 await keep([dict(p,requires_human_review=True) for p in options])
     scope=coverage(query,plan,products)
     scope['operation_components_require_validation']=any(not m.get('complete_repair_bom') for m in identity.get('_component_manifest') or [])
+    if oe_only:
+        candidates=[{k:v for k,v in row.items() if k!='allowed_brands'} for row in scoped_oe_candidates]
     return dict(status='partial' if products else 'no_parts_returned',products=products,
-        identified_oe_candidates=candidates,read_failures=failures,scope=scope,
+        parts_policy=parts_policy,identified_oe_candidates=candidates,read_failures=failures,scope=scope,
         lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')],
         fluid_compartments=fluid_evidence,
         quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',

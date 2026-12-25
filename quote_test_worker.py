@@ -105,12 +105,14 @@ async def execute(root):
     from tecrmi_technical_catalogue import read_technical
     data=json.loads((root/'input.json').read_text(encoding='utf-8'))
     if data.get('history_reuse') is not False:raise ValueError('Independent intake required')
+    parts_policy=data.get('parts_policy','mixed')
+    if parts_policy not in {'mixed','oe_only'}:raise ValueError('Unknown parts policy')
     output=root/'catalogue.json';identity_file=root/'identity.json';hints=root/'vehicle-hints.json'
     # A nonempty identity-only hint prevents legacy fallback to production jobs.
     label=str(data['vehicle']);make=label.split(' ',1)[0]
     from quote_test_identity import hints as identity_hints
     hints.write_text(json.dumps(identity_hints(data)),encoding='utf-8')
-    result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,
+    result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,parts_policy=parts_policy,
         worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),
         technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],
         source_evidence=dict(provider='TecRMI via AutoTotal',captured_at=datetime.now(timezone.utc).isoformat(),
@@ -221,7 +223,7 @@ async def execute(root):
                     if captured_products:
                         result['part_candidates']=list(captured_products.values())
                         from quote_test_planner import propose_parts
-                        result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
+                        result['proposed_parts']=propose_parts(result['part_candidates'],data['query'],parts_policy=parts_policy)
                         checkpoint(result['stage'])
                     return products
                 return tracked
@@ -250,7 +252,7 @@ async def execute(root):
             from quote_test_scope import coverage,scoped_plan
             async def parts_checkpoint(products):
                 result['part_candidates']=part_candidates(products)
-                result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
+                result['proposed_parts']=propose_parts(result['part_candidates'],data['query'],parts_policy=parts_policy)
                 checkpoint('parts_catalogue')
             def parts_diagnostic(phase):
                 result['parts_phase']=phase
@@ -258,7 +260,7 @@ async def execute(root):
             private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,_component_manifest=result.get('operation_component_manifest') or [],
                                   _timing_family=timing_family(result.get('operation_plan') or []))
             try:
-                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic),timeout=350)
+                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic,parts_policy=parts_policy),timeout=350)
                 result.update(parts_status=parts['status'],catalogue_status=parts['status'],
                     scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
                     identified_oe_candidates=parts.get('identified_oe_candidates') or [])

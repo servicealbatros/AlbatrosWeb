@@ -760,8 +760,12 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                             and re.match(r'^screw plug(?:\b|,)', name_norm)
                             and re.search(r'\boil (?:pan|sump)\b', unit_norm)):
                         name_matches = True
+                    # A housing/cover may include a sensor or gasket. Those
+                    # words describe supplied accessories after "contains /
+                    # with", not the identity of the main OE component.
+                    main_description=re.split(r'\b(?:with|incl(?:uding|udes|uded)?|contain(?:s|ing)?|contine|inclusiv|include|cu)\b',name_norm,maxsplit=1)[0]
                     if (not code or not name_matches
-                            or any(term in name_norm for term in target.get("exclude", ()) )):
+                            or any(term in main_description for term in target.get("exclude", ()) )):
                         continue
                     if "nu pentru acest model" in (name_norm + " " + detail_norm):
                         continue

@@ -51,6 +51,26 @@ class Demands(unittest.TestCase):
         self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
 
 class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_complete_thermostat_with_sensor_is_not_confused_with_a_separate_sensor(self):
+        details=[dict(oem='ASSEMBLY',name='Carcasa - termostat, Conține senzor temperatură lichid de răcire',match=1),
+                 dict(oem='SENSOR',name='Senzor temperatura termostat',match=1),
+                 dict(oem='GASKET',name='Garnitura - carcasa termostat',match=1)]
+        value=dict(groups=[dict(units=[dict(details=details)])])
+        target=dict(requested_item='termostat',group_id=1,terms=('termostat',),exclude=('senzor','garnitura'))
+        with patch.object(auto,'_evaluate',AsyncMock(return_value=json.dumps(value))):
+            rows=await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),
+                'SYNTHETIC','termostat',100,targets=[target])
+        self.assertEqual([r['manufacturer_ref'] for r in rows],['ASSEMBLY'])
+
+    async def test_cover_with_gasket_is_kept_but_a_separate_cover_gasket_is_not(self):
+        details=[dict(oem='COVER',name='Cylinder head cover with gasket',match=1),
+                 dict(oem='GASKET',name='Gasket for cylinder head cover',match=1)]
+        target=dict(requested_item='capac chiulasa',group_id=1,terms=('cylinder head cover',),exclude=('gasket',))
+        with patch.object(auto,'_evaluate',AsyncMock(return_value=json.dumps(dict(groups=[dict(units=[dict(details=details)])])))):
+            rows=await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),
+                'SYNTHETIC','capac chiulasa',100,targets=[target])
+        self.assertEqual([r['manufacturer_ref'] for r in rows],['COVER'])
+
     async def test_native_label_after_the_old_twelfth_leaf_is_resolved_without_articles(self):
         tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Piesa mecanica '+str(i)) for i in range(20)])])
         async def read(ws,ident,expression,await_promise):

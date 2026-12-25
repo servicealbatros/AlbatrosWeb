@@ -1,7 +1,7 @@
 import unittest,json
 from unittest.mock import AsyncMock
 from types import SimpleNamespace
-from quote_test_oe_catalogue import select_targets,full_group
+from quote_test_oe_catalogue import select_targets,full_group,positive_timing_family
 from quote_test_scope import scoped_plan
 from autototal_request_worker import _select_vehicle_type,_decoded_drivetrain,_vin_body_models
 from quote_test_labour import select_variant
@@ -11,6 +11,13 @@ def node(g,name,link=1,childs=None):return dict(quickgroupid=str(g),name=name,li
 def vehicle(i,name,**facts):return dict(typeIdField=i,typeNameField=name,typeDetailsField=[dict(addInfoKeyIdField=int(k),addInfoKeyValueField=str(v)) for k,v in facts.items()])
 
 class LinkedOeTests(unittest.TestCase):
+    def test_timing_can_be_resolved_independently_only_from_one_positive_oe_family(self):
+        chain=dict(requested_item='kit distribuție pe lanț',vin_exact=True,match=1)
+        belt=dict(requested_item='kit distribuție pe curea',vin_exact=True,match=0)
+        self.assertEqual(positive_timing_family([chain,belt]),'chain')
+        belt['match']=1
+        self.assertIsNone(positive_timing_family([chain,belt]))
+        self.assertIsNone(positive_timing_family([dict(chain,match=0)]))
     def test_timing_heading_is_replaced_by_real_linked_leaves(self):
         tree=dict(categs=[node(1,'Curea distributie',0,[node(2,'Curea distributie/ Set'),node(3,'Set curea de distributie')])])
         query='distributie pe curea';plan=scoped_plan(query,[])

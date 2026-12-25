@@ -23,6 +23,10 @@ class AccuracyRepairs(unittest.TestCase):
             self.assertIn('transmission_filter',found);self.assertNotIn('oil_filter',found)
         self.assertEqual(family('filtru ulei cutie viteze'),'transmission_filter')
 
+    def test_haldex_oil_is_not_an_engine_oil_request(self):
+        found={p['id'] for p in manifest('ULEI CUTIE VITEZE + ULEI HALDEX')['operations']}
+        self.assertIn('haldex_oil',found);self.assertNotIn('engine_oil',found)
+
     def test_coolant_leak_does_not_select_concentration_check(self):
         row=operation('concentration','Conținut de antigel în lichidul de răcire verificare')
         result=plan('PIERDERI ANTIGEL',[row])

@@ -57,7 +57,7 @@ def manifest(query):
         if re.search(r'\brevizi\w*\b|\bfiltre\b',p):local_filters|=filter_ids
         for ident in local_filters:
             detected.append(dict(id=ident,canonical=library[ident]['canonical']))
-        drivetrain=bool(re.search(r'cuti\w*|transmisi\w*|diferent\w*|\bgrup\b|\bcv\b|\batf\b|\bdtf\b',p))
+        drivetrain=bool(re.search(r'cuti\w*|transmisi\w*|diferent\w*|\bhaldex\b|\bgrup\b|\bcv\b|\batf\b|\bdtf\b',p))
         previous_transmission=drivetrain or transmission_filter
         oil_engine=bool(re.search(r'\brevizi\w*\b|ulei\s+(?:de\s+)?motor',p))
         if re.search(r'^(?:(?:schimb\w*|inlocu\w*)\s+)?ulei\b',p) and not drivetrain:oil_engine=True

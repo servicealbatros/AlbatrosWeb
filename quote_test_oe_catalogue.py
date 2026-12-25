@@ -35,6 +35,11 @@ RULES={
  'charge_air_hose':(r'furtun|conduct',r'supraaliment|admis',('charge air hose','pressure hose','intercooler hose','furtun supraalimentare','furtun aer'),('oil pipe','coolant')),
 }
 
+def positive_timing_family(candidates):
+    found={family(p.get('requested_item')) for p in candidates if p.get('match')==1 and p.get('vin_exact') is True
+           and family(p.get('requested_item')) in {'timing_belt','timing_chain'}}
+    return next(iter(found)).split('_',1)[1] if len(found)==1 else None
+
 FULL_RULES={
  'lower_arm_front':(r'tren fata|suspensie fata|brat suspens',('wishbone','control arm','brat suspensie','brat inf','brat sup','bascula'),('bolt','surub','bucsa','bushing')),
  'stabilizer_link_front':(r'tren fata|bara stabiliz|antiruliu',('stabilizer link','stabiliser link','anti-roll bar link','bieleta antiruliu','bieleta stabiliz'),('bushing','bucsa','bolt','surub')),

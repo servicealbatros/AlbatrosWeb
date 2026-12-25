@@ -109,10 +109,27 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         # OEM diagrams identify applications. Price availability is a separate
         # read and cannot erase a successfully identified OEM reference.
         oe_targets=None
+        timing_probe=oe_only and 'timing_unknown' in requested and timing not in {'belt','chain'}
         if oe_only:
             from quote_test_oe_catalogue import targets
-            oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy',lambda:targets(auto,ws,context,vin,part_query,plan),25,(None,{}))
+            lookup_plan=plan
+            if timing_probe:
+                # An unresolved TecDoc power variant must not block reading
+                # the independent VIN/OE timing family. Probe both narrowly;
+                # only one positively matched native family may resolve it.
+                lookup_plan=plan+[dict(requested_item='kit distribuție pe curea'),dict(requested_item='kit distribuție pe lanț')]
+            oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy',lambda:targets(auto,ws,context,vin,part_query,lookup_plan),25,(None,{}))
         candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
+        if timing_probe:
+            from quote_test_oe_catalogue import positive_timing_family
+            resolved=positive_timing_family(candidates)
+            native_navigation['timing_family_from_oe']=resolved or 'unconfirmed'
+            if resolved:
+                part_query=query+'; distribuție pe '+('lanț' if resolved=='chain' else 'curea')
+                plan=scoped_plan(part_query,auto._independent_plan(part_query),resolved_timing_family=resolved)
+                candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_') or family(p['requested_item'])=='timing_'+resolved]
+            else:
+                candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_')]
         if oe_only and oe_targets is not None:
             from quote_test_oe_catalogue import full_targets
             present={family(p['requested_item']) for p in candidates if p.get('match')==1}

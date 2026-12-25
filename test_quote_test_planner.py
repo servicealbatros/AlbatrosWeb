@@ -33,6 +33,13 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         ambiguous=plan('distributie',[operation('chain','Lanț de distribuție înlocuire'),operation('belt','Curea de distribuție înlocuire')])
         self.assertIsNone(timing_family(ambiguous))
 
+    def test_complete_source_timing_set_is_not_lost_among_subcomponent_rows(self):
+        rows=plan('distributie',[operation('upper','Lanț de distribuție sus înlocuire'),
+            operation('lower','Lanț de distribuție jos înlocuire'),
+            operation('tensioner','Întinzător lanț de distribuție înlocuire'),
+            operation('set','Set lanțuri de distribuție înlocuire')])
+        self.assertEqual(next(r for r in rows if r['intent']=='timing_unknown')['reference'],'set')
+
     async def test_one_failed_detail_keeps_other_independent_norms(self):
         ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei înlocuire')]
         read=AsyncMock(side_effect=[RuntimeError('PRIVATE'),dict(technical_hours=.3,variants=[])])

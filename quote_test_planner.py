@@ -65,6 +65,8 @@ def plan(query,operations):
             candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',text(o['description']))
                         and re.search(r'inlocu|demontare.*montare',text(o['description']))
                         and not re.search(r'capac|carcasa|senzor|verific|reglaj',text(o['description']))]
+            complete_sets=[o for o in candidates if re.search(r'\bset\s+(?:de\s+)?(?:lant|cure)',text(o['description']))]
+            if complete_sets:candidates=complete_sets
         desired=tokens(intent['canonical'])
         exact=[o for o in candidates if tokens(o['description'])==desired]
         if not exact:

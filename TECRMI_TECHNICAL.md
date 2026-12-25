@@ -3,6 +3,8 @@
 Implementare locală, separată de ofertarea comercială. Nu este activată în
 Dashboard sau publicată în producție.
 
+Interfața separată de comparații este descrisă în [QUOTE_TEST_LAB.md](QUOTE_TEST_LAB.md).
+
 ## Acoperire
 
 `tecrmi_technical_catalogue.catalogue()` parcurge întregul arbore furnizat pentru

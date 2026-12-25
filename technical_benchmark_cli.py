@@ -53,7 +53,7 @@ def load_candidates(database):
             data['document_type']='2'
             # Explicit classification only; names/phones are never evidence.
             case={field:data.get(field) for field in ('transaction_id','document_code','vin','registered_car_vin',
-                'vehicle','service_date','status','document_type','parts','labors','customer_type','customer_type_evidence')}
+                'vehicle','registration','service_date','status','document_type','parts','labors','customer_type','customer_type_evidence')}
             case['transaction_id']=str(case['transaction_id'])
             case['customer_type']=case.get('customer_type') or 'unknown'
             case['operation_groups']=operation_groups(data)

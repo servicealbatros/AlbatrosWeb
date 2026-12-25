@@ -1,0 +1,114 @@
+"""One private test run, no business database, outbound messages or supplier orders.
+
+Reuses authenticated Render browser state in a temporary browser context. Never
+exports authentication material and never changes the existing provider tabs.
+"""
+import asyncio
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
+    '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
+    '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd'})
+
+
+def allowed(method,url,resource_type=''):
+    parsed=urlsplit(url)
+    if parsed.scheme not in {'http','https'}:return False
+    if parsed.hostname!='www3.eoriginal.ro':return False
+    if method=='POST':return parsed.path in READ_POSTS
+    if method not in {'GET','HEAD'}:return False
+    if re.search(r'(?:^|/)(?:logout|cart|basket|checkout|order|orders|save|delete|send|reserve|add)(?:/|$)',parsed.path,re.I):return False
+    return resource_type in {'script','stylesheet','image','font','document'} or parsed.path in READ_POSTS or parsed.path=='/'
+
+
+async def execute(root):
+    from playwright.async_api import async_playwright
+    import autototal_request_worker as auto
+    from tecrmi_technical_catalogue import read_technical
+    data=json.loads((root/'input.json').read_text(encoding='utf-8'))
+    if data.get('history_reuse') is not False:raise ValueError('Independent intake required')
+    output=root/'catalogue.json';hints=root/'vehicle-hints.json'
+    # A nonempty identity-only hint prevents legacy fallback to production jobs.
+    hints.write_text(json.dumps({'vin':data['vin'],'vehicle':data['vehicle']}),encoding='utf-8')
+    result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,
+        technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],
+        source_evidence=dict(provider='TecRMI via AutoTotal',captured_at=datetime.now(timezone.utc).isoformat(),
+                             vehicle_identity_verified=False,parts_reference=None,hours_reference=None))
+    async with async_playwright() as pw:
+        browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
+        original=next((p for c in browser.contexts for p in c.pages if urlsplit(p.url).hostname=='www3.eoriginal.ro'),None)
+        if original is None:raise ValueError('AutoTotal tab unavailable')
+        state=await original.context.storage_state()
+        state['cookies']=[c for c in state['cookies'] if c['domain'].lstrip('.') in {'eoriginal.ro','www3.eoriginal.ro'}]
+        state['origins']=[o for o in state['origins'] if urlsplit(o['origin']).hostname=='www3.eoriginal.ro']
+        isolated=await browser.new_context(storage_state=state);state=None
+        try:
+            # Session storage remains inside this browser process/context.
+            session=await original.evaluate('Object.fromEntries(Object.entries(sessionStorage))')
+            await isolated.add_init_script('if(location.origin==="https://www3.eoriginal.ro"){for(const [k,v] of Object.entries('+json.dumps(session)+'))sessionStorage.setItem(k,v);}');session=None
+            blocked=set()
+            async def guard(route):
+                req=route.request
+                if not allowed(req.method,req.url,req.resource_type):
+                    blocked.add((req.method,urlsplit(req.url).path));await route.abort()
+                else:await route.continue_()
+            await isolated.route('**/*',guard)
+            page=await isolated.new_page()
+            await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
+            dev=await isolated.new_cdp_session(page)
+            target_id=(await dev.send('Target.getTargetInfo'))['targetInfo']['targetId']
+            from urllib.request import urlopen
+            targets=json.load(urlopen('http://127.0.0.1:9222/json',timeout=5))
+            target=next(t for t in targets if t['id']==target_id)
+            auto._autototal_target=lambda:target
+            async def responsive():return None
+            auto.ensure_autototal_responsive=responsive
+            # The imported worker sees only this private directory via env vars.
+            await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=240)
+            payload=json.loads(output.read_text(encoding='utf-8'))
+            identity=(payload.get('vehicle') or {}).get('autototal_type_id')
+            if payload.get('vin')!=data['vin'] or not identity:
+                result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
+            else:
+                result['source_evidence']['vehicle_identity_verified']=True
+                # Alternatives stay candidates. Unknown quantity/unit is not 1 pc.
+                result['part_candidates']=[{k:p.get(k) for k in ('part_code','brand','title','name','requested_item','quantity','unit','vin_exact_oe_cross_reference','oe_code')}
+                                           for p in payload.get('products') or []]
+                technical=await asyncio.wait_for(read_technical(1,output,data['vin'],query=data['query']),timeout=45)
+                if not technical.get('operations'):
+                    technical=await asyncio.wait_for(read_technical(1,output,data['vin']),timeout=45)
+                    result['operation_search']='full_catalogue_requires_selection'
+                result['operations']=technical.get('operations') or []
+                ref=data.get('operation_reference') or (result['operations'][0]['reference'] if len(result['operations'])==1 else None)
+                if ref:
+                    detail=await asyncio.wait_for(read_technical(1,output,data['vin'],reference=ref),timeout=45)
+                    result['technical_hours']=detail.get('technical_hours')
+                    result['source_evidence']['hours_reference']=ref
+                    result['technical_details']=detail
+                else:result['reason']='exact_operation_selection_required'
+            result['blocked_read_count']=len(blocked)
+            if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
+        finally:
+            await isolated.close()
+    (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
+
+
+def main():
+    root=Path(sys.argv[1]).resolve()
+    if os.getenv('ALBATROS_DATA_DIR')!=str(root):raise ValueError('Private run directory required')
+    try:asyncio.run(execute(root))
+    except Exception:
+        data=json.loads((root/'input.json').read_text(encoding='utf-8'))
+        (root/'result.json').write_text(json.dumps(dict(status='error',vin=data['vin'],history_reuse=False,
+            error='catalogue_read_failed',message='Citirea catalogului nu s-a încheiat. Verifică sesiunea și reîncearcă.')),encoding='utf-8')
+        return 1
+    return 0
+
+
+if __name__=='__main__':raise SystemExit(main())

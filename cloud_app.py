@@ -97,7 +97,7 @@ class CloudGateway:
             user = POLICY.verify_dashboard_session(request.cookies.get('albatros_reception'))
             if not user:
                 POLICY.require_admin(request.headers.get('authorization'))
-                user = 'master:cloud-administrator' if path == '/master' or path.startswith('/api/dashboard/master/') else 'cloud-administrator'
+                user = 'master:cloud-administrator' if path in {'/master','/acuratete/teste'} or path.startswith('/api/dashboard/master/') else 'cloud-administrator'
             elif POLICY.is_master_session(request.cookies.get('albatros_reception')):
                 user = 'master:' + user
             if method not in {'GET', 'HEAD', 'OPTIONS'} and user not in {'cloud-administrator', 'master:cloud-administrator'}:

@@ -1,0 +1,58 @@
+import json
+from pathlib import Path
+import tempfile
+from unittest import TestCase
+from unittest.mock import AsyncMock,patch
+from fastapi import FastAPI,HTTPException
+from starlette.testclient import TestClient
+import quote_test_lab as lab
+from quote_test_routes import install
+from test_quote_test_lab import fixture
+
+
+class RouteTests(TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.db=self.root/'quote_test_lab'/'laboratory.sqlite3'
+        app=FastAPI()
+        def master(request):
+            if request.headers.get('authorization')!='Bearer test-master':raise HTTPException(403)
+        install(app,self.root,master);self.client=TestClient(app);self.addCleanup(self.client.close)
+        self.auth={'Authorization':'Bearer test-master'}
+        self.mutate=self.auth|{'X-Human-Action':'quote-test-lab'}
+
+    def test_all_lab_data_require_master_and_mutations_require_explicit_action(self):
+        self.assertEqual(self.client.get('/acuratete/teste').status_code,403)
+        self.assertEqual(self.client.get('/api/dashboard/master/quote-tests').status_code,403)
+        self.assertEqual(self.client.post('/api/dashboard/master/quote-tests/batches',json={},headers=self.auth).status_code,403)
+        self.assertEqual(self.client.get('/acuratete/teste',headers=self.auth).status_code,200)
+        self.assertEqual(self.client.get('/api/dashboard/master/quote-tests',headers=self.auth).json()['metrics']['cases'],0)
+
+    def test_case_creation_masking_editing_and_csv_formula_protection(self):
+        batch=self.client.post('/api/dashboard/master/quote-tests/batches',json={},headers=self.mutate).json()['id']
+        case=fixture();case['registration']='=UNTRUSTED';case['customer_name']='PRIVATE NAME'
+        response=self.client.post('/api/dashboard/master/quote-tests/batches/'+batch+'/cases',json={'data':case},headers=self.mutate)
+        self.assertEqual(response.status_code,200);ident=response.json()['id']
+        result=self.client.get('/api/dashboard/master/quote-tests/cases/'+ident,headers=self.auth)
+        self.assertNotIn(case['vin'],result.text);self.assertNotIn('PRIVATE NAME',result.text)
+        view=result.json();data=view['data'];data.pop('vin_masked')
+        updated=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident,json={'data':data,'revision':view['revision']},headers=self.mutate)
+        self.assertEqual(updated.status_code,200)
+        csv=self.client.get('/api/dashboard/master/quote-tests/export.csv',headers=self.auth)
+        self.assertIn("'=UNTRUSTED",csv.text);self.assertNotIn(case['vin'],csv.text)
+
+    def test_run_uses_only_blind_input_and_does_not_call_business_queues(self):
+        batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
+        with patch('quote_test_routes.run_worker',new_callable=AsyncMock) as worker:
+            response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident+'/run',json={},headers=self.mutate)
+            self.assertEqual(response.status_code,202);worker.assert_awaited_once()
+            payload=worker.call_args.args[-1]
+            self.assertNotIn('001-A',json.dumps(payload));self.assertNotIn('references',payload)
+            self.assertFalse(payload['history_reuse'])
+
+    def test_unknown_reference_document_and_revision_conflict_are_explicit(self):
+        response=self.client.get('/api/dashboard/master/quote-tests/cases/missing',headers=self.auth)
+        self.assertEqual(response.status_code,409)
+        batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
+        response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident,json={'data':fixture(),'revision':9},headers=self.mutate)
+        self.assertEqual(response.status_code,409)

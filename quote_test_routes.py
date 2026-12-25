@@ -1,0 +1,182 @@
+"""Master-only laboratory routes; isolated persistence and read-only workers."""
+import asyncio
+import csv
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+from fastapi import BackgroundTasks, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+import quote_test_lab as lab
+
+LOCK=asyncio.Lock()
+
+
+class BatchInput(BaseModel):
+    title:str=Field(default='Comparație ofertare · 20 de devize',min_length=1,max_length=160)
+
+
+class CaseInput(BaseModel):
+    data:dict
+    revision:int=Field(default=1,ge=1)
+
+
+class ReviewInput(BaseModel):
+    run_id:str=Field(max_length=32)
+    evidence:str=Field(min_length=1,max_length=1000)
+    scope_confirmed:bool=False
+    parts:list[dict]=Field(max_length=200)
+    variant_index:int|None=Field(default=None,ge=0)
+
+
+class OperationInput(BaseModel):
+    reference:str=Field(min_length=1,max_length=300)
+
+
+async def run_worker(db,root,run_id,payload):
+    async with LOCK:
+        if not lab.activate_run(db,run_id):return
+        run_root=(root/'runs'/run_id).resolve();run_root.mkdir(parents=True,exist_ok=True)
+        (run_root/'input.json').write_text(json.dumps(payload),encoding='utf-8')
+        env=dict(os.environ)
+        for key in list(env):
+            if key.startswith(('WHATSAPP_','META_')) or key in {'OPENAI_API_KEY','ALBATROS_WORKER_RUN_TOKEN','ADMIN_API_TOKEN','RECEPTION_BRIDGE_SECRET','ALBATROS_PROVIDER_STATE_KEY'}:env.pop(key,None)
+        env.update(ALBATROS_DATA_DIR=str(run_root),ALBATROS_OFFERING_DIR=str(run_root),ROBOT_ENABLED='false')
+        proc=None
+        try:
+            from browser_resources import browser_activity
+            async with browser_activity():
+                proc=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('quote_test_worker.py')),str(run_root),
+                    env=env,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(proc.wait(),timeout=360)
+            result=json.loads((run_root/'result.json').read_text(encoding='utf-8'))
+        except (Exception,asyncio.CancelledError):
+            if proc and proc.returncode is None:
+                proc.kill();await proc.wait()
+            result=dict(status='error',vin=payload['vin'],error='test_interrupted',history_reuse=False)
+        lab.finish_run(db,run_id,result)
+
+
+def install(app,data_root,require_master):
+    root=Path(data_root)/'quote_test_lab';db=root/'laboratory.sqlite3'
+    lab.recover_interrupted(db)
+    def access(request,mutation=False):
+        require_master(request)
+        if mutation and request.headers.get('x-human-action')!='quote-test-lab':
+            raise HTTPException(403,'Acțiune de laborator neconfirmată.')
+    def handle(fn,*args):
+        try:return fn(*args)
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+
+    @app.get('/acuratete/teste')
+    def page(request:Request):
+        access(request)
+        return FileResponse(Path(__file__).parent/'static'/'quote_test_lab.html',headers={'Cache-Control':'no-store'})
+
+    @app.get('/api/dashboard/master/quote-tests')
+    def listing(request:Request):
+        access(request);value=lab.dashboard(db)
+        value['preview']=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true'
+        return JSONResponse(value,headers={'Cache-Control':'no-store'})
+
+    @app.post('/api/dashboard/master/quote-tests/batches')
+    def batch(data:BatchInput,request:Request):
+        access(request,True);return {'id':lab.create_batch(db,data.title)}
+
+    @app.post('/api/dashboard/master/quote-tests/batches/{batch_id}/cases')
+    def add(batch_id:str,data:CaseInput,request:Request):
+        access(request,True);return {'id':handle(lab.add_case,db,batch_id,data.data)}
+
+    @app.post('/api/dashboard/master/quote-tests/cases/{case_id}')
+    def update(case_id:str,data:CaseInput,request:Request):
+        access(request,True)
+        original=handle(lab.read_case,db,case_id)['data']
+        value=dict(data.data)
+        value.setdefault('vin',original['vin'])
+        for doc in (value.get('references') or {}).values():doc.setdefault('vin',original['vin'])
+        handle(lab.update_case,db,case_id,value,data.revision);return {'ok':True}
+
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}')
+    def detail(case_id:str,request:Request):
+        access(request);return handle(lab.public_case,db,case_id)
+
+    @app.post('/api/dashboard/master/quote-tests/cases/{case_id}/read-advisor')
+    async def read_advisor(case_id:str,request:Request):
+        access(request,True)
+        from quote_test_dsm import read_advisor
+        from browser_resources import browser_activity
+        case=handle(lab.read_case,db,case_id)
+        try:
+            async with browser_activity():doc=await asyncio.wait_for(read_advisor(case['data']),timeout=90)
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+        except Exception:raise HTTPException(503,'Citirea DSM nu s-a încheiat. Datele anterioare sunt păstrate.') from None
+        value=dict(case['data']);value['references']={**value['references'],'advisor':doc}
+        handle(lab.update_case,db,case_id,value,case['revision'])
+        return lab.public_case(db,case_id)
+
+    @app.post('/api/dashboard/master/quote-tests/cases/{case_id}/run')
+    async def run(case_id:str,request:Request,background_tasks:BackgroundTasks):
+        access(request,True)
+        if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':
+            raise HTTPException(409,'Previzualizare locală. Rularea din catalog va folosi sesiunile robotului în Render.')
+        run_id,payload=handle(lab.begin_run,db,case_id)
+        background_tasks.add_task(run_worker,db,root,run_id,payload)
+        return JSONResponse({'run_id':run_id,'state':'queued'},status_code=202)
+
+    @app.post('/api/dashboard/master/quote-tests/cases/{case_id}/review')
+    def review(case_id:str,data:ReviewInput,request:Request):
+        access(request,True);handle(lab.review_run,db,case_id,data.run_id,data.model_dump())
+        return lab.public_case(db,case_id)
+
+    @app.post('/api/dashboard/master/quote-tests/cases/{case_id}/operation')
+    def operation(case_id:str,data:OperationInput,request:Request):
+        access(request,True);case=handle(lab.read_case,db,case_id);run=handle(lab.latest_run,db,case_id)
+        if not run or data.reference not in {o['reference'] for o in (run.get('result') or {}).get('operations') or []}:
+            raise HTTPException(409,'Operația nu aparține rezultatului acestui caz.')
+        value=dict(case['data'],operation_reference=data.reference)
+        handle(lab.update_case,db,case_id,value,case['revision']);return {'ok':True}
+
+    @app.post('/api/dashboard/master/quote-tests/batches/{batch_id}/run')
+    async def run_batch(batch_id:str,request:Request,background_tasks:BackgroundTasks):
+        access(request,True)
+        if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':raise HTTPException(409,'Previzualizare locală. Rularea din catalog se face în Render.')
+        with lab.connect(db) as con:ids=[r[0] for r in con.execute('SELECT id FROM lab_cases WHERE batch_id=?',(batch_id,))]
+        queued=[];skipped=[]
+        for ident in ids:
+            try:run_id,payload=lab.begin_run(db,ident)
+            except ValueError as exc:skipped.append(dict(case_id=ident,reason=str(exc)));continue
+            queued.append(run_id);background_tasks.add_task(run_worker,db,root,run_id,payload)
+        return JSONResponse(dict(queued=len(queued),skipped=skipped),status_code=202)
+
+    @app.get('/api/dashboard/master/quote-tests/export.csv')
+    def export(request:Request):
+        access(request);state=lab.dashboard(db);out=io.StringIO();writer=csv.writer(out)
+        writer.writerow(['Lot','Masina','Deviz DSM','Stare test','Ore robot','Ore oferta consilier','Ore factura','Diferenta ore confirmata','Pozitii diferite','Lipsuri','Validare robot'])
+        for c in state['cases']:
+            d=c['data'];cmp=c['comparison'];h=cmp['hours']
+            values=[c['batch_id'],d['registration'],d['work_order_code'],cmp['status'],h['robot'],h['advisor'],h['invoice'],h['invoice_delta'],cmp['differences'],'; '.join(cmp['issues']),(c.get('robot') or {}).get('validation_kind','nevalidat')]
+            # Neutralize spreadsheet formulas in text originating from DSM/imports.
+            writer.writerow(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in values])
+        return Response('\ufeff'+out.getvalue(),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="comparatii-ofertare.csv"','Cache-Control':'no-store'})
+
+    @app.post('/api/dashboard/master/quote-tests/batches/{batch_id}/prepare')
+    def prepare(batch_id:str,request:Request):
+        access(request,True)
+        from technical_benchmark_cli import load_candidates,candidate_selection
+        # Only the existing mirror is read; no import/synchronization is started.
+        source=Path(data_root)/'dsm_history.sqlite3'
+        if not source.exists():raise HTTPException(409,'Copia de istoric DSM nu este disponibilă în acest mediu.')
+        rows,snapshot=load_candidates(source)
+        with lab.connect(db) as con:
+            if con.execute('SELECT 1 FROM lab_cases WHERE batch_id=?',(batch_id,)).fetchone():
+                raise HTTPException(409,'Lotul conține deja cazuri; pregătirea nu le suprascrie.')
+        selected=candidate_selection(rows,20);ids=[]
+        for c in selected:
+            ids.append(handle(lab.add_case,db,batch_id,dict(vin=c['vin'],registration=c.get('registration') or '',vehicle=c['vehicle'],
+                work_group=', '.join(c['operation_groups']),work_order_id=c['transaction_id'],work_order_code=c['document_code'],
+                intake='',intake_source='',customer_type='unknown',references={})))
+        return dict(created=len(ids),ids=ids,snapshot=snapshot,
+                    message='Candidați pregătiți. Completează solicitarea inițială și documentele de referință; niciun test nu este declarat executat.')

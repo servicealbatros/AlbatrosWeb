@@ -19,6 +19,8 @@ def navigation_style() -> bytes:
 
 async def with_navigation_style(path: str, response):
     """Leave route behavior, forms, permissions and non-HTML responses intact."""
+    if path.rstrip('/') == '/acuratete/teste':
+        return response  # The isolated laboratory supplies its own navigation.
     if (path.strip('/').split('/')[0] not in PAGE_ROOTS
             or response.status_code != 200
             or 'text/html' not in response.headers.get('content-type', '')

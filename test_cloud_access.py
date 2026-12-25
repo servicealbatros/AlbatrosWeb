@@ -30,6 +30,18 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_quote_laboratory_is_separate_and_requires_master(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'RECEPTION_BRIDGE_URL':''}):
+            with TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.85',50000)) as client:
+                path='/api/dashboard/master/quote-tests'
+                self.assertEqual(client.get(path).status_code,401)
+                self.assertEqual(client.get('/acuratete/teste').status_code,401)
+                headers={'Authorization':'Bearer test-administrator-secret'}
+                self.assertEqual(client.get(path,headers=headers).status_code,200)
+                self.assertEqual(client.get('/acuratete/teste',headers=headers).status_code,200)
+                self.assertEqual(client.post(path+'/batches',json={},headers=headers).status_code,403)
+
     def test_warranty_register_and_staff_permissions_require_dashboard_and_master(self):
         import app as core
         from unittest.mock import patch

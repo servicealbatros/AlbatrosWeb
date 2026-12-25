@@ -9416,7 +9416,7 @@ body{{margin:0;background:#f4f6f8;color:#18212b;font-family:Arial,sans-serif}}.w
 .stats{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}}.stat{{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:16px}}.value{{font-size:30px;font-weight:900;margin-top:6px}}.label{{color:#6b7280;font-size:12px;text-transform:uppercase}}
 .bar{{height:14px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin-top:10px}}.fill{{height:100%;background:#16a34a}}
 .table{{overflow:auto;background:#fff;border-radius:12px;border:1px solid #e5e7eb}}table{{border-collapse:collapse;width:100%;min-width:2600px}}th,td{{padding:10px;border-bottom:1px solid #e5e7eb;text-align:left;vertical-align:top}}th{{background:#111827;color:#fff}}input,select,textarea{{border:1px solid #d1d5db;border-radius:7px;padding:8px;max-width:210px}}textarea{{min-width:190px;min-height:68px;resize:vertical}}td input[type=number]{{width:62px}}small{{color:#6b7280}}@media(max-width:900px){{.stats{{grid-template-columns:1fr 1fr}}}}
-</style></head><body><div class="wrap"><div class="top"><div><h1>Măsurare acuratețe</h1><div>Progres măsurat către pragul de 90%; numai rezultate confirmate de consilier.</div></div><a href="/cereri">Înapoi la cereri</a></div>
+</style></head><body><div class="wrap"><div class="top"><div><h1>Măsurare acuratețe</h1><div>Progres măsurat către pragul de 90%; numai rezultate confirmate de consilier.</div></div><div><a href="/acuratete/teste">Laborator de ofertare</a> <a href="/cereri">Înapoi la cereri</a></div></div>
 <div class="verdict {snapshot['verdict_class']}">{_escape_html(snapshot['verdict'])}</div>
 <div class="stats">
 <div class="stat"><div class="label">Piese corecte</div><div class="value">{pct(snapshot['parts_accuracy'])}</div><div>{snapshot['parts_correct']} / {snapshot['parts_total']} verificate</div><div class="bar"><div class="fill" style="width:{min(100,snapshot['parts_accuracy'])}%"></div></div></div>
@@ -13273,6 +13273,9 @@ async def dsm_vehicle_lookup(registration: str, request: Request):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except DsmReadOnlyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+from quote_test_routes import install as install_quote_test_lab
+install_quote_test_lab(app, DATA_DIR, _master_access)
 
 # ACCEPTARE OFERTA - REGULA DE SISTEM
 # Orice flux viitor care muta cererea in "acceptat" trebuie sa verifice:

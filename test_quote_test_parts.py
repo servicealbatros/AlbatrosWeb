@@ -13,7 +13,7 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
         import json
         import autototal_request_worker as auto
         item=dict(requested_item='filtru ulei',search='filtru ulei',kind=r'FILTRU\s+ULEI',identification_only=True,
-                  native_articles=[dict(code='HIDDEN',brand='MANNFILTER',name='FILTRU ULEI',source_type_id='1',source_generic_article_id='7')])
+                  native_articles=[dict(code='HIDDEN',brand='MANNFILTER',name='FILTRU, ULEI',source_type_id='1',source_generic_article_id='7')])
         catalog=dict(categs=[dict(i='filters',c=[dict(i='oil',t='Filtru ulei')])])
         cards=[dict(title='BOSCH VISIBLE | FILTRU ULEI',text='FILTRU ULEI',url='https://www3.eoriginal.ro/')]
         with patch.object(auto,'_evaluate',new=AsyncMock(return_value=json.dumps({'7':'Filtru ulei'}))),patch.object(auto,'_wait_value',new=AsyncMock(return_value=json.dumps(cards))),patch.object(auto.asyncio,'sleep',new=AsyncMock()):

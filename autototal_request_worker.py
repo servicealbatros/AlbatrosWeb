@@ -1288,7 +1288,7 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
         diag['structured_articles_available']=len(structured)
         # Native responses include articles that the UI has not paginated into
         # visible cards. Codes and brands remain those returned by the source.
-        cards.extend(dict(title=r['brand']+' '+r['code']+' | '+r['name'],text=r['name'],url=url) for r in structured)
+        cards.extend(dict(title=r['brand']+' '+r['code']+' | '+re.sub(r'[^\w\s]',' ',r['name']),text=r['name'],url=url) for r in structured)
     for card in cards:
         head = (card.get("title") or (card.get("text") or "").splitlines()[0]).strip()
         upper = head.upper()

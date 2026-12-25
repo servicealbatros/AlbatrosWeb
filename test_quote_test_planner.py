@@ -11,14 +11,15 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
     def test_native_toothed_belt_is_a_timing_operation_not_an_accessory_belt(self):
         value=plan('schimb distributie',[operation('timing','Set de curea dințată înlocuire'),operation('drive','Curea agregate înlocuire')])
         self.assertEqual(value[0]['reference'],'timing')
+        self.assertEqual(timing_family(value),'belt')
+        value=plan('schimb distributie',[operation('timing','Curea dințată înlocuire'),operation('idler','Rolă de ghidare pentru cureaua dințată înlocuire')])
+        self.assertEqual(value[0]['reference'],'timing')
 
     def test_timing_inspection_does_not_turn_into_a_replacement_norm(self):
         value=plan('verificare distributie',[operation('replace','Curea dințată înlocuire')])
         timing=next(v for v in value if v['intent']=='timing_unknown')
         self.assertNotEqual(timing['reference'],'replace')
-        self.assertEqual(timing_family(value),'belt')
-        value=plan('schimb distributie',[operation('timing','Curea dințată înlocuire'),operation('idler','Rolă de ghidare pentru cureaua dințată înlocuire')])
-        self.assertEqual(value[0]['reference'],'timing')
+        self.assertIsNone(timing_family(value))
 
     async def test_source_aliases_must_return_identical_work_ids_before_selection(self):
         ops=[operation('a','Filtrul spațiului de habitaclu înlocuire'),operation('b','Filtrul spațiului de habitaclu înlocuire')]

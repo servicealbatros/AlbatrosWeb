@@ -83,6 +83,7 @@ def plan(query,operations):
             candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
         if intent['id']=='timing_unknown':
             candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',native_label(o['description']))
+                        and re.search(r'^(?:set\s+(?:de\s+)?)?(?:curea|lant)',native_label(o['description']))
                         and re.search(r'inlocu|demontare.*montare',text(o['description']))
                         and not re.search(r'capac|carcasa|senzor|verific|reglaj',text(o['description']))]
             complete_sets=[o for o in candidates if re.search(r'\bset\s+(?:de\s+)?(?:lant|cure)',text(o['description']))]

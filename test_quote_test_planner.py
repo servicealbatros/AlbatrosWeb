@@ -12,6 +12,8 @@ class PlannerTests(unittest.IsolatedAsyncioTestCase):
         value=plan('schimb distributie',[operation('timing','Set de curea dințată înlocuire'),operation('drive','Curea agregate înlocuire')])
         self.assertEqual(value[0]['reference'],'timing')
         self.assertEqual(timing_family(value),'belt')
+        value=plan('schimb distributie',[operation('timing','Curea dințată înlocuire'),operation('idler','Rolă de ghidare pentru cureaua dințată înlocuire')])
+        self.assertEqual(value[0]['reference'],'timing')
 
     async def test_source_aliases_must_return_identical_work_ids_before_selection(self):
         ops=[operation('a','Filtrul spațiului de habitaclu înlocuire'),operation('b','Filtrul spațiului de habitaclu înlocuire')]

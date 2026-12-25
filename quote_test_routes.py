@@ -113,6 +113,15 @@ def install(app,data_root,require_master):
         except Exception:raise HTTPException(503,'Contractul sursei nu a putut fi citit.') from None
         return JSONResponse({'assets':result},headers={'Cache-Control':'no-store'})
 
+    @app.get('/api/dashboard/master/quote-tests/live-candidate-pool')
+    async def live_pool(request:Request,offset:int=0):
+        access(request)
+        if not 0<=offset<=10000:raise HTTPException(400,'Pagină invalidă.')
+        from quote_test_dsm import live_candidates
+        try:result=await asyncio.wait_for(live_candidates(offset),timeout=30)
+        except Exception:raise HTTPException(503,'Lista DSM nu a putut fi citită.') from None
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+
     @app.post('/api/dashboard/master/quote-tests/batches')
     def batch(data:BatchInput,request:Request):
         access(request,True);return {'id':lab.create_batch(db,data.title)}

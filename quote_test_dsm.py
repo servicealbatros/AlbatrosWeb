@@ -12,7 +12,7 @@ async def probe(cases):
     from dsm_open_orders_readonly import _evaluate
     if not 1<=len(cases)<=20:raise ValueError('Selectează între 1 și 20 de documente.')
     for c in cases:
-        if not str(c.get('id') or '').isdigit() or not re.fullmatch('[A-HJ-NPR-Z0-9]{17}',c.get('vin') or ''):
+        if not str(c.get('id') or '').isdigit() or (not c.get('resolve_identity') and not re.fullmatch('[A-HJ-NPR-Z0-9]{17}',c.get('vin') or '')):
             raise ValueError('Identitate de document invalidă.')
     expression=r'''(async()=>{
       const inputs=__CASES__,out=[];
@@ -32,6 +32,8 @@ async def probe(cases):
       };
       for(const input of inputs){try{
         const p=await read('/special/transaction/get_transaction/'+input.id),h=p.transaction||{};
+        if(input.resolve_identity===true&&!input.vin)input.vin=String(h.car_body_series||'').trim().toUpperCase();
+        if(!/^[A-HJ-NPR-Z0-9]{17}$/.test(input.vin||''))throw Error('missing identity');
         if(String(h.transaction_head__id)!==input.id||String(h.car_body_series||'').trim().toUpperCase()!==input.vin
           ||(input.code&&h.transaction_head__code!==input.code))throw Error('identity mismatch');
         const [car,client]=await Promise.all([
@@ -93,7 +95,33 @@ async def probe(cases):
       }catch(e){out.push({id:input.id,error:'reference_read_failed'});}}
       return JSON.stringify(out);
     })()'''.replace('__CASES__',json.dumps(cases))
-    return await _evaluate(expression)
+    result=await _evaluate(expression)
+    if any(c.get('resolve_parent') for c in cases):
+        from dsm_readonly import _search_transactions
+        for doc,case in zip(result,cases):
+            if not case.get('resolve_parent') or doc.get('error') or str(doc.get('parent_type'))!='1' or not doc.get('parent_code'):continue
+            rows=await _search_transactions(str(doc.get('registration') or ''))
+            ids={str(r.get('transaction_id')) for r in rows if str(r.get('transaction_type'))=='1'
+                 and (r.get('transaction_head__code') or r.get('code'))==doc['parent_code']
+                 and str(r.get('transaction_id') or '').isdigit()}
+            doc['parent_ids']=sorted(ids)
+    return result
+
+async def live_candidates(offset=0):
+    from dsm_open_orders_readonly import _listing_page
+    page=await _listing_page(offset);rows=page.get('rows') or [];out=[]
+    for r in rows:
+        ident=str(r.get('transaction_id') or r.get('id') or '')
+        status=str(r.get('status') or r.get('transaction_head__status') or '')
+        code=str(r.get('code') or r.get('transaction_head__code') or '')
+        if not ident.isdigit() or status not in {'billed','closed'} or not re.match(r'(?:PHDEV|ALB)-\d+',code,re.I):continue
+        out.append(dict(id=ident,code=code,status=status,
+            registration=str(r.get('car_no') or r.get('car_number') or ''),
+            vehicle=str(r.get('car') or ''),vin=str(r.get('car_body_series') or ''),
+            description=str(r.get('description') or r.get('transaction_head__description') or '')[:4000],
+            service_date=str(r.get('record_date') or r.get('transaction_head__date') or '')))
+    return dict(candidates=out,page_rows=len(rows),offset=offset,next_offset=offset+len(rows),
+        has_more=len(rows)>=int(page.get('limit') or 100),read_only=True)
 
 
 def document(payload,vin,expected_id):

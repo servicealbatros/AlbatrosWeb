@@ -129,8 +129,10 @@ async def extract(read,identity,vin,query,operations,explicit_reference=None):
         except Exception as exc:
             failures.append(dict(reference=reference,exception=type(exc).__name__))
     single=details[0] if len(details)==1 else None
+    from quote_test_labour import calculate
+    calculation=calculate(suggestions,details)
     return dict(operation_plan=suggestions,operation_details=details,
-        technical_hours=single.get('technical_hours') if single and (explicit_reference or len(suggestions)==1) else None,
+        technical_hours=calculation['technical_hours'],labour_calculation=calculation,
         hours_reference=references[0] if single else None,
         technical_details=single,technical_detail_failures=failures,
         labour_status='source_rows_captured' if details else 'selection_required',

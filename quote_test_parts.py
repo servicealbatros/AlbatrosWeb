@@ -38,18 +38,28 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     target=auto._autototal_target()
     async with auto.websockets.connect(target['webSocketDebuggerUrl'],max_size=32_000_000) as ws:
         base=link.split('#',1)[0]
+        async def standard_page(call_id):
+            await auto._evaluate(ws,call_id,'location.href='+json.dumps(base+'#/standard?ti='+str(type_id))+';true')
+            # Returning from the oil page is a full navigation. Do not issue
+            # authenticated reads until the native page/axios context exists.
+            await asyncio.sleep(2)
+            for attempt in range(20):
+                try:
+                    if await auto._evaluate(ws,call_id+attempt+1,"document.readyState==='complete' && typeof section!=='undefined'"):return
+                except RuntimeError as exc:
+                    if not any(w in str(exc).casefold() for w in ('context','navigat','target')):raise
+                await asyncio.sleep(.5)
+            raise RuntimeError('Catalogue navigation did not finish')
         catalog={}
         if type_id:
-            await auto._evaluate(ws,10,'location.href='+json.dumps(base+'#/standard?ti='+str(type_id))+';true')
-            await asyncio.sleep(2)
+            await standard_page(10)
             if 'engine_oil' in requested:
                 req=await bounded('oil_specification',lambda:auto._engine_oil_requirements(ws,str(type_id),100,None,vin),20,{})
                 req.update(oe_brand=vehicle.get('make') or '',oe_only=True)
                 diagnostic('oil_requirements_available' if req.get('engine_oil_options') else 'oil_requirements_missing')
                 if req.get('engine_oil_options'):
                     await keep(await bounded('engine_oil',lambda:auto._discover_engine_oil(ws,req,200),45,[]))
-            await auto._evaluate(ws,11,'location.href='+json.dumps(base+'#/standard?ti='+str(type_id))+';true')
-            await asyncio.sleep(1)
+            await standard_page(40)
             catalog=await bounded('standard_categories',lambda:auto._standard_categories(ws,str(type_id),300),20,{})
         # OEM diagrams identify applications. Price availability is a separate
         # read and cannot erase a successfully identified OEM reference.

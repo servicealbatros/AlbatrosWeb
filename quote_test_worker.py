@@ -183,6 +183,14 @@ async def execute(root):
                     await evaluate(ws,call_id,'location.href='+json.dumps(vin_context['link'])+';true')
                     return json.dumps(vin_context)
                 value=await evaluate(ws,call_id,expression,await_promise)
+                if 'article-card' in expression:
+                    try:
+                        cards=json.loads(value) if isinstance(value,str) else value
+                        if isinstance(cards,list):
+                            result['card_diagnostics']=dict(cards=len(cards),
+                                with_price_label=sum(bool(re.search(r'pre[tț]',str(c.get('text') or ''),re.I)) for c in cards),
+                                with_expected_sale_price=sum(bool(re.search(r'Pret vanzare \(cu TVA\)\s*[0-9]',str(c.get('text') or ''),re.I)) for c in cards))
+                    except (ValueError,TypeError,AttributeError):pass
                 if '/search/searchVin' in expression:
                     captured=identity_response(value)
                     if captured:vin_context=captured;vin_read_at=time.monotonic()

@@ -14,6 +14,7 @@ import traceback
 from urllib.parse import urlsplit
 
 READ_POSTS=frozenset({'/search/searchVin','/search/doSearch','/car/get-lcar-categ',
+    '/car/get-lcar-groups','/car/getArticles','/search/getArticles',
     '/car/getCategs','/car/getSubCategs','/car/capacitati-umplere',
     '/car/repair/getRepair','/car/repair/getRepairTime','/car/repair/getProd'})
 
@@ -54,9 +55,10 @@ async def execute(root):
     from tecrmi_technical_catalogue import read_technical
     data=json.loads((root/'input.json').read_text(encoding='utf-8'))
     if data.get('history_reuse') is not False:raise ValueError('Independent intake required')
-    output=root/'catalogue.json';hints=root/'vehicle-hints.json'
+    output=root/'catalogue.json';identity_file=root/'identity.json';hints=root/'vehicle-hints.json'
     # A nonempty identity-only hint prevents legacy fallback to production jobs.
-    hints.write_text(json.dumps({'vin':data['vin'],'vehicle':data['vehicle']}),encoding='utf-8')
+    label=str(data['vehicle']);make=label.split(' ',1)[0]
+    hints.write_text(json.dumps({'vin':data['vin'],'vehicle':label,'make':make,'model':label[len(make):].strip()}),encoding='utf-8')
     result=dict(vin=data['vin'],status='needs_review',history_reuse=False,parts=None,
         technical_hours=None,scope_confirmed=False,part_candidates=[],operations=[],
         source_evidence=dict(provider='TecRMI via AutoTotal',captured_at=datetime.now(timezone.utc).isoformat(),
@@ -64,6 +66,11 @@ async def execute(root):
     def checkpoint(stage):
         result['stage']=stage
         (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
+    def blocked_diagnostics(blocked):
+        result['blocked_read_count']=len(blocked)
+        result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:car|search)/(?:[A-Za-z-]+/){0,3}[A-Za-z-]+',path)
+                                                   else '[other_resource]') for method,path in blocked})
+        checkpoint(result['stage'])
     checkpoint('browser_connect')
     async with async_playwright() as pw:
         browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=15000)
@@ -82,7 +89,7 @@ async def execute(root):
             async def guard(route):
                 req=route.request
                 if not allowed(req.method,req.url,req.resource_type):
-                    blocked.add((req.method,urlsplit(req.url).path));await route.abort()
+                    blocked.add((req.method,urlsplit(req.url).path));blocked_diagnostics(blocked);await route.abort()
                 else:await route.continue_()
             await isolated.route('**/*',guard)
             checkpoint('catalogue_page')
@@ -98,44 +105,53 @@ async def execute(root):
                 id=target_id,url=page.url,
                 webSocketDebuggerUrl='ws://127.0.0.1:9222/devtools/page/'+target_id))
             auto._autototal_target=lambda:target
+            evaluate=auto._evaluate
+            async def observed(ws,call_id,expression,await_promise=False):
+                result['last_read']=next((p for p in READ_POSTS if p in expression),'page_script')
+                checkpoint(result['stage'])
+                return await evaluate(ws,call_id,expression,await_promise)
+            auto._evaluate=observed
             async def responsive():return None
             auto.ensure_autototal_responsive=responsive
             # The imported worker sees only this private directory via env vars.
-            checkpoint('parts_catalogue')
-            await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=240)
-            payload=json.loads(output.read_text(encoding='utf-8'))
-            result['catalogue_status']=payload.get('status')
-            if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
+            checkpoint('vehicle_identification')
+            await asyncio.wait_for(auto.run(1,data['vin'],data['query'],identity_file,hints_path=hints,identification_only=True),timeout=90)
+            payload=json.loads(identity_file.read_text(encoding='utf-8'))
+            result['identity_status']=payload.get('status')
             identity=(payload.get('vehicle') or {}).get('autototal_type_id')
             if payload.get('vin')!=data['vin'] or not identity:
                 result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
             else:
                 result['source_evidence']['vehicle_identity_verified']=True
-                # Alternatives stay candidates. Unknown quantity/unit is not 1 pc.
-                result['part_candidates']=part_candidates(payload.get('products') or [])
                 checkpoint('technical_catalogue')
-                technical=await asyncio.wait_for(read_technical(1,output,data['vin'],query=data['query']),timeout=45)
-                if not technical.get('operations'):
-                    technical=await asyncio.wait_for(read_technical(1,output,data['vin']),timeout=45)
-                    result['operation_search']='full_catalogue_requires_selection'
-                result['operations']=technical.get('operations') or []
-                ref=data.get('operation_reference') or (result['operations'][0]['reference'] if len(result['operations'])==1 else None)
-                if ref:
+                try:
+                    technical=await asyncio.wait_for(read_technical(1,identity_file,data['vin']),timeout=45)
+                    result['operations']=technical.get('operations') or []
                     checkpoint('technical_detail')
-                    detail=await asyncio.wait_for(read_technical(1,output,data['vin'],reference=ref),timeout=45)
-                    result['technical_hours']=detail.get('technical_hours')
-                    result['source_evidence']['hours_reference']=ref
-                    result['technical_details']=detail
-                else:result['reason']='exact_operation_selection_required'
+                    from quote_test_planner import extract
+                    proposal=await asyncio.wait_for(extract(read_technical,identity_file,data['vin'],data['query'],
+                        result['operations'],data.get('operation_reference')),timeout=90)
+                    result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
+                    result.update(proposal)
+                except Exception as exc:
+                    result['labour_status']='read_failed';result['technical_exception']=type(exc).__name__
+                    result['technical_error_category']=failure_category(str(exc))
+            # Parts cannot hold the already captured technical result hostage.
+            checkpoint('parts_catalogue')
+            try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=180)
+            except asyncio.TimeoutError:result['parts_status']='read_timeout'
+            if output.exists():
+                payload=json.loads(output.read_text(encoding='utf-8'))
+                if payload.get('vin')!=data['vin']:raise ValueError('Vehicle mismatch')
+                result['catalogue_status']=payload.get('status')
+                result.setdefault('parts_status',payload.get('status'))
+                if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
+                result['part_candidates']=part_candidates(payload.get('products') or [])
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')
         finally:
-            result['blocked_read_count']=len(blocked) if 'blocked' in locals() else 0
-            # Only endpoint patterns, without URL queries, credentials or VINs.
-            result['blocked_paths']=sorted({method+' '+(path if re.fullmatch(r'/(?:car|search)/(?:[A-Za-z-]+/){0,3}[A-Za-z-]+',path)
-                                                       else '[other_resource]') for method,path in blocked}) if 'blocked' in locals() else []
-            (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
+            blocked_diagnostics(blocked if 'blocked' in locals() else set())
             await isolated.close()
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
 

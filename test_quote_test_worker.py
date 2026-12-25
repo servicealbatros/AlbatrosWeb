@@ -10,6 +10,12 @@ import quote_test_worker as worker
 
 
 class WorkerFailureTests(TestCase):
+    def test_catalogue_article_reads_are_allowed_but_orders_remain_blocked(self):
+        for path in ('/car/get-lcar-groups','/car/getArticles','/search/getArticles'):
+            self.assertTrue(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))
+        for path in ('/cart/add','/order/save','/search/send','/car/delete'):
+            self.assertFalse(worker.allowed('POST','https://www3.eoriginal.ro'+path,'xhr'))
+
     def test_existing_supplier_code_contract_and_unknown_quantity(self):
         value=worker.part_candidates([dict(manufacturer_ref='SYNTHETIC',brand='BRAND',description='Source description')])[0]
         self.assertEqual(value['part_code'],'SYNTHETIC')

@@ -50,9 +50,19 @@ class LinkedOeTests(unittest.TestCase):
 
     def test_single_native_type_cannot_override_contradictory_facts(self):
         row=vehicle(1,'2.0',**{'-4':'ABCD','5':110,'6':1997,'3':'201001','4':'201412'})
-        for kwargs in (dict(year=2016),dict(power_kw=150),dict(displacement_cc=1598),dict(engine='XYZW')):
+        for kwargs in (dict(year=2016),dict(power_kw=150),dict(displacement_cc=1598)):
             facts=dict(lx_name='',engine='ABCD',drivetrain='',year=2013,power_kw=110,displacement_cc=1997);facts.update(kwargs)
             self.assertIsNone(_select_vehicle_type([row],**facts))
+
+    def test_unknown_decoder_aggregate_id_does_not_replace_a_native_vin_engine_code(self):
+        row=vehicle(1,'320 d Mild-Hybrid',**{'-4':'B47 D20 B','5':140,'6':1995,'3':'202003'})
+        self.assertIsNotNone(_select_vehicle_type([row],'320d','XD5O','',2021,140,displacement_cc=1995))
+        self.assertIsNone(_select_vehicle_type([row],'320d','XD5O','',2019,140,displacement_cc=1995))
+
+    def test_internal_decoder_id_cannot_veto_a_native_matching_dsm_engine_set(self):
+        rows=[vehicle(1,'320 d xDrive',**{'-4':'B47 D20 B','5':140,'6':1995,'3':'201801'}),vehicle(2,'318 d',**{'-4':'OTHER','5':110,'6':1995,'3':'201801'})]
+        value=_select_vehicle_type(rows,'320dX','XD5O','4x4',2019,140,displacement_cc=1995,engine_candidates='B47D20A/B47D20B')
+        self.assertEqual(value['typeIdField'],1)
 
     def test_native_gearbox_selects_qualified_norm_not_largest_time(self):
         options=[dict(qualifiers='Standard',technical_hours=14.5),dict(qualifiers='cu cutie de viteze automată',technical_hours=15.42)]
@@ -69,6 +79,17 @@ class LinkedOeTests(unittest.TestCase):
             self.assertFalse(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
 
 class OriginalCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vin_model_types_use_the_verified_native_vin_contract(self):
+        from unittest.mock import patch
+        import autototal_request_worker as auto
+        rows=[vehicle(8,'2.0 TDI',**{'-4':'CODE','5':110})]
+        source=dict(link='https://www3.eoriginal.ro/auto/vin/SYNTHETIC',td_catalog=dict(brands=[dict(makeIdField=12)],models=[dict(rangeIdField=34,rangeNameField='Native model')]))
+        with patch.object(auto,'_evaluate',AsyncMock(return_value=json.dumps(rows))) as read:
+            value=await auto._standard_vin_types(None,source,'Native model',expected_vin='TEST0000000000001')
+        self.assertEqual(value,rows)
+        expression=read.await_args.args[2]
+        self.assertIn('/search/searchVin',expression);self.assertIn('"model": 34',expression);self.assertNotIn('/car/getTypes',expression)
+
     async def test_native_image_parts_keep_source_match_without_inventing_applicability(self):
         parts=[dict(oem='OE-1',name='BRAT INF',match=0,attributes=None),dict(oem='OE-2',name='BRAT INF',match=1,attributes=[])]
         auto=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=[json.dumps([dict(unitid='UNIT',name='Tren față')]),json.dumps(dict(repere=parts,coord=[]))]))

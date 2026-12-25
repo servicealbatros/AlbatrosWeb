@@ -39,7 +39,7 @@ async def probe(vin,query,vehicle_label):
                 wanted=vehicle_label.split(' ',1)[1] if ' ' in vehicle_label else vehicle_label
                 models=auto._rank_standard_models(td.get('models') or [],wanted)
                 out['legacy_first_model']=models[0] if models else None
-                types=td.get('types') or await auto._standard_vin_types(ws,identification,wanted,10010)
+                types=td.get('types') or await auto._standard_vin_types(ws,identification,wanted,10010,expected_vin=vin)
                 out['resolved_type_candidates']=types
                 out['direct_model_type_reads']=[]
                 for i,model in enumerate(models[:0]):

@@ -119,6 +119,12 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                 # only one positively matched native family may resolve it.
                 lookup_plan=plan+[dict(requested_item='kit distribuție pe curea'),dict(requested_item='kit distribuție pe lanț')]
             oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy',lambda:targets(auto,ws,context,vin,part_query,lookup_plan),25,(None,{}))
+            if oe_targets is None and any(f['phase']=='vin_oe_linked_taxonomy' for f in failures):
+                oe_targets,native_navigation=await bounded('vin_oe_linked_taxonomy_retry',lambda:targets(auto,ws,context,vin,part_query,lookup_plan,call_id=280),25,(None,{}))
+                if oe_targets is not None:
+                    for failure in failures:
+                        if failure['phase']=='vin_oe_linked_taxonomy':failure['recovered']=True
+                    native_navigation['taxonomy_retry_recovered']=True
         candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
         if timing_probe:
             from quote_test_oe_catalogue import positive_timing_family

@@ -301,12 +301,16 @@ def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrai
     pool={compact(x) for x in re.split(r'[,/;|]+',str(engine_candidates or '')) if compact(x)}
     # A DSM list is a set of admissible engine codes, never one exact VIN code.
     exact_primary=bool(primary and any(primary==compact(e) for r in types or [] for e in _type_detail(r,-4)))
+    primary_family_known=bool(primary and any(primary[:3]==compact(e)[:3] for r in types or [] for e in _type_detail(r,-4)))
     compatible=[];evidence={}
     for row in types or []:
         engines={compact(x) for x in _type_detail(row,-4)}
         exact=primary in engines if primary else False
-        if primary and re.fullmatch(r'(?:[A-Z]{3,5}|[A-Z]{1,5}[0-9][A-Z0-9]{1,9})',primary) and engines and not any(e[:3]==primary[:3] for e in engines):continue
-        secondary=bool(pool&engines) and (not primary or any(x[:3]==primary[:3] for x in pool&engines))
+        # A decoder's proprietary aggregate ID is not necessarily a TecDoc
+        # engine code (BMW, for example, exposes separate internal identifiers).
+        # Only a code recognized in the candidate engine domain can exclude a
+        # different code. Year, power, capacity and gearbox remain hard guards.
+        secondary=bool(pool&engines) and (not primary or not primary_family_known or any(x[:3]==primary[:3] for x in pool&engines))
         if exact_primary and engines and not exact:continue
         if not exact_primary and pool and any(pool&{compact(e) for e in _type_detail(r,-4)} for r in types or []) and engines and not secondary:continue
         powers=[float(x.replace(',','.')) for x in _type_detail(row,5) if re.fullmatch(r'\d+(?:[.,]\d+)?',x)]
@@ -832,7 +836,7 @@ def _vin_body_models(models,wanted):
 
 
 async def _standard_vin_types(ws, identification: dict, wanted_model: str,
-                              call_id: int = 50) -> list[dict]:
+                              call_id: int = 50, *, expected_vin=None) -> list[dict]:
     """Complete a VIN decode through AutoTotal's standard catalogue.
 
     Some VINs return the exact OE/Laximo vehicle plus TecDoc brand/models, but
@@ -848,6 +852,16 @@ async def _standard_vin_types(ws, identification: dict, wanted_model: str,
     link = str(identification.get("link") or "")
     if not model_id or not link:
         return []
+    brands=td_catalog.get('brands') or []
+    if expected_vin and len(brands)==1 and brands[0].get('makeIdField'):
+        # Verified native vinSearch('model') contract. getTypes(modelID) is a
+        # separate legacy catalogue, and window.td is a boot-time snapshot.
+        payload=dict(vin=expected_vin,brand=brands[0]['makeIdField'],model=int(model_id),type=0,return_car=0)
+        expr="(async()=>{const post=%s;return JSON.stringify((await post('/search/searchVin',%s)).data?.result?.td_catalog?.types||[]);})()"%(_post_helper_js(),json.dumps(payload))
+        try:
+            rows=_json_value(await _evaluate(ws,call_id,expr,True),[])
+            if isinstance(rows,list) and rows and all(isinstance(r,dict) and r.get('typeIdField') for r in rows):return rows
+        except Exception:pass
     standard_url = link.replace("#/graphics", "#/standard")
     await _evaluate(ws, call_id, f"location.href={json.dumps(standard_url)}; true")
     await asyncio.sleep(2.5)
@@ -1950,6 +1964,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                     identification,
                     str(vehicle_hints.get("model") or vehicle.get("model") or lx_name),
                     50 + type_attempt * 20,
+                    expected_vin=vin,
                 )
                 if types or type_attempt == 2:
                     break
@@ -1973,7 +1988,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                 collected={}
                 for j,model_row in enumerate([m for m in ranked if m.get('rangeIdField')!=first][:2]):
                     source={**identification,'td_catalog':{**(identification.get('td_catalog') or {}),'models':[model_row]}}
-                    for row in await _standard_vin_types(ws,source,wanted,110+j*20):
+                    for row in await _standard_vin_types(ws,source,wanted,110+j*20,expected_vin=vin):
                         if row.get('typeIdField'):collected[str(row['typeIdField'])]=row
                 types=list(collected.values())
             power_resolution = {"status": "not_needed"}
@@ -2040,9 +2055,12 @@ async def run(request_id: int, vin: str, query: str, output: Path,
                 ranked=_vin_body_models(model_rows,wanted)
                 first=(_rank_standard_models(model_rows,wanted) or [{}])[0].get('rangeIdField')
                 native_types={str(r.get('typeIdField')):r for r in types if r.get('typeIdField')}
-                for j,model_row in enumerate([m for m in ranked if m.get('rangeIdField')!=first][:3]):
+                # Re-read even the current model when a cached singleton
+                # contradicts native/DSM facts. type=0 requests its full type
+                # candidates instead of accepting a stale selected TYP_ID.
+                for j,model_row in enumerate(ranked[:3]):
                     source={**identification,'td_catalog':{**(identification.get('td_catalog') or {}),'models':[model_row]}}
-                    candidates=await _standard_vin_types(ws,source,wanted,130+j*20)
+                    candidates=await _standard_vin_types(ws,source,wanted,130+j*20,expected_vin=vin)
                     for row in candidates:
                         if row.get('typeIdField'):native_types[str(row['typeIdField'])]=row
                 types=list(native_types.values())

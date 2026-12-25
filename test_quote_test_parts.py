@@ -9,6 +9,20 @@ class Connection:
     async def __aexit__(self,*args):return False
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unpriced_native_article_is_retained_for_identification_only(self):
+        import json
+        import autototal_request_worker as auto
+        item=dict(requested_item='filtru ulei',search='filtru ulei',kind=r'FILTRU\s+ULEI',identification_only=True,
+                  native_articles=[dict(code='00-X',brand='MANN-FILTER')])
+        catalog=dict(categs=[dict(i='filters',c=[dict(i='oil',t='Filtru ulei')])])
+        cards=[dict(title='MANN-FILTER 00-X | FILTRU ULEI',text='Fără preț',url='https://www3.eoriginal.ro/')]
+        with patch.object(auto,'_evaluate',new=AsyncMock(return_value=json.dumps({'7':'Filtru ulei'}))),patch.object(auto,'_wait_value',new=AsyncMock(return_value=json.dumps(cards))),patch.object(auto.asyncio,'sleep',new=AsyncMock()):
+            result=await auto._discover_standard_product(None,item,'1',catalog,'https://www3.eoriginal.ro/',1)
+            self.assertEqual(result[0]['manufacturer_ref'],'00-X')
+            self.assertIsNone(result[0]['price_ron'])
+            item['identification_only']=False
+            self.assertEqual(await auto._discover_standard_product(None,item,'1',catalog,'https://www3.eoriginal.ro/',1),[])
+
     async def test_request_scope_filters_legacy_oe_targets_and_retains_independent_coverage(self):
         auto=SimpleNamespace(websockets=SimpleNamespace(connect=lambda *a,**k:Connection()),
             _autototal_target=lambda:dict(webSocketDebuggerUrl='ws://synthetic'),

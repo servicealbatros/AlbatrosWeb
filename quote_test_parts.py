@@ -22,6 +22,8 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
         plan=scoped_plan(part_query,auto._independent_plan(part_query))
     from quote_test_scope import family
     for item in plan:
+        item['identification_only']=True
+        item['native_articles']=identity.get('_native_articles',[])
         ident=family(item['requested_item'])
         matched=[m for m in identity.get('_component_manifest') or [] if m['intent']==ident and m['variant_confirmed']]
         source_ids=sorted({c['generic_article_id'] for m in matched for c in m['categories']})
@@ -111,6 +113,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic):
     scope['operation_components_require_validation']=any(not m.get('complete_repair_bom') for m in identity.get('_component_manifest') or [])
     return dict(status='partial' if products else 'no_parts_returned',products=products,
         identified_oe_candidates=candidates,read_failures=failures,scope=scope,
+        lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')],
         fluid_compartments=fluid_evidence,
         quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',
         history_reuse=False)

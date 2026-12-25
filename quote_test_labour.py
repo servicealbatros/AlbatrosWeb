@@ -1,4 +1,34 @@
-"""Conservative labour calculation: source variants and overlaps are explicit."""
+"""Source norms, neutral qualifiers and explicit overlapping subpositions."""
+from decimal import Decimal
+from tecrmi_technical_catalogue import text
+
+def neutral_qualifier(value):
+    if value in (None,'',[],{}):return True
+    return isinstance(value,str) and text(value) in {'standard','standard operation'}
+
+def select_variant(variants):
+    """Standard is a source default label, not unverified vehicle equipment."""
+    if len(variants)==1 and neutral_qualifier(variants[0].get('qualifiers')):
+        return variants[0],None
+    return None,'work_variant_not_selected' if len(variants)!=1 else 'source_qualifiers_require_confirmation'
+
+def partition(variant):
+    """Only use native exclusive subpositions when they reconcile to the total."""
+    included=variant.get('included_operations') or {}
+    if included.get('status')!='available' or not included.get('items'):return None
+    result={}
+    for row in included['items']:
+        wid=str(row.get('workIdField') or '')
+        value=row.get('workTimeField')
+        if not wid or value is None or row.get('isOnlyForReferenceField') or row.get('isCompositeTimeField'):return None
+        try:hours=Decimal(str(value).replace(',','.'))
+        except Exception:return None
+        if not hours.is_finite() or hours<0:return None
+        if wid in result and result[wid]!=hours:return None
+        result[wid]=hours
+    total=Decimal(str(variant['technical_hours']))
+    return result if abs(sum(result.values())-total)<=Decimal('0.001') else None
+
 def calculate(plan,details):
     by_ref={d['operation']['reference']:d for d in details if d.get('operation')}
     rows=[];blockers=[];seen={};duplicates=[]
@@ -7,11 +37,9 @@ def calculate(plan,details):
         if op.get('status')!='selected' or not ref:
             blockers.append(dict(intent=op['intent'],reason='operation_not_selected'));continue
         detail=by_ref.get(ref) or {};variants=detail.get('variants') or []
-        if len(variants)!=1:
-            blockers.append(dict(intent=op['intent'],reason='work_variant_not_selected'));continue
-        v=variants[0]
-        if v.get('qualifiers'):
-            blockers.append(dict(intent=op['intent'],reason='source_qualifiers_require_confirmation'));continue
+        v,reason=select_variant(variants)
+        if v is None:
+            blockers.append(dict(intent=op['intent'],reason=reason));continue
         if v.get('technical_hours') is None or v.get('hours_status')!='available':
             blockers.append(dict(intent=op['intent'],reason='source_time_or_unit_missing'));continue
         ident=str(v.get('work_id') or '')
@@ -23,10 +51,24 @@ def calculate(plan,details):
             continue
         seen[ident]=v['technical_hours']
         rows.append(dict(work_id=ident,reference=ref,technical_hours=v['technical_hours'],
-            included=v.get('included_operations'),additional=v.get('additional_operations')))
-    if len(rows)>1:blockers.append(dict(intent='compound_calculation',reason='native_combined_time_required'))
-    ready=len(rows)==1 and not blockers
-    return dict(status='single_source_operation' if ready else 'requires_source_calculation',
-        technical_hours=rows[0]['technical_hours'] if ready else None,time_unit='h',
+            included=v.get('included_operations'),additional=v.get('additional_operations'),source_partition=partition(v)))
+    combined=None;components={};removed=[]
+    if len(rows)>1 and all(r['source_partition'] is not None for r in rows):
+        valid=True
+        for row in rows:
+            for wid,hours in row['source_partition'].items():
+                if wid in components:
+                    if components[wid]!=hours:valid=False
+                    else:removed.append(wid)
+                components[wid]=hours
+        if valid:combined=float(sum(components.values()))
+    if len(rows)>1 and combined is None:blockers.append(dict(intent='compound_calculation',reason='native_combined_time_required'))
+    for row in rows:
+        if row['source_partition'] is not None:row['source_partition']={k:float(v) for k,v in row['source_partition'].items()}
+    ready=bool(rows) and not blockers
+    total=rows[0]['technical_hours'] if len(rows)==1 else combined
+    return dict(status=('single_source_operation' if len(rows)==1 else 'native_subposition_union') if ready else 'requires_source_calculation',
+        technical_hours=total if ready else None,time_unit='h',
         selected_source_works=rows,duplicate_works_omitted=duplicates,blockers=blockers,
-        arithmetic_sum_used=False,compound_calculation_source=None)
+        available_source_operation_count=len(rows),duplicate_subpositions_omitted=sorted(set(removed)),
+        arithmetic_sum_used=False,compound_calculation_source='TecRMI exclusiveWorkPositionsField, reconciled by workIdField' if combined is not None else None)

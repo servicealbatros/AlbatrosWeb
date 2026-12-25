@@ -1,6 +1,12 @@
 """Allowlisted native vehicle facts; never a projection of historical repairs."""
 import re
 
+def diagnostics(payload):
+    return dict(blocker=payload.get('identity_blocker'),status=payload.get('status'),
+        vehicle={k:v for k,v in (payload.get('vehicle') or {}).items() if k in {'make','model','year','engine_or_variant','power_kw','drivetrain','identity_fields_from_dsm'}},
+        candidate_count=len(payload.get('identity_candidates') or []),
+        candidates=[{k:v for k,v in r.items() if k in {'typeIdField','typeNameField','typeDetailsField'}} for r in payload.get('identity_candidates') or []])
+
 def technical_identity(value):
     value=value if isinstance(value,dict) else {}
     out={}

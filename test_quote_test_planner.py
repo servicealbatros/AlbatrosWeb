@@ -8,6 +8,19 @@ def operation(ref,description):return dict(reference=ref,description=description
 
 
 class PlannerTests(unittest.IsolatedAsyncioTestCase):
+    def test_native_toothed_belt_is_a_timing_operation_not_an_accessory_belt(self):
+        value=plan('schimb distributie',[operation('timing','Set de curea dințată înlocuire'),operation('drive','Curea agregate înlocuire')])
+        self.assertEqual(value[0]['reference'],'timing')
+        self.assertEqual(timing_family(value),'belt')
+
+    async def test_source_aliases_must_return_identical_work_ids_before_selection(self):
+        ops=[operation('a','Filtrul spațiului de habitaclu înlocuire'),operation('b','Filtrul spațiului de habitaclu înlocuire')]
+        async def read(_id,_file,_vin,reference,**kwargs):
+            return dict(operation=next(o for o in ops if o['reference']==reference),variants=[dict(work_id=5,technical_hours=.2,hours_status='available',qualifiers='Standard')])
+        result=await extract(read,'private','TEST','filtru habitaclu',ops)
+        self.assertEqual(result['technical_hours'],.2)
+        self.assertEqual(result['operation_plan'][0]['equivalent_source_aliases'],['a','b'])
+
     def test_oil_filter_request_does_not_expand_to_all_filters_or_a_plug(self):
         legacy=[dict(requested_item=name,search=name,kind='SYNTHETIC') for name in
                 ('filtru ulei','filtru aer','filtru combustibil','filtru habitaclu','bușon baie ulei')]

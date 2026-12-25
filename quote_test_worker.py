@@ -235,6 +235,8 @@ async def execute(root):
             except asyncio.TimeoutError:result['identity_status']='read_timeout'
             payload=json.loads(identity_file.read_text(encoding='utf-8')) if identity_file.exists() else {'vin':data['vin']}
             result['identity_status']=payload.get('status')
+            from quote_test_identity import diagnostics
+            result['identity_diagnostics']=diagnostics(payload)
             identity=(payload.get('vehicle') or {}).get('autototal_type_id')
             if payload.get('vin')!=data['vin'] or not identity:
                 result.update(status='needs_review',reason='vehicle_identity_unconfirmed')
@@ -261,6 +263,7 @@ async def execute(root):
                     scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
                     identified_oe_candidates=parts.get('identified_oe_candidates') or [])
                 result['fluid_compartments']=parts.get('fluid_compartments') or []
+                result['parts_lookup_diagnostics']=parts.get('lookup_diagnostics') or []
             except asyncio.TimeoutError:
                 result['parts_status']='read_timeout';result['candidate_policy_unfinished']=True
             if 'scope_coverage' not in result:

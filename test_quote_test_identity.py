@@ -3,6 +3,12 @@ from quote_test_identity import technical_identity,hints
 from autototal_request_worker import _select_vehicle_type
 
 class IdentityTests(unittest.TestCase):
+    def test_unique_exact_engine_does_not_require_a_redundant_power_value(self):
+        rows=[dict(typeIdField=1,typeDetailsField=[dict(addInfoKeyIdField=-4,addInfoKeyValueField='ABC')]),dict(typeIdField=2,typeDetailsField=[dict(addInfoKeyIdField=-4,addInfoKeyValueField='XYZ')])]
+        self.assertEqual(_select_vehicle_type(rows,'','ABC','',None)['typeIdField'],1)
+        rows[1]['typeDetailsField'][0]['addInfoKeyValueField']='ABC'
+        self.assertIsNone(_select_vehicle_type(rows,'','ABC','',None))
+
     def test_native_facts_are_allowlisted_and_unknown_power_unit_rejected(self):
         value=technical_identity(dict(source='DSM /special/car/get_car',year=2015,engine_or_variant='N47',power_kw=150,parts=['SECRET'],customer_name='SECRET'))
         self.assertEqual(value['year'],2015)

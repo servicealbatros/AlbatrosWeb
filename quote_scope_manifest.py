@@ -51,6 +51,9 @@ def manifest(query):
         for ident,(label,pattern) in EXTRA.items():
             if ident!='transmission_oil_unknown' and re.search(pattern,p):detected.append(dict(id=ident,canonical=label))
         if 'distribut' in p and not re.search(r'cuti\w*.{0,15}distribut',p):
+            if bool(re.search(r'\blant\w*\b',p)) != bool(re.search(r'\bcurea\b|\bcurele\b',p)):
+                excluded='timing_belt' if re.search(r'\blant\w*\b',p) else 'timing_chain'
+                detected=[r for r in detected if r['id']!=excluded]
             if not re.search(r'lant|curea',p):
                 detected=[r for r in detected if r['id'] not in {'timing_belt','timing_chain'}]
                 if not any(r['id']=='timing_unknown' for r in detected):detected.append(dict(id='timing_unknown',canonical='distribuție — tip de confirmat'))

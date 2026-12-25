@@ -175,6 +175,16 @@ def install(app,data_root,require_master):
     def detail(case_id:str,request:Request):
         access(request);return handle(lab.public_case,db,case_id)
 
+    @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/identity-diagnostic')
+    def identity_diagnostic(case_id:str,request:Request):
+        access(request);run=handle(lab.latest_run,db,case_id)
+        if not run:raise HTTPException(409,'Lipsește rularea de catalog.')
+        path=root/'runs'/run['id']/'identity.json'
+        try:payload=json.loads(path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):raise HTTPException(409,'Identificarea nu este încă disponibilă.') from None
+        from quote_test_identity import diagnostics
+        return JSONResponse(diagnostics(payload),headers={'Cache-Control':'no-store'})
+
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/progress')
     def progress(case_id:str,request:Request):
         access(request);handle(lab.read_case,db,case_id)

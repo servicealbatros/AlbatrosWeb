@@ -347,7 +347,9 @@ def _select_vehicle_type(types: list[dict], lx_name: str, engine: str, drivetrai
                 score += 10
         ranked.append((score, row))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    if not ranked or ranked[0][0]<100:return None
+    if not ranked:return None
+    best_engine=any(normalized_engine==re.sub(r'[^A-Z0-9]','',x.upper()) for x in _type_detail(ranked[0][1],-4)) if normalized_engine else False
+    if ranked[0][0]<100 and not (best_engine and ranked[0][0]>=80):return None
     top=[r for score,r in ranked if score==ranked[0][0]]
     # Equal evidence for distinct source identities is ambiguity, not a rank.
     identities={str(r.get('typeIdField') or r.get('typeID') or r.get('typeId') or repr(r)) for r in top}
@@ -1186,11 +1188,16 @@ async def _discover_known_preferred_engine_oil(ws, requirements: dict, call_id: 
 
 async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict,
                                      base_url: str, call_id: int) -> list[dict]:
+    identification_only=item.get('identification_only') is True
     category_search = item.get("category_search") or item["search"]
-    found = _find_category(catalog.get("categs") or [], category_search)
+    searches=[category_search]+(item.get('catalogue_aliases') or [])
+    diag=dict(requested_item=item['requested_item'],searches=searches,status='category_not_found')
+    if identification_only:item['_lookup_diagnostic']=diag
+    found=next((v for term in searches if (v:=_find_category(catalog.get('categs') or [],term))),None)
     if not found:
         return []
     main_category, category = found
+    diag.update(main_category=main_category,category=category,status='group_not_found')
     sub_script = """(async()=>{
       const post=%s;
       const r=await post('/car/getSubCategs',{typeID:%s,categ:%s});
@@ -1199,10 +1206,11 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
     groups = _json_value(await _evaluate(ws, call_id, sub_script, True), {})
     source_ids={str(i) for i in item.get('source_generic_ids') or []}
     eligible=[(str(k),v) for k,v in groups.items() if not source_ids or str(k) in source_ids]
-    group_id=_catalogue_choice(eligible,item.get('group_search') or item['search'])
+    group_id=next((v for term in [item.get('group_search') or item['search']]+(item.get('catalogue_aliases') or []) if (v:=_catalogue_choice(eligible,term))),None)
     if not group_id and source_ids and len(eligible)==1:group_id=eligible[0][0]
     if not group_id:
         return []
+    diag.update(generic_article_id=group_id,available_group_count=len(groups),status='no_matching_cards')
     url = f"{base_url}#/standard?ti={type_id}&mcat={main_category}&cat={category}&gr={group_id}"
     await _evaluate(ws, call_id + 1, f"location.href={json.dumps(url)}; true")
     await asyncio.sleep(2)
@@ -1212,26 +1220,34 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
       const label=s=>plain(s).replace(/\bde\b/gi,' ');
       const cards=[...document.querySelectorAll('.article-card')]
         .filter(c=>wanted.test(label(c.querySelector('.card-title')?.innerText||'')) &&
-          /Pret vanzare \(cu TVA\)\s*[0-9]/i.test(plain(c.innerText||'')));
+          (__IDENTIFICATION_ONLY__ || /Pret vanzare \(cu TVA\)\s*[0-9]/i.test(plain(c.innerText||''))));
       return cards.length ? JSON.stringify(cards.slice(0,60).map(c=>({
         text:c.innerText,title:c.querySelector('.card-title')?.innerText||'',url:location.href
       }))) : '';
     })()""" % json.dumps(item["kind"])
+    cards_expression=cards_expression.replace('__IDENTIFICATION_ONLY__','true' if identification_only else 'false')
     try:
         cards = _json_value(await _wait_value(ws, cards_expression, 25), [])
     except RuntimeError:
         return []
     kind = re.compile(item["kind"], re.I)
     preferred = []
+    diag['cards_read']=len(cards)
     for card in cards:
         head = (card.get("title") or (card.get("text") or "").splitlines()[0]).strip()
         upper = head.upper()
         allowed_brands = item.get("brands") or FILTER_BRANDS
         brand = next((name for name in allowed_brands if name in upper.replace("Ö", "O")), None)
+        native=[]
+        if identification_only:
+            from quote_test_articles import key as article_key
+            native=[r for r in item.get('native_articles') or [] if article_key(head.split('|')[0]).startswith(article_key(r['brand'])+article_key(r['code']))]
+            unique={(article_key(r['code']),article_key(r['brand'])) for r in native}
+            if len(unique)==1:brand=native[-1]['brand']
         if not brand or not kind.search(re.sub(r'\bde\b',' ',_plain(upper)).upper()):
             continue
         price_match = re.search(r"Pret vanzare \(cu TVA\)\s*([0-9]+(?:[.,][0-9]{1,2})?)", _plain(card.get("text") or ""), re.I)
-        if not price_match:
+        if not price_match and not identification_only:
             continue
         left = head.split("|")[0].strip()
         rest = left
@@ -1240,7 +1256,8 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
         code = re.sub(r"\s*\([^)]*\).*", "", rest).strip()
         if not code:
             continue
-        price = float(price_match.group(1).replace(",", "."))
+        if identification_only and len(native)==1:code=native[0]['code']
+        price = float(price_match.group(1).replace(",", ".")) if price_match else None
         delivery = re.search(r"(Comanda ajunge[^\n]+|Comanda express[^\n]+|Verifica disponibilitatea)",
                              card.get("text") or "", re.I)
         preferred.append({
@@ -1250,7 +1267,8 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
             "supplier_code": f"AT-{brand}-{re.sub(r'[^A-Z0-9]', '', code.upper())}",
             "brand": brand,
             "price_ron": price,
-            "price": f"{price:.2f} RON".replace(".", ","),
+            "price": f"{price:.2f} RON".replace(".", ",") if price is not None else None,
+            "price_status": "available" if price is not None else "unavailable",
             "availability": delivery.group(1).strip() if delivery else "Disponibilitate afișată în AutoTotal",
             "quantity": 1,
             "source": "AutoTotal",
@@ -1262,7 +1280,8 @@ async def _discover_standard_product(ws, item: dict, type_id: str, catalog: dict
         })
     # Keep every preferred-brand alternative visible for human verification.
     # Similar vehicles can legitimately have multiple codes in the same group.
-    return sorted(preferred, key=lambda p: (p["price_ron"], p["brand"], p["manufacturer_ref"]))
+    diag.update(status='articles_identified' if preferred else 'cards_rejected',identified_count=len(preferred))
+    return sorted(preferred, key=lambda p: (p["price_ron"] is None,p["price_ron"] or 0, p["brand"], p["manufacturer_ref"]))
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         saved_query = str(data.get("query") or "").strip()
@@ -1727,7 +1746,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             await _wait_value(ws, "location.href.includes('/auto/vin/')", 25)
             await asyncio.sleep(1.5)
             text = await _wait_value(ws, "document.body && document.body.innerText", 10)
-            vehicle_match = re.search(r"\n(MERCEDES-BENZ|VOLKSWAGEN|VW|AUDI|BMW|FORD|OPEL|RENAULT|DACIA|PEUGEOT|CITROEN|SEAT|SKODA)\s+([^\n\t]+)", text, re.I)
+            vehicle_match = re.search(r"\n(MERCEDES-BENZ|VOLKSWAGEN|VW|AUDI|BMW|FORD|OPEL|RENAULT|DACIA|PEUGEOT|CITROEN|SEAT|SKODA|VOLVO|HYUNDAI|NISSAN|TOYOTA|KIA|HONDA|MAZDA|SUZUKI|FIAT)\s+([^\n\t]+)", text, re.I)
             date_match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", text)
             power_match = re.search(r"(?:Putere|Power)\s*:?\s*(\d{2,3})\s*kW", text, re.I)
             lx_rows = list((identification.get("lx_catalog") or {}).values())
@@ -1833,6 +1852,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             if not types:
                 if identification_only:
                     save(output, {**base, 'status':'needs_vehicle_data', 'vehicle':vehicle,
+                                  'identity_candidates':types,'identity_blocker':'no_native_tecdoc_types',
                                   'message':'AutoTotal nu a identificat tipul TecDoc exact pentru manoperă.'})
                     return
                 oe_candidates = await _discover_oe_vin_candidates(ws, identification, vin, query)
@@ -1874,6 +1894,7 @@ async def run(request_id: int, vin: str, query: str, output: Path,
             if not selected_type or (identification_only and not selected_type.get('typeIdField')):
                 if identification_only:
                     save(output, {**base, 'status':'needs_vehicle_data', 'vehicle':vehicle,
+                                  'identity_candidates':types,'identity_blocker':'native_tecdoc_type_ambiguous',
                                   'message':'Mai multe variante TecDoc sunt posibile; nu aleg automat o variantă pentru manoperă.'})
                     return
                 # An ambiguous TecDoc type must not block the independent

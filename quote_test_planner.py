@@ -3,13 +3,20 @@
 Reuses vocabulary and semantic guards, not the commercial maximum-time,
 buffer, history lookup or quotation policy. Ambiguous source rows stay open.
 """
-import re
+import json,re
 from tecrmi_technical_catalogue import text
 
 
 def tokens(value):
     return {'inlocuire' if w in {'schimb','schimbare'} else w for w in text(value).split()
             if w not in {'de','din','pentru','si','la','cu','a','al','ale'}}
+
+def native_label(value):
+    value=text(value)
+    value=re.sub(r'cure(?:a|le) dintat[ae]', 'curea de distributie',value)
+    value=re.sub(r'pompa agent de racire','pompa lichid de racire',value)
+    value=re.sub(r'filtrul spatiului de habitaclu|set de filtre pentru habitaclu','filtru habitaclu',value)
+    return value
 
 
 def propose_parts(candidates,query):
@@ -61,7 +68,7 @@ def plan(query,operations):
                       'oil_cooler_seals':r'(?:garnitur|etans).*racitor.*ulei|racitor.*ulei.*(?:garnitur|etans)',
                       'transmission_oil_unknown':r'ulei.*(?:cuti|transmis)'}
             candidates=[o for o in operations if re.search(patterns[intent['id']],text(o['description']))]
-        else:candidates=[o for o in operations if tecrmi_row_matches_request(intent,o['description'])]
+        else:candidates=[o for o in operations if tecrmi_row_matches_request(intent,native_label(o['description']))]
         if mode!='requested':
             from tecrmi_technical_catalogue import search
             candidates=[o for o in search(operations,intent['canonical'].replace('inlocuire','')) if re.search(r'verific|control|diagn',text(o['description']))]
@@ -75,21 +82,21 @@ def plan(query,operations):
         if intent['id']=='air_filter':
             candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
         if intent['id']=='timing_unknown':
-            candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',text(o['description']))
+            candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',native_label(o['description']))
                         and re.search(r'inlocu|demontare.*montare',text(o['description']))
                         and not re.search(r'capac|carcasa|senzor|verific|reglaj',text(o['description']))]
             complete_sets=[o for o in candidates if re.search(r'\bset\s+(?:de\s+)?(?:lant|cure)',text(o['description']))]
             families={'chain' if 'lant' in text(o['description']) else 'belt' for o in candidates}
             if complete_sets and len(families)==1:candidates=complete_sets
         desired=tokens(intent['canonical'])
-        exact=[o for o in candidates if tokens(o['description'])==desired]
+        exact=[o for o in candidates if tokens(native_label(o['description']))==desired]
         if not exact:
             # A unique minimal source title may add "de motor". The physical
             # family was checked above; flange, sensor or gearbox never qualify.
-            supersets=[o for o in candidates if desired<=tokens(o['description'])]
+            supersets=[o for o in candidates if desired<=tokens(native_label(o['description']))]
             if supersets:
-                least=min(len(tokens(o['description'])-desired) for o in supersets)
-                exact=[o for o in supersets if len(tokens(o['description'])-desired)==least]
+                least=min(len(tokens(native_label(o['description']))-desired) for o in supersets)
+                exact=[o for o in supersets if len(tokens(native_label(o['description']))-desired)==least]
         selected=exact[0] if len(exact)==1 else candidates[0] if len(candidates)==1 else None
         # Source identities/variants, rather than a numerical allowance, decide
         # selection. Never choose the largest norm or consult an invoice.
@@ -141,11 +148,22 @@ async def extract(read,identity,vin,query,operations,explicit_reference=None):
         except Exception as exc:
             failures.append(dict(reference=reference,exception=type(exc).__name__))
     single=details[0] if len(details)==1 else None
+    by_ref={d['operation']['reference']:d for d in details if d.get('operation')}
+    for suggestion in suggestions:
+        options=[by_ref.get(c['reference']) for c in suggestion['candidates']]
+        if suggestion.get('reference') or not options or not all(o and o.get('variants') for o in options):continue
+        def signature(detail):
+            return json.dumps([{k:v.get(k) for k in ('work_id','technical_hours','qualifiers','included_operations','additional_operations')}
+                               for v in detail['variants']],sort_keys=True,ensure_ascii=False)
+        if len({signature(o) for o in options})==1:
+            suggestion.update(status='selected',reference=options[0]['operation']['reference'],
+                              equivalent_source_aliases=[c['reference'] for c in suggestion['candidates']],
+                              selection_basis='All source aliases returned identical work IDs, times, qualifiers and included positions')
     from quote_test_labour import calculate
     calculation=calculate(suggestions,details)
     return dict(operation_plan=suggestions,operation_details=details,
         technical_hours=calculation['technical_hours'],labour_calculation=calculation,
-        hours_reference=references[0] if single else None,
+        hours_reference=references[0] if single else dict(source='TecRMI',operation_references=references,calculation=calculation['compound_calculation_source']) if calculation['technical_hours'] is not None else None,
         technical_details=single,technical_detail_failures=failures,
         labour_status='source_rows_captured' if details else 'selection_required',
         total_status='single_operation' if single and len(suggestions)==1 else 'overlap_and_scope_review_required')
@@ -156,6 +174,6 @@ def timing_family(suggestions):
     descriptions=[c['description'] for s in suggestions if s['intent'].startswith('timing_') for c in s.get('candidates') or []]
     found=set()
     for label in descriptions:
-        if 'lant' in text(label):found.add('chain')
-        if 'curea' in text(label):found.add('belt')
+        if 'lant' in native_label(label):found.add('chain')
+        if 'curea' in native_label(label):found.add('belt')
     return next(iter(found)) if len(found)==1 else None

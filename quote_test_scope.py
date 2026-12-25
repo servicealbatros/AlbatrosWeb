@@ -67,6 +67,11 @@ def scoped_plan(query,legacy):
         'radiator':('radiator răcire','radiator racire',r'RADIATOR.*RACIRE'),
         'ac_compressor':('compresor aer condiționat','compresor aer conditionat',r'COMPRESOR.*(?:AER|CLIMA)'),
         'battery':('baterie','baterie',r'BATERIE|ACUMULATOR'),
+        'water_pump':('pompă apă','pompa apa',r'POMPA.*(?:APA|RACIRE)'),
+        'shock_front':('amortizoare față','amortizor',r'AMORTIZOR(?!.*(?:USA|CAPOTA|PORTBAGAJ))'),
+        'shock_rear':('amortizoare spate','amortizor',r'AMORTIZOR(?!.*(?:USA|CAPOTA|PORTBAGAJ))'),
+        'lower_arm_front':('braț suspensie față','brat suspensie',r'(?:BRAT|BASCULA).*(?:SUSPENSIE|TRANSVERSAL)'),
+        'stabilizer_link_front':('bieletă bară stabilizatoare','bieleta antiruliu',r'(?:BIELETA|TIJA).*(?:ANTIRULIU|STABILIZ)'),
         'oil_cooler_seals':('garnituri răcitor ulei','garnitura radiator ulei',r'GARNITUR.*(?:RADIATOR|RACITOR|ULEI)'),
         'automatic_transmission_oil':('ulei cutie automată','ulei cutie automata',r'ULEI.*(?:AUTOMAT|ATF)'),
         'automatic_transmission_service':('kit service cutie automată','set schimb ulei cutie automata',r'(?:SET|KIT).*CUTIE'),
@@ -82,6 +87,13 @@ def scoped_plan(query,legacy):
         if ident in requested and not any(text(p['requested_item'])==text(name) for p in rows):
             rows.append(dict(requested_item=name,search=search,kind=kind,
                 brands=('OE','BOSCH','NGK','BERU','DENSO','INA','CONTITECH','GATES','DAYCO','SKF','LUK','SACHS','VALEO','NRF','MAHLE')))
+    for row in rows:
+        f=family(row['requested_item'])
+        if f=='timing_belt':
+            row['catalogue_aliases']=['kit distributie','set curea dintata','curea distributie','curea dintata','distributie']
+            row['kind']=r'(?:SET|KIT).*(?:CUREA|CURELE|DISTRIBUT)|(?:CUREA|CURELE).*DINTAT'
+        elif f=='timing_chain':row['catalogue_aliases']=['lant distributie','set lant distributie','distributie']
+        elif f=='brake_discs_front' or f=='brake_discs_rear':row['catalogue_aliases']=['disc frana','discuri frana']
     return rows
 
 def clean_code(value):

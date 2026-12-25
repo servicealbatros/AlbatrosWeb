@@ -1,0 +1,81 @@
+import json,unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock,patch
+from quote_test_oe_demand import associated_plan,confirmed_categories,resolve_labels
+from quote_test_scope import allowed_part
+from quote_test_oe_catalogue import select_targets,full_group
+import autototal_request_worker as auto
+
+def manifest(confirmed=True,criterion=0):
+    return [dict(intent='engine_oil',operation_reference='NATIVE-WORK',work_id=12,variant_confirmed=confirmed,
+        categories=[dict(generic_article_id=135,criterion_id=criterion,criterion_value='',
+            source='/car/repair/getProd',work_id=12,type_id='1')])]
+
+class Demands(unittest.TestCase):
+    def test_only_confirmed_native_work_demands_can_expand_scope(self):
+        labels={135:'Inel etansare, surub drena ulei'}
+        self.assertEqual(associated_plan(manifest(False),labels,[])[0],[])
+        rows,pending=associated_plan(manifest(),labels,[])
+        self.assertEqual(len(rows),1);self.assertEqual(pending,[])
+        self.assertNotIn('orderable_part_number',rows[0])
+        self.assertTrue(allowed_part(rows[0]['requested_item'],'schimb ulei motor',rows))
+        self.assertFalse(allowed_part(rows[0]['requested_item'],'diagnoza',[]))
+        forged=[dict(rows[0],source_component_demand=dict(source='invoice',variant_confirmed=True))]
+        self.assertFalse(allowed_part(rows[0]['requested_item'],'diagnoza',forged))
+
+    def test_source_criteria_are_not_erased_to_force_a_part_selection(self):
+        rows,pending=associated_plan(manifest(criterion=100),{135:'Inel etansare, surub drena ulei'},[])
+        self.assertEqual(rows,[]);self.assertEqual(pending[0]['reason'],'source_criterion_unconfirmed')
+
+    def test_native_generic_number_is_not_a_valid_oe_request_by_itself(self):
+        self.assertEqual(associated_plan(manifest(),{},[])[0],[])
+        self.assertEqual(associated_plan(manifest(),{135:'Categorie necunoscuta'},[])[0],[])
+
+    def test_source_backed_seal_targets_stay_in_engine_oil_compartment(self):
+        rows,_=associated_plan(manifest(),{135:'Inel etansare, surub drena ulei'},[])
+        tree=dict(categs=[dict(name='Motor',link=0,childs=[dict(name='Ungere',link=0,childs=[dict(name='Surub de golire ulei',link=1,quickgroupid=1)])]),
+            dict(name='Cutie de viteze',link=0,childs=[dict(name='Surub de golire ulei',link=1,quickgroupid=2)])])
+        targets,_=select_targets('schimb ulei motor',rows,tree,[])
+        self.assertEqual([r['group_id'] for r in targets],[1])
+        self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
+
+class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_native_label_after_the_old_twelfth_leaf_is_resolved_without_articles(self):
+        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Piesa mecanica '+str(i)) for i in range(20)])])
+        async def read(ws,ident,expression,await_promise):
+            self.assertNotIn('getArticles',expression);self.assertIn('getSubCategs',expression)
+            # Last requested batch exposes the generic label, not a SKU.
+            return json.dumps([dict(category_id='19',result={'135':'Inel etansare, surub drena ulei'})] if ident>=9213 else [])
+        native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=read))
+        labels,diag=await resolve_labels(native,None,'1',manifest())
+        self.assertEqual(labels[135],'Inel etansare, surub drena ulei')
+        self.assertEqual(diag['remaining_generic_ids'],[])
+        self.assertGreaterEqual(native._evaluate.await_count,4)
+
+    async def test_fourth_original_diagram_is_not_silently_discarded(self):
+        units=[dict(unitid=str(i),name='Diagrama') for i in range(4)]
+        responses=[json.dumps(units)]+[json.dumps(dict(repere=[dict(oem='OE-'+str(i),match=1)])) for i in range(4)]
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=responses))
+        result=await full_group(native,None,dict(s_id='context'),dict(full_category_id='1'),100)
+        self.assertEqual(len(result['groups'][0]['units']),4)
+        self.assertFalse(result['read_diagnostics']['truncated'])
+
+    async def test_bad_image_does_not_discard_successful_ones(self):
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=[
+            json.dumps([dict(unitid='a'),dict(unitid='b')]),RuntimeError('synthetic'),json.dumps(dict(repere=[dict(oem='OE-B')]))]))
+        result=await full_group(native,None,dict(s_id='context'),dict(full_category_id='1'),100)
+        self.assertEqual(result['groups'][0]['units'][0]['details'][0]['oem'],'OE-B')
+        self.assertEqual(len(result['read_diagnostics']['failed_units']),1)
+
+    async def test_completed_diagram_checkpoint_survives_later_cancellation(self):
+        seen=[]
+        async def capture(rows):seen[:]=list(rows)
+        async def read(ws,ident,expression,await_promise):
+            if ident==100:return json.dumps(dict(groups=[dict(units=[dict(details=[dict(oem='OE-A',name='oil filter',match=1)])])]))
+            raise __import__('asyncio').CancelledError()
+        targets=[dict(requested_item='filtru ulei',group_id=i,terms=('oil filter',)) for i in [1,2]]
+        with patch.object(auto,'_evaluate',AsyncMock(side_effect=read)):
+            with self.assertRaises(__import__('asyncio').CancelledError):
+                await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),
+                    'SYNTHETIC','filtru ulei',100,targets=targets,on_candidates=capture)
+        self.assertEqual(seen[0]['manufacturer_ref'],'OE-A')

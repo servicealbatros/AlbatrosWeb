@@ -263,7 +263,7 @@ async def execute(root):
             private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,_component_manifest=result.get('operation_component_manifest') or [],
                                   _timing_family=timing_family(result.get('operation_plan') or []))
             try:
-                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic,parts_policy=parts_policy),timeout=350)
+                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic,parts_policy=parts_policy),timeout=410)
                 result.update(parts_status=parts['status'],catalogue_status=parts['status'],
                     scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
                     identified_oe_candidates=parts.get('identified_oe_candidates') or [])

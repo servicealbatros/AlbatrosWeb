@@ -50,7 +50,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         matched=[m for m in identity.get('_component_manifest') or [] if m['intent']==ident and m['variant_confirmed']]
         source_ids=sorted({c['generic_article_id'] for m in matched for c in m['categories']})
         if source_ids:item['source_generic_ids']=source_ids
-    products=[];failures=[];seen={};fluid_evidence=[];native_navigation={}
+    products=[];failures=[];seen={};fluid_evidence=[];native_navigation={};demand_diagnostics={};diagram_reads=[]
     async def keep(rows):
         for row in rows or []:
             row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
@@ -106,6 +106,15 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                     await keep(await bounded('engine_oil',lambda:auto._discover_engine_oil(ws,req,200),45,[]))
             await standard_page(40)
             catalog=await bounded('standard_categories',lambda:auto._standard_categories(ws,str(type_id),300),20,{})
+        if type_id and oe_only and any(m.get('variant_confirmed') for m in identity.get('_component_manifest') or []):
+            from quote_test_oe_demand import resolve_labels,associated_plan
+            await standard_page(100)
+            labels,demand_diagnostics=await bounded('native_work_component_labels',
+                lambda:resolve_labels(auto,ws,type_id,identity.get('_component_manifest')),60,({},dict(status='read_failed')))
+            associated,unresolved=associated_plan(identity.get('_component_manifest'),labels,plan)
+            plan.extend(associated)
+            demand_diagnostics.update(associated_components=[dict(name=p['requested_item'],source=p['source_component_demand']) for p in associated],
+                unresolved_criteria=unresolved)
         # OEM diagrams identify applications. Price availability is a separate
         # read and cannot erase a successfully identified OEM reference.
         oe_targets=None
@@ -125,25 +134,41 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                     for failure in failures:
                         if failure['phase']=='vin_oe_linked_taxonomy':failure['recovered']=True
                     native_navigation['taxonomy_retry_recovered']=True
-        candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
+        captured={}
+        async def checkpoint_oe(rows):
+            for row in rows:
+                captured[(row['requested_item'],row['manufacturer_ref'])]=row
+            # Probe families remain unselected until one native family resolves.
+            if timing_probe:return
+            valid=[p for row in rows if allowed_part(row['requested_item'],part_query,plan)
+                and (p:=oe_only_product(row)) is not None]
+            await keep(valid)
+        reader_options=dict(on_candidates=checkpoint_oe,read_diagnostics=diagram_reads) if oe_only else {}
+        candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,
+            **reader_options,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
+        if oe_only:
+            for row in candidates:captured[(row['requested_item'],row['manufacturer_ref'])]=row
+            candidates=list(captured.values())
         if timing_probe:
             from quote_test_oe_catalogue import positive_timing_family
             resolved=positive_timing_family(candidates)
             native_navigation['timing_family_from_oe']=resolved or 'unconfirmed'
             if resolved:
                 part_query=query+'; distribuție pe '+('lanț' if resolved=='chain' else 'curea')
-                plan=scoped_plan(part_query,auto._independent_plan(part_query),resolved_timing_family=resolved)
+                associated=[p for p in plan if p.get('source_component_demand')]
+                plan=scoped_plan(part_query,auto._independent_plan(part_query),resolved_timing_family=resolved)+associated
                 candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_') or family(p['requested_item'])=='timing_'+resolved]
             else:
                 candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_')]
         if oe_only and oe_targets is not None:
             from quote_test_oe_catalogue import full_targets
             present={family(p['requested_item']) for p in candidates if p.get('match')==1}
-            missing={family(p['requested_item']) for p in plan}-present
+            missing=({family(p['requested_item']) for p in plan}-present)|{family(p['requested_item']) for p in plan if (family(p['requested_item']) or '').startswith('timing_')}
             fallback=await bounded('vin_oe_original_categories',lambda:full_targets(auto,ws,context,vin,plan,missing),25,[])
             if fallback:
                 native_navigation['full_category_fallbacks']=[{k:v for k,v in t.items() if k in {'requested_item','full_category_id','native_category_path'}} for t in fallback]
-                extra=await bounded('vin_oe_original_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,700,targets=fallback),100,[])
+                extra=await bounded('vin_oe_original_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,700,targets=fallback,**reader_options),100,[])
+                if oe_only:extra=list(captured.values())+extra
                 merged={(r['requested_item'],r['manufacturer_ref']):r for r in candidates}
                 for row in extra:
                     key=(row['requested_item'],row['manufacturer_ref'])
@@ -184,11 +209,20 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                 await keep([dict(p,requires_human_review=True) for p in options])
     scope=coverage(query,plan,products)
     scope['operation_components_require_validation']=any(not m.get('complete_repair_bom') for m in identity.get('_component_manifest') or [])
+    incomplete={}
+    for read in diagram_reads:
+        unit_scan=read.get('unit_scan') or {};category_scan=read.get('category_scan') or {}
+        if read.get('status')=='read_failed' or unit_scan.get('truncated') or unit_scan.get('failed_units') or category_scan.get('truncated'):
+            incomplete[(read['kind'],read['group_id'])]=read
+    scope['native_catalogue_read_incomplete']=bool(incomplete)
+    for read in incomplete.values():
+        failures.append(dict(phase='vin_oe_diagram',group_id=read['group_id'],category='native_diagram_read_incomplete'))
     if oe_only:
         candidates=[{k:v for k,v in row.items() if k!='allowed_brands'} for row in scoped_oe_candidates]
     return dict(status='partial' if products else 'no_parts_returned',products=products,
         parts_policy=parts_policy,identified_oe_candidates=candidates,read_failures=failures,scope=scope,
-        lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')]+([native_navigation] if native_navigation else []),
+        lookup_diagnostics=[p['_lookup_diagnostic'] for p in plan if p.get('_lookup_diagnostic')]+([native_navigation] if native_navigation else [])+
+            ([dict(component_demand=demand_diagnostics)] if demand_diagnostics else [])+([dict(diagram_reads=diagram_reads)] if diagram_reads else []),
         fluid_compartments=fluid_evidence,
         quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',
         history_reuse=False)

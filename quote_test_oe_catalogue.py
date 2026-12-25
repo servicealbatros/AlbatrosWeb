@@ -3,7 +3,7 @@
 No reference invoice, supplier article ranking or guessed assembly quantities.
 Menu nodes without a link are never queried as if they were part diagrams.
 """
-import json,re
+import json,re,time
 from quote_test_scope import family
 from tecrmi_technical_catalogue import text
 
@@ -17,6 +17,10 @@ def nodes(value,path=()):
 # Native labels in the quick taxonomy, native part descriptions in diagrams.
 # Match physical components, never a generic "engine" or full vehicle BOM.
 RULES={
+ 'oil_filter':(r'filtru (?:de )?ulei',r'motor|filtre',('oil filter','oil-filter','filtru ulei','filtru de ulei','cartus filtru+garnit'),('transmission','gearbox','cutie')),
+ 'air_filter':(r'filtru (?:de )?aer',r'filtre|admisie',('air filter','air-filter','filtru de aer','filtru aer','cartus filtru de aer'),('housing','carcasa','gasket','garnitura')),
+ 'fuel_filter':(r'filtru (?:de )?combustibil',None,('fuel filter','fuel-filter','filtru de combustibil','filtru combustibil','cartus filtru+garnit'),('pump','pompa','sender','senzor')),
+ 'cabin_filter':(r'filtru.*(?:habitaclu|polen|interior)',None,('microfilter','cabin filter','interior filter','filtru de praf','filtru miros','cartus filtrant cu filtrare miros'),('housing','carcasa')),
  'timing_belt':(r'^(?:set )?curea (?:de )?distributie(?: set)?$',None,('timing belt','toothed belt','curea dintata','curea de distributie','curea distributie','tensioning roller','tensioner pulley','guide pulley'),('cover','capac','bolt','surub')),
  'timing_chain':(r'lant de distributie|ghidaj lant|intinzator lant',None,('timing chain','lant distributie','lant de distributie','chain tensioner','chain guide','guide rail','tensioning rail'),('cover','capac')),
  'engine_oil':(r'^uleiuri$',r'motor.*ungere',('engine oil','motor oil','ulei motor','longlife'),('gear oil','gearbox','transmission','atf')),
@@ -62,10 +66,12 @@ async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
     for item in relevant:
         ident=family(item['requested_item']);pattern,terms,exclude=FULL_RULES[ident]
         candidates=[r for r in nodes((tree or {}).get('categs')) if str(r.get('categoryid') or '').isdigit() and re.search(pattern,text(r['name']))]
-        for row in sorted(candidates,key=lambda r:len(r['_path']))[:2]:
+        ordered=sorted(candidates,key=lambda r:(len(r['_path']),str(r['categoryid'])))
+        for row in ordered[:8]:
             output.append(dict(requested_item=item['requested_item'],group_id=int(row['categoryid']),full_category_id=str(row['categoryid']),
                 full_category_ssd=row.get('ssd'),native_category_path=row['_path'],terms=terms,exclude=exclude,
-                component_only=ident.startswith('timing_'),front=ident.endswith('_front'),require_position_context=ident.endswith('_front')))
+                component_only=ident.startswith('timing_'),front=ident.endswith('_front'),require_position_context=ident.endswith('_front'),
+                category_scan=dict(available=len(ordered),selected=min(8,len(ordered)),truncated=len(ordered)>8)))
     return output
 
 async def full_group(auto,ws,payload,target,call_id):
@@ -73,15 +79,24 @@ async def full_group(auto,ws,payload,target,call_id):
     p=dict(payload,s_id=target.get('full_category_ssd') or payload['s_id'],g_id=target['full_category_id'])
     expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-subcat',%s)).data?.result||[]);})()"%(auto._post_helper_js(),json.dumps(p))
     raw=await auto._evaluate(ws,call_id,expr,True);units=json.loads(raw) if isinstance(raw,str) else raw
-    group=dict(name=target.get('native_category_path'),units=[])
-    for i,unit in enumerate(units[:3] if isinstance(units,list) else []):
+    units=[u for u in units if isinstance(u,dict) and u.get('unitid')] if isinstance(units,list) else []
+    group=dict(name=target.get('native_category_path'),units=[]);started=time.monotonic();errors=[];read_count=0
+    # Read every scoped unit up to an explicit budget. The old first-three
+    # slice silently lost later diagrams and their parts.
+    for i,unit in enumerate(units[:24]):
+        if time.monotonic()-started>35:break
         if not isinstance(unit,dict) or not unit.get('unitid'):continue
         q=dict(p,s_id=unit.get('ssd') or p['s_id'],u_id=unit['unitid'],repere=True)
         expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-image',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(q))
-        raw=await auto._evaluate(ws,call_id+i+1,expr,True);image=json.loads(raw) if isinstance(raw,str) else raw
+        try:
+            raw=await auto._evaluate(ws,call_id+i+1,expr,True);image=json.loads(raw) if isinstance(raw,str) else raw
+        except Exception as exc:
+            errors.append(dict(unit_index=i,exception=type(exc).__name__));read_count+=1;continue
+        read_count+=1
         details=(image or {}).get('repere')
         if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),attributes=unit.get('attributes') or [],details=details))
-    return dict(groups=[group])
+    return dict(groups=[group],read_diagnostics=dict(available_units=len(units),read_units=read_count,
+        truncated=read_count<len(units),failed_units=errors))
 
 def select_targets(query,plan,tree,legacy):
     linked=[r for r in nodes(tree.get('categs') or []) if str(r.get('link'))=='1' and str(r.get('quickgroupid') or '').isdigit()]
@@ -93,17 +108,21 @@ def select_targets(query,plan,tree,legacy):
             from quote_scope_manifest import manifest
             exact=[op['id'] for op in manifest(query)['operations'] if text(op.get('canonical'))==text(name)]
             ident=exact[0] if len(exact)==1 else None
-        rule=RULES.get(ident)
+        custom=item.get('oe_rule') if item.get('source_component_demand') else None
+        rule=(custom['category_pattern'],custom.get('context_pattern'),tuple(custom['terms']),tuple(custom.get('exclude') or [])) if custom else RULES.get(ident)
         matched=[]
         if rule:
             label,context,terms,exclude=rule
             matched=[r for r in linked if re.search(label,text(r['name'])) and (not context or re.search(context,text(r['_path'])))]
             # Narrow named leaves first. Shared native group IDs are cached by
             # the reader. A bounded group list prevents a broad BOM dump.
-            matched=sorted(matched,key=lambda r:(len(r['_path']),str(r['quickgroupid'])))[:4]
+            ordered=sorted(matched,key=lambda r:(len(r['_path']),str(r['quickgroupid'])))
+            matched=ordered[:12]
             for row in matched:
                 result.append(dict(requested_item=name,group_id=int(row['quickgroupid']),terms=terms,exclude=exclude,
-                    native_category_path=row['_path'],component_only=bool(ident and ident.startswith('timing_'))))
+                    native_category_path=row['_path'],component_only=bool(custom or ident and ident.startswith('timing_')),
+                    source_component_demand=item.get('source_component_demand'),
+                    category_scan=dict(available=len(ordered),selected=len(matched),truncated=len(ordered)>len(matched))))
         if not matched:
             # Preserve established VIN readers for other physical families;
             # remove headings that the live native taxonomy says lack a link.

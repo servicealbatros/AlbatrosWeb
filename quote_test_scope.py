@@ -46,10 +46,18 @@ def family(name):
     return None
 
 def allowed_part(name,query,plan):
+    # Associated components need an explicit, confirmed native work demand.
+    # A caller-supplied label or generic ID alone cannot widen intake scope.
+    for item in plan:
+        demand=item.get('source_component_demand') or {}
+        if (text(item['requested_item'])==text(name) and demand.get('source')=='/car/repair/getProd'
+                and demand.get('variant_confirmed') is True and demand.get('operation_reference')
+                and demand.get('work_id') and str(demand.get('criterion_id') or '0')=='0'
+                and not str(demand.get('criterion_value') or '').strip()):return True
     requested={i['id'] for i in intents(query) if i.get('mode')=='requested'}
     f=family(name)
     if f:return f in requested or (f.startswith('timing_') and 'timing_unknown' in requested)
-    return text(name) in {text(p['requested_item']) for p in plan}
+    return text(name) in {text(p['requested_item']) for p in plan if not p.get('source_component_demand')}
 
 def intents(query):
     from quote_scope_manifest import manifest

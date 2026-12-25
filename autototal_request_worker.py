@@ -25,13 +25,14 @@ DATA_DIR = Path(os.getenv("ALBATROS_DATA_DIR", BASE / "data")).resolve()
 # The AutoTotal frontend no longer always exposes axios on ``window``.  Keep
 # catalogue calls working across frontend releases by falling back to the
 # browser's authenticated, same-origin fetch implementation.
-AUTOTOTAL_POST_HELPER_JS = r"""async (url, payload) => {
+AUTOTOTAL_POST_HELPER_JS = r"""async (url, payload, options = {}) => {
   if (globalThis.axios && typeof globalThis.axios.post === 'function') {
-    return await globalThis.axios.post(url, payload);
+    return await globalThis.axios.post(url, payload, options);
   }
   const response = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
+    ...(options.timeout ? {signal: AbortSignal.timeout(options.timeout)} : {}),
     headers: {
       'Accept': 'application/json, text/plain, */*',
       'Content-Type': 'application/json'
@@ -687,7 +688,8 @@ def _oe_vin_targets(query: str) -> list[dict]:
 
 
 async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
-                                      query: str, call_id: int = 700, *, targets=None) -> list[dict]:
+                                      query: str, call_id: int = 700, *, targets=None,
+                                      on_candidates=None, read_diagnostics=None) -> list[dict]:
     """Read exact OE codes from the VIN graphical catalogue, without TecDoc."""
     lx_rows = list((identification.get("lx_catalog") or {}).values())
     if not lx_rows:
@@ -717,11 +719,16 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                 else:
                     raw = await _evaluate(ws, call_id + index, expression, True)
                     group_cache[cache_key] = _json_value(raw, {})
-            except Exception:
+            except Exception as exc:
                 # One inaccessible OE diagram must not discard other results
                 # or prevent the independent TecDoc/oil search.
                 group_cache[cache_key] = {}
+                if read_diagnostics is not None:
+                    read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read_failed',exception=type(exc).__name__))
         result = group_cache[cache_key]
+        if read_diagnostics is not None:
+            read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read' if result else 'empty',
+                category_scan=target.get('category_scan'),unit_scan=result.get('read_diagnostics')))
         for group in result.get("groups") or []:
             for unit in group.get("units") or []:
                 unit_note = " ".join(str(x.get("value") or "") for x in unit.get("attributes") or [])
@@ -794,6 +801,7 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         "catalog_group_id": target["group_id"],
                         "catalog_unit": unit.get("name"),
                         "component_only": target.get("component_only",False),
+                        **({'source_component_demand':target['source_component_demand']} if target.get('source_component_demand') else {}),
                         "vin_exact": True,
                         "identification_confidence": "VIN_EXACT_OE",
                         "requires_human_review": bool(catalog_notes),
@@ -801,6 +809,9 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         "match": int(detail.get("match") or 0),
                         "source": "AutoTotal catalog OE după VIN",
                     })
+        if on_candidates is not None:
+            # A later slow diagram must not erase already parsed native codes.
+            await on_candidates(found)
     return sorted(found, key=lambda row: (-int(row.get("match") or 0), row["requested_item"], row["manufacturer_ref"]))
 
 

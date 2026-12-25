@@ -49,11 +49,14 @@ async def probe(cases):
             if(!ir.ok||ir.url.includes('/login'))throw Error('Invoice read unavailable');
             const html=await ir.text(),d=new DOMParser().parseFromString(html,'text/html');
             const clean=e=>(e?.textContent||'').replace(/\s+/g,' ').trim().slice(0,400);
-            const tables=[];
+            const tables=[];const tableColumns=[];
             for(const table of d.querySelectorAll('table')){
-              const headers=[...table.querySelectorAll(':scope > thead th')].map(clean);
-              if(!/cant/i.test(headers.join(' '))||!/denum|articol|produs|descrier|servicii/i.test(headers.join(' ')))continue;
-              tables.push({headers,rows:[...table.querySelectorAll(':scope > tbody > tr')].slice(0,250).map(tr=>[...tr.children].map(cell=>({text:clean(cell),inputs:[...cell.querySelectorAll('input,select')].filter(el=>!/token|contact|client|cnp|cui|phone/i.test(el.name||'')).map(el=>({name:el.name,value:el.value})).slice(0,10)})))});
+              const headers=[...table.querySelectorAll(':scope > thead th,:scope > thead td')].map(clean);
+              tableColumns.push(headers);
+              const fiscalRows=[...table.querySelectorAll('tr')].filter(tr=>!tr.querySelector('tr')&&[...tr.querySelectorAll('a[href]')].some(a=>(a.getAttribute('href')||'').includes('/fas/cashier/invoices/'+invoiceId+'/rows/')));
+              if(!fiscalRows.length&&(!/cant/i.test(headers.join(' '))||!/denum|articol|produs|descrier|servicii|nume/i.test(headers.join(' '))))continue;
+              const selectedRows=fiscalRows.length?fiscalRows:[...table.querySelectorAll(':scope > tbody > tr')];
+              tables.push({headers,rows:selectedRows.slice(0,250).map(tr=>[...tr.children].map(cell=>({text:clean(cell),inputs:[...cell.querySelectorAll('input,select')].filter(el=>!/token|contact|client|cnp|cui|phone/i.test(el.name||'')).map(el=>({name:el.name,value:el.value})).slice(0,10)}))),row_links:selectedRows.map(tr=>[...tr.querySelectorAll('a[href]')].map(a=>new URL(a.getAttribute('href'),ir.url).pathname).filter(path=>path.includes('/rows/')))});
             }
             const fields=[...d.querySelectorAll('input,select')].filter(el=>/(?:invoice|document).*(?:__id|__code|__type|__date|__status)$/.test(el.name||'')&&!/contact|client|cnp|cui|token/i.test(el.name)).map(el=>({name:el.name,value:el.value}));
             const scripts=[...d.scripts].filter(s=>s.src).map(s=>new URL(s.getAttribute('src'),ir.url).pathname);
@@ -61,7 +64,18 @@ async def probe(cases):
             const variables=[...inline.matchAll(/\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)/g)].map(m=>m[1]);
             const readPaths=[...html.matchAll(/\/(?:fas|special)\/[A-Za-z0-9_/-]*(?:invoice|transaction)[A-Za-z0-9_/-]*/gi)].map(m=>m[0]);
             const codes=[...new Set((d.body.textContent||'').match(/\bPHALB-\d+\b/g)||[])];
-            invoiceView={id:invoiceId,path:new URL(ir.url).pathname,codes,fields,tables,script_paths:[...new Set(scripts)],inline_variables:[...new Set(variables)],observed_paths:[...new Set(readPaths)]};
+            invoiceView={id:invoiceId,path:new URL(ir.url).pathname,codes,fields,tables,table_columns:tableColumns,script_paths:[...new Set(scripts)],inline_variables:[...new Set(variables)],observed_paths:[...new Set(readPaths)]};
+            if(input.read_document===true){
+              const pr=await fetch('/fas/cashier/invoices/'+invoiceId+'/document/view',{credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+              const ct=pr.headers.get('content-type')||'';
+              invoiceView.document={status:pr.status,content_type:ct,path:new URL(pr.url).pathname};
+              if(pr.ok&&ct.includes('html')){
+                const pd=new DOMParser().parseFromString(await pr.text(),'text/html');
+                invoiceView.document.tables=[...pd.querySelectorAll('table')].filter(t=>/cant/i.test(t.textContent||'')&&/denum|produs|servicii/i.test(t.textContent||'')).map(t=>[...t.querySelectorAll('tr')].filter(tr=>!tr.querySelector('tr')).map(tr=>[...tr.children].map(clean)));
+              }else if(pr.ok&&ct.includes('pdf')&&input.read_pdf===true){
+                const bytes=new Uint8Array(await pr.arrayBuffer());if(bytes.length<=5*1024*1024){let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));invoiceView.document.pdf_base64=btoa(binary);}
+              }
+            }
           }catch(e){invoiceView={id:invoiceId,error:'invoice_view_unavailable'};}
         }
         out.push({id:input.id,code:h.transaction_head__code,vin:input.vin,

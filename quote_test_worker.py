@@ -39,7 +39,8 @@ def allowed(method,url,resource_type=''):
 
 def part_candidates(products):
     """Normalize the existing supplier contract without inventing quantities."""
-    return [dict(part_code=p.get('part_code') or p.get('manufacturer_ref'),
+    from quote_test_scope import clean_code
+    return [dict(part_code=clean_code(p.get('part_code') or p.get('manufacturer_ref')),
                  brand=p.get('brand'),title=p.get('title') or p.get('description'),
                  name=p.get('name') or p.get('description'),requested_item=p.get('requested_item'),
                  quantity=p.get('quantity'),unit=p.get('unit'),
@@ -47,6 +48,8 @@ def part_candidates(products):
                  requires_human_review=p.get('requires_human_review'),
                  pack_liters=p.get('pack_liters'),technical_liters=p.get('technical_liters'),
                  vin_exact_oe_cross_reference=p.get('vin_exact_oe_cross_reference'),
+                 price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
+                 catalog_notes=p.get('catalog_notes'),
                  oe_code=p.get('oe_code')) for p in products]
 
 
@@ -217,26 +220,28 @@ async def execute(root):
                 await technical_from(identity_file)
             # Parts cannot hold the already captured technical result hostage.
             checkpoint('parts_catalogue')
-            try:await asyncio.wait_for(auto.run(1,data['vin'],data['query'],output,hints_path=hints),timeout=180)
-            except asyncio.TimeoutError:result['parts_status']='read_timeout'
-            if output.exists():
-                payload=json.loads(output.read_text(encoding='utf-8'))
-                if payload.get('vin')!=data['vin']:raise ValueError('Vehicle mismatch')
-                result['catalogue_status']=payload.get('status')
-                result.setdefault('parts_status',payload.get('status'))
-                if payload.get('status')=='error':result['catalogue_error_category']=failure_category(payload.get('message'))
-                if payload.get('status') in {'ready','partial'}:
-                    result['part_candidates']=part_candidates(payload.get('products') or [])
-                elif result.get('part_candidates'):
-                    result['candidate_policy_unfinished']=True
-                    result['part_candidates']=[dict(p,requires_human_review=True) for p in result['part_candidates']]
-                from quote_test_planner import propose_parts
+            from quote_test_parts import read_parts
+            from quote_test_planner import propose_parts,timing_family
+            from quote_test_scope import coverage,scoped_plan
+            async def parts_checkpoint(products):
+                result['part_candidates']=part_candidates(products)
                 result['proposed_parts']=propose_parts(result['part_candidates'],data['query'])
-                result['proposal_policy']='independent_test_proposal_not_validated_for_sending'
-                if not result['source_evidence']['vehicle_identity_verified'] and (payload.get('vehicle') or {}).get('autototal_type_id'):
-                    result['source_evidence']['vehicle_identity_verified']=True
-                    result.pop('reason',None)
-                    await technical_from(output)
+                checkpoint('parts_catalogue')
+            def parts_diagnostic(phase):
+                result['parts_phase']=phase
+                checkpoint('parts_catalogue')
+            private_identity=dict(payload,_vin_context=vin_context,
+                                  _timing_family=timing_family(result.get('operation_plan') or []))
+            try:
+                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic),timeout=350)
+                result.update(parts_status=parts['status'],catalogue_status=parts['status'],
+                    scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
+                    identified_oe_candidates=parts.get('identified_oe_candidates') or [])
+            except asyncio.TimeoutError:
+                result['parts_status']='read_timeout';result['candidate_policy_unfinished']=True
+            if 'scope_coverage' not in result:
+                result['scope_coverage']=coverage(data['query'],scoped_plan(data['query'],auto._independent_plan(data['query'])),result['part_candidates'])
+            result['proposal_policy']='independent_test_proposal_not_validated_for_sending'
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')

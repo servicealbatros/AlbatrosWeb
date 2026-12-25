@@ -105,7 +105,7 @@ def operation_details(operation, rows):
                 source='TecRMI / AutoTotal', read_at=datetime.now(timezone.utc).isoformat())
 
 
-async def read_technical(request_id, identity_file, expected_vin, *, query='', reference=None):
+async def read_technical(request_id, identity_file, expected_vin, *, query='', reference=None, operations=None):
     """List/search the whole source catalogue or read one exact source operation."""
     import autototal_request_worker as auto
     identity = read_identity(identity_file, request_id, expected_vin)
@@ -116,11 +116,14 @@ async def read_technical(request_id, identity_file, expected_vin, *, query='', r
     if urlparse(target.get('url') or '').hostname != 'www3.eoriginal.ro':
         raise ValueError('Fila AutoTotal nu corespunde furnizorului.')
     async with auto.websockets.connect(target['webSocketDebuggerUrl'], max_size=32_000_000) as ws:
-        expression = "(async()=>{const post=%s;return JSON.stringify((await post('/car/repair/getRepair',%s)).data?.result?.categs);})()" % (
-            auto._post_helper_js(), json.dumps(dict(typeID=str(type_id))))
-        raw = await auto._evaluate(ws, 8000, expression, await_promise=True)
-        tree = json.loads(raw) if isinstance(raw, str) else raw
-        operations = catalogue(tree, type_id)
+        if operations is None:
+            expression = "(async()=>{const post=%s;return JSON.stringify((await post('/car/repair/getRepair',%s)).data?.result?.categs);})()" % (
+                auto._post_helper_js(), json.dumps(dict(typeID=str(type_id))))
+            raw = await auto._evaluate(ws, 8000, expression, await_promise=True)
+            tree = json.loads(raw) if isinstance(raw, str) else raw
+            operations = catalogue(tree, type_id)
+        elif any(json.loads(row['reference'])[0]!=str(type_id) for row in operations):
+            raise ValueError('Catalogul nu corespunde identității acestui vehicul.')
         if reference is None:
             return dict(status='needs_selection', request_id=request_id, source='TecRMI / AutoTotal',
                         operation_count=len(operations), operations=search(operations, query))

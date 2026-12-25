@@ -1,0 +1,83 @@
+"""Bounded independent laboratory parts reads, with per-operation checkpoints.
+
+Uses authenticated native catalogue reads in the lab-owned page only. No history
+fallback, supplier cart, orders or business offer persistence.
+"""
+import asyncio,json
+from collections import defaultdict
+from urllib.parse import urlsplit
+from quote_test_scope import scoped_plan,coverage,intents,clean_code
+
+async def read_parts(auto,identity,vin,query,on_products,diagnostic):
+    vehicle=identity.get('vehicle') or {};type_id=vehicle.get('autototal_type_id')
+    context=identity.get('_vin_context') or {};link=context.get('link') or vehicle.get('url') or ''
+    if urlsplit(link).hostname!='www3.eoriginal.ro':return dict(status='identity_unconfirmed',products=[],scope=coverage(query,[],[]))
+    plan=scoped_plan(query,auto._independent_plan(query));requested={i['id'] for i in intents(query)}
+    # Resolve a previously unspecified timing family only when the VIN-selected
+    # technical catalogue exposes one family, never from adviser/invoice codes.
+    timing=identity.get('_timing_family')
+    part_query=query
+    if 'timing_unknown' in requested and timing in {'chain','belt'}:
+        part_query=query+'; distribuție pe '+('lanț' if timing=='chain' else 'curea')
+        plan=scoped_plan(part_query,auto._independent_plan(part_query))
+    products=[];failures=[];seen=set()
+    async def keep(rows):
+        for row in rows or []:
+            row=dict(row);row['manufacturer_ref']=clean_code(row.get('manufacturer_ref'))
+            ident=tuple(str(row.get(k) or '') for k in ('requested_item','manufacturer_ref','brand','position','side'))
+            if not row['manufacturer_ref'] or ident in seen:continue
+            seen.add(ident);products.append(row)
+        await on_products(products)
+    async def bounded(label,fn,seconds,default):
+        diagnostic(label)
+        try:return await asyncio.wait_for(fn(),timeout=seconds)
+        except Exception as exc:
+            failures.append(dict(phase=label,exception=type(exc).__name__))
+            return default
+    target=auto._autototal_target()
+    async with auto.websockets.connect(target['webSocketDebuggerUrl'],max_size=32_000_000) as ws:
+        base=link.split('#',1)[0]
+        catalog={}
+        if type_id:
+            await auto._evaluate(ws,10,'location.href='+json.dumps(base+'#/standard?ti='+str(type_id))+';true')
+            await asyncio.sleep(2)
+            if 'engine_oil' in requested:
+                req=await bounded('oil_specification',lambda:auto._engine_oil_requirements(ws,str(type_id),100,None,vin),20,{})
+                req.update(oe_brand=vehicle.get('make') or '',oe_only=True)
+                diagnostic('oil_requirements_available' if req.get('engine_oil_options') else 'oil_requirements_missing')
+                if req.get('engine_oil_options'):
+                    await keep(await bounded('engine_oil',lambda:auto._discover_engine_oil(ws,req,200),45,[]))
+            await auto._evaluate(ws,11,'location.href='+json.dumps(base+'#/standard?ti='+str(type_id))+';true')
+            await asyncio.sleep(1)
+            catalog=await bounded('standard_categories',lambda:auto._standard_categories(ws,str(type_id),300),20,{})
+        # OEM diagrams identify applications. Price availability is a separate
+        # read and cannot erase a successfully identified OEM reference.
+        candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400),65,[])
+        groups=defaultdict(list)
+        for row in candidates:groups[(row['requested_item'],row.get('position'),row.get('side'))].append(row)
+        # Strict scope also applies to the legacy OE target expansion.
+        wanted={p['requested_item'] for p in plan}
+        allowed_filters={p['requested_item'] for p in plan if 'filtru' in p['requested_item']}
+        for i,(group,rows) in enumerate(groups.items()):
+            name=group[0]
+            if 'filtru' in name and name not in allowed_filters:continue
+            if 'buson' in auto._plain(name) and name not in wanted:continue
+            # Keep source variants separate; cap per-family price reads while
+            # retaining every identified OEM option for human review.
+            for j,row in enumerate(rows[:2]):
+                options=await bounded('oe_price:'+name,lambda row=row:auto._search_oe_code_options(ws,row,800+i*100+j*20),22,[])
+                if len(rows)>1:
+                    options=[dict(p,requires_human_review=True) for p in options]
+                await keep(options)
+        found={p['requested_item'] for p in products}
+        if type_id:
+            for i,item in enumerate(plan):
+                if item['requested_item'] in found:continue
+                options=await bounded('standard_part:'+item['requested_item'],lambda item=item,i=i:auto._discover_standard_product(ws,item,str(type_id),catalog,base,4000+i*50),30,[])
+                # Standard type filtering is not VIN/OE applicability proof.
+                await keep([dict(p,requires_human_review=True) for p in options])
+    scope=coverage(query,plan,products)
+    return dict(status='partial' if products else 'no_parts_returned',products=products,
+        identified_oe_candidates=candidates,read_failures=failures,scope=scope,
+        quantity_policy='Only explicit source quantities; defaults remain unconfirmed.',
+        history_reuse=False)

@@ -1,12 +1,46 @@
 import unittest
 from unittest.mock import AsyncMock
-from quote_test_planner import plan,extract,propose_parts
+from quote_test_planner import plan,extract,propose_parts,timing_family
+from quote_test_scope import scoped_plan,clean_code,coverage
 
 
 def operation(ref,description):return dict(reference=ref,description=description,path=[description])
 
 
 class PlannerTests(unittest.IsolatedAsyncioTestCase):
+    def test_oil_filter_request_does_not_expand_to_all_filters_or_a_plug(self):
+        legacy=[dict(requested_item=name,search=name,kind='SYNTHETIC') for name in
+                ('filtru ulei','filtru aer','filtru combustibil','filtru habitaclu','bușon baie ulei')]
+        selected=scoped_plan('ULEI + FILTRU ULEI',legacy)
+        self.assertEqual([p['requested_item'] for p in selected],['filtru ulei'])
+        status=coverage('ULEI + FILTRU ULEI',selected,[dict(requested_item='filtru ulei')])
+        self.assertIn('ulei motor',status['missing_requested_parts'])
+        self.assertFalse(status['automatic_offer_ready'])
+
+    def test_explicit_spark_plugs_are_a_parts_request_too(self):
+        rows=scoped_plan('revizie ulei filtre si bujii originale',[])
+        self.assertIn('bujii',[r['requested_item'] for r in rows])
+        self.assertNotIn('bujii incandescente',[r['requested_item'] for r in rows])
+
+    def test_stock_badge_is_not_part_of_the_sku_and_leading_zero_is_preserved(self):
+        self.assertEqual(clean_code('- Stoc AD 03C 012 7400 A'),'03C 012 7400 A')
+        self.assertEqual(clean_code('000123-AD'),'000123-AD')
+
+    def test_unspecified_distribution_is_not_implicitly_a_belt(self):
+        rows=plan('DISTRIBUTIE si revizie',[operation('chain','Lanț de distribuție demontare și montare')])
+        self.assertNotIn('timing_belt',[r['intent'] for r in rows])
+        self.assertEqual(timing_family(rows),'chain')
+        ambiguous=plan('distributie',[operation('chain','Lanț de distribuție înlocuire'),operation('belt','Curea de distribuție înlocuire')])
+        self.assertIsNone(timing_family(ambiguous))
+
+    async def test_one_failed_detail_keeps_other_independent_norms(self):
+        ops=[operation('oil','Ulei de motor înlocuire'),operation('filter','Filtru de ulei înlocuire')]
+        read=AsyncMock(side_effect=[RuntimeError('PRIVATE'),dict(technical_hours=.3,variants=[])])
+        value=await extract(read,'private-identity','SYNTHETIC','schimb ulei si filtru ulei',ops)
+        self.assertEqual(len(value['operation_details']),1)
+        self.assertEqual(len(value['technical_detail_failures']),1)
+        self.assertNotIn('PRIVATE',str(value))
+
     def test_independent_proposal_is_concrete_and_does_not_certify_default_quantities(self):
         candidates=[dict(part_code='OTHER',brand='BOSCH',requested_item='filtru ulei',quantity=1),
                     dict(part_code='CHOSEN',brand='MANN-FILTER',requested_item='filtru ulei',quantity=1)]

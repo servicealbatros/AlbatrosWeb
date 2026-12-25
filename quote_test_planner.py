@@ -41,10 +41,13 @@ def propose_parts(candidates,query):
 
 
 def plan(query,operations):
-    from technician_request_worker_v6_time_parse_fix import detect_operations,tecrmi_row_matches_request
+    from technician_request_worker_v6_time_parse_fix import tecrmi_row_matches_request
+    from quote_test_scope import intents as scope_intents
     output=[]
     normalized_query=query.replace('+',' si ')
-    intents=detect_operations(normalized_query)
+    intents=scope_intents(normalized_query)
+    if any(i['id']=='timing_unknown' for i in intents):
+        intents=[i for i in intents if i['id'] not in {'timing_belt','timing_chain'}]
     if re.search(r'\bulei si filtru (?:de )?ulei\b',text(normalized_query)) and not any(i['id']=='engine_oil' for i in intents):
         intents.append(dict(id='engine_oil',canonical='schimb ulei motor',matched_alias='ulei + filtru ulei'))
     for intent in intents:
@@ -59,8 +62,9 @@ def plan(query,operations):
         if intent['id']=='air_filter':
             candidates=[o for o in candidates if text(o['description']).startswith('filtru ')]
         if intent['id']=='timing_unknown':
-            candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,30}distribut',text(o['description']))
-                        and 'inlocu' in text(o['description'])]
+            candidates=[o for o in operations if re.search(r'(?:curea|lant).{0,40}distribut|distribut.{0,30}(?:curea|lant)',text(o['description']))
+                        and re.search(r'inlocu|demontare.*montare',text(o['description']))
+                        and not re.search(r'capac|carcasa|senzor|verific|reglaj',text(o['description']))]
         desired=tokens(intent['canonical'])
         exact=[o for o in candidates if tokens(o['description'])==desired]
         if not exact:
@@ -98,14 +102,27 @@ async def extract(read,identity,vin,query,operations,explicit_reference=None):
     if explicit_reference:references=[explicit_reference]
     # Bounded by request scope. Every detail is retained independently: included
     # work and variant choices must be checked before computing an overall sum.
-    details=[]
+    details=[];failures=[]
     for reference in references[:16]:
-        value=await read(1,identity,vin,reference=reference)
-        details.append(value)
+        try:
+            value=await read(1,identity,vin,reference=reference,operations=operations)
+            details.append(value)
+        except Exception as exc:
+            failures.append(dict(reference=reference,exception=type(exc).__name__))
     single=details[0] if len(details)==1 else None
     return dict(operation_plan=suggestions,operation_details=details,
         technical_hours=single.get('technical_hours') if single and (explicit_reference or len(suggestions)==1) else None,
         hours_reference=references[0] if single else None,
-        technical_details=single,
+        technical_details=single,technical_detail_failures=failures,
         labour_status='source_rows_captured' if details else 'selection_required',
         total_status='single_operation' if single and len(suggestions)==1 else 'overlap_and_scope_review_required')
+
+
+def timing_family(suggestions):
+    """Only a single source-supported family can disambiguate a bare request."""
+    descriptions=[c['description'] for s in suggestions if s['intent'].startswith('timing_') for c in s.get('candidates') or []]
+    found=set()
+    for label in descriptions:
+        if 'lant' in text(label):found.add('chain')
+        if 'curea' in text(label):found.add('belt')
+    return next(iter(found)) if len(found)==1 else None

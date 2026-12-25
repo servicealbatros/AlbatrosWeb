@@ -10,6 +10,19 @@ import quote_test_worker as worker
 
 
 class WorkerFailureTests(TestCase):
+    def test_browser_state_excludes_commercial_cache_and_other_origins(self):
+        state=dict(cookies=[dict(domain='.eoriginal.ro',name='session',value='SYNTHETIC_AUTH'),
+            dict(domain='.eoriginal.ro',name='basket',value='HISTORICAL_PART'),
+            dict(domain='.other.invalid',name='session',value='OTHER_PRIVATE'),
+            dict(domain='.noteoriginal.ro',name='session',value='OTHER_PRIVATE')],
+            origins=[dict(origin='https://www3.eoriginal.ro',localStorage=[dict(name='last_offer',value='ADVISER_REFERENCE')])])
+        value=worker.provider_state(state)
+        self.assertEqual(value['origins'],[])
+        self.assertEqual(len(value['cookies']),1)
+        self.assertNotIn('HISTORICAL_PART',str(value))
+        self.assertNotIn('ADVISER_REFERENCE',str(value))
+        self.assertNotIn('OTHER_PRIVATE',str(value))
+
     def test_refused_read_is_not_reported_as_proven_authentication_loss(self):
         self.assertEqual(worker.failure_category('AutoTotal HTTP 403'),'read_forbidden_or_throttled')
         self.assertEqual(worker.failure_category('Request failed with status code 401'),'authentication_required')

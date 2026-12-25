@@ -92,6 +92,13 @@ def identity_response(value):
     return {**{k:payload[k] for k in ('td_catalog','lx_catalog')},'link':link.geturl()}
 
 
+def provider_state(state):
+    """Keep provider cookies, never cached commercial local/session storage."""
+    return dict(cookies=[c for c in state.get('cookies') or []
+        if (str(c.get('domain') or '').lstrip('.')=='eoriginal.ro' or str(c.get('domain') or '').endswith('.eoriginal.ro'))
+        and not re.search(r'cart|basket|ofert|quote|history',str(c.get('name') or ''),re.I)],origins=[])
+
+
 async def execute(root):
     from playwright.async_api import async_playwright
     import autototal_request_worker as auto
@@ -139,13 +146,11 @@ async def execute(root):
         if original is None:raise ValueError('AutoTotal tab unavailable')
         state=await original.context.storage_state()
         state['cookies']=[c for c in state['cookies'] if c['domain'].lstrip('.') in {'eoriginal.ro','www3.eoriginal.ro'}]
-        state['origins']=[o for o in state['origins'] if urlsplit(o['origin']).hostname=='www3.eoriginal.ro']
+        state=provider_state(state)
         checkpoint('isolated_context')
         isolated=await browser.new_context(storage_state=state);state=None
         try:
-            # Session storage remains inside this browser process/context.
-            session=await original.evaluate('Object.fromEntries(Object.entries(sessionStorage))')
-            await isolated.add_init_script('if(location.origin==="https://www3.eoriginal.ro"){for(const [k,v] of Object.entries('+json.dumps(session)+'))sessionStorage.setItem(k,v);}');session=None
+            result['browser_isolation_policy']='Provider cookies only; no local/session storage, IndexedDB, commercial history or reference documents copied.'
             blocked=set()
             async def guard(route):
                 req=route.request

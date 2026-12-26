@@ -104,7 +104,7 @@ ASSOCIATED_RULES=[
  (r'senzor.*uzur.*placut|contact.*uzur.*placut',r'placut|senzor.*uzur',r'fran',
   ('brake pad wear sensor','sensor, brake pad wear','contact uzura','senzor uzura'),()),
  (r'garnitur.*capac.*(?:supap|culbut|chiulas)',r'garnitura.*capac|capac.*garnitura',r'motor',
-  ('cylinder head cover gasket','valve cover gasket','garnitura capac','profile-gasket'),('oil pan','baie ulei')),
+  ('cylinder head cover gasket','gasket set cylinder head cover','gasket cylinder head cover','valve cover gasket','garnitura capac','profile-gasket'),('oil pan','baie ulei')),
 ]
 
 

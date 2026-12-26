@@ -701,6 +701,7 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
         return []
     if reference_only:
         from quote_test_oe_evidence import reference_evidence
+        from quote_test_oe_names import contextual_match
     found, seen = [], set()
     # Several requested parts often share one graphical catalogue group. Read
     # that group once and apply every axle-specific target to the same snapshot;
@@ -765,6 +766,8 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         return ' '.join(re.sub(r'[^a-z0-9]+',' ',value).split())
                     name_words=component_words(name_norm)
                     name_matches = any(component_words(term) in name_words for term in target['terms'] if component_words(term))
+                    if reference_only and not name_matches:
+                        name_matches=contextual_match(target,name,position_context,detail)
                     if (_revision_product_kind(target['requested_item']) == 'oil_drain_plug'
                             and re.match(r'^screw plug(?:\b|,)', name_norm)
                             and re.search(r'\boil (?:pan|sump)\b', unit_norm)):

@@ -232,7 +232,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
     incomplete={}
     for read in diagram_reads:
         unit_scan=read.get('unit_scan') or {};category_scan=read.get('category_scan') or {}
-        if read.get('status')=='read_failed' or unit_scan.get('truncated') or unit_scan.get('failed_units') or category_scan.get('truncated'):
+        if read.get('status')=='read_failed' or unit_scan.get('truncated') or unit_scan.get('scope_unconfirmed') or unit_scan.get('failed_units') or category_scan.get('truncated'):
             incomplete[(read['kind'],read['group_id'])]=read
     scope['native_catalogue_read_incomplete']=bool(incomplete)
     for read in incomplete.values():

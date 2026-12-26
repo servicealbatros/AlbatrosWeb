@@ -27,7 +27,7 @@ RULES={
  'timing_belt':(r'^(?:set )?curea (?:de )?distributie(?: set)?$',None,('timing belt','toothed belt','curea dintata','curea de distributie','curea distributie','tensioning roller','tensioner pulley','guide pulley'),('cover','capac','bolt','surub')),
  'timing_chain':(r'lant de distributie|ghidaj lant|intinzator lant',None,('timing chain','lant distributie','lant de distributie','chain tensioner','chain guide','guide rail','tensioning rail'),('cover','capac')),
  'engine_oil':(r'^uleiuri$',r'motor.*ungere',('engine oil','motor oil','ulei motor'),('gear oil','gearbox','transmission','atf')),
- 'coolant':(r'^antigel$',r'racire',('anti-freeze','antifreeze','antigel','coolant'),('sensor','senzor','hose','furtun','pump','pompa')),
+ 'coolant':(r'^antigel$',r'racire',('anti-freeze','antifreeze','antigel','coolant'),('sensor','senzor','hose','furtun','pump','pompa','washer','windshield','glass','parbriz')),
  'transmission_oil_unknown':(r'^uleiuri$',r'cutie.*viteze',('transmission oil','transmission fluid','gear oil','gearbox oil','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
  'automatic_transmission_oil':(r'^uleiuri$',r'cutie.*automata',('transmission oil','transmission fluid','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
  'haldex_oil':(r'^uleiuri$',r'antrenare punte',('haldex','coupling oil','ulei cuplaj'),('engine oil',)),
@@ -101,8 +101,9 @@ async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
     output=[]
     for item in relevant:
         ident=family(item['requested_item']);pattern,terms,exclude=FULL_RULES[ident]
+        from quote_test_fluids import FLUID_IDS
         candidates=[r for r in nodes((tree or {}).get('categs')) if str(r.get('categoryid') or '').isdigit()
-            and re.search(pattern,text(r['_path'] if ident in FULL_PATH_RULES else r['name']))]
+            and re.search(pattern,text(r['_path'] if ident in FULL_PATH_RULES and ident not in FLUID_IDS else r['name']))]
         ordered=sorted(candidates,key=lambda r:(len(r['_path']),str(r['categoryid'])))
         limit=3 if ident in FULL_PATH_RULES else 8
         for row in ordered[:limit]:
@@ -113,12 +114,46 @@ async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
                 category_scan=dict(available=len(ordered),selected=min(limit,len(ordered)),truncated=len(ordered)>limit)))
     return output
 
+
+UNIT_PATTERNS={
+ 'engine_oil':r'\b(?:engine|motor) oils?\b|ulei.*motor',
+ 'coolant':r'anti freeze|antifreeze|antigel|coolant|engine oil maintenance service',
+ 'transmission_oil_unknown':r'(?:transmission|gearbox).*(?:oil|fluid)|(?:oil|fluid).*(?:transmission|gearbox)|ulei.*cutie|cutie.*ulei',
+ 'automatic_transmission_oil':r'(?:transmission|gearbox).*(?:oil|fluid)|(?:oil|fluid).*(?:transmission|gearbox)|ulei.*cutie|cutie.*ulei',
+ 'haldex_oil':r'haldex|coupling.*oil|ulei.*cuplaj',
+ 'transfer_case_oil':r'transfer.*(?:oil|fluid)|ulei.*transfer',
+ 'differential_oil_front':r'(?:diff|axle).*(?:oil|fluid)|ulei.*(?:difer|punte)',
+ 'differential_oil_rear':r'(?:diff|axle).*(?:oil|fluid)|ulei.*(?:difer|punte)',
+ 'oil_filter':r'oil filter|filtru.*ulei|engine oil maintenance service',
+ 'air_filter':r'air filter|intake muffler|intake silencer|filtru.*aer',
+ 'fuel_filter':r'fuel filter|filtru.*(?:motorin|combustibil|benzin)',
+ 'cabin_filter':r'microfilter|cabin filter|filtru.*(?:polen|habitaclu)',
+ 'transmission_filter':r'(?:transmission|gearbox).*(?:oil|filter)|(?:oil|filter).*(?:transmission|gearbox)|filtru.*cutie|cutie.*(?:baie|ulei)',
+}
+
+
+def scoped_units(units,target):
+    ident=family(target.get('requested_item'));pattern=UNIT_PATTERNS.get(ident)
+    if not pattern:return units,dict(status='category_scope',excluded_units=0)
+    selected=[];market_pending=0
+    for row in units:
+        label=text(row.get('name'))
+        if not re.search(pattern,label):continue
+        # A country-specific factory page is not evidence that the VIN belongs
+        # to that market. Prefer neutral component pages without guessing it.
+        if re.search(r'\bchina|japan|indonesia|thailand|south korea|usmca|rest of world|\bus\b',label):
+            market_pending+=1;continue
+        selected.append(row)
+    return selected,dict(status='native_unit_names' if selected else 'no_matching_units',
+        excluded_units=len(units)-len(selected),unconfirmed_market_units=market_pending)
+
 async def full_group(auto,ws,payload,target,call_id):
     """Adapt only the verified native subcat -> image -> repere contract."""
     p=dict(payload,s_id=target.get('full_category_ssd') or payload['s_id'],g_id=target['full_category_id'])
     expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-subcat',%s)).data?.result||[]);})()"%(auto._post_helper_js(),json.dumps(p))
     raw=await auto._evaluate(ws,call_id,expr,True);units=json.loads(raw) if isinstance(raw,str) else raw
     units=[u for u in units if isinstance(u,dict) and u.get('unitid')] if isinstance(units,list) else []
+    available=len(units);units,unit_scope=scoped_units(units,target)
     group=dict(name=target.get('native_category_path'),units=[]);started=time.monotonic();errors=[];read_count=0
     # Read every scoped unit up to an explicit budget. The old first-three
     # slice silently lost later diagrams and their parts.
@@ -139,8 +174,8 @@ async def full_group(auto,ws,payload,target,call_id):
         read_count+=1
         details=(image or {}).get('repere')
         if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),filter=unit.get('filter'),attributes=unit.get('attributes') or [],details=details))
-    return dict(groups=[group],read_diagnostics=dict(available_units=len(units),read_units=read_count,
-        truncated=read_count<len(units),failed_units=errors))
+    return dict(groups=[group],read_diagnostics=dict(available_units=available,eligible_units=len(units),read_units=read_count,
+        truncated=read_count<len(units),unit_scope=unit_scope,scope_unconfirmed=unit_scope['status']=='no_matching_units',failed_units=errors))
 
 def select_targets(query,plan,tree,legacy):
     linked=[r for r in nodes(tree.get('categs') or []) if str(r.get('link'))=='1' and str(r.get('quickgroupid') or '').isdigit()]

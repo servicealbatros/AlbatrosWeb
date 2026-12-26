@@ -103,6 +103,35 @@ class LinkedOeTests(unittest.TestCase):
             self.assertFalse(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
 
 class OriginalCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_engine_oil_after_many_unrelated_units_is_read_within_budget(self):
+        units=[dict(unitid=str(i),name='Workshop paper wipe') for i in range(100)]
+        units+=[dict(unitid='genuine-oils',name='Engine oils'),dict(unitid='other-market',name='BMW Engine Oil Japan')]
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=[
+            json.dumps(units),json.dumps(dict(repere=[dict(oem='SOURCE-OIL',name='Engine oil')]))]))
+        result=await full_group(native,None,dict(s_id='context'),dict(full_category_id='1',requested_item='ulei motor'),100)
+        self.assertEqual(native._evaluate.await_count,2)
+        self.assertIn('genuine-oils',native._evaluate.await_args.args[2])
+        self.assertEqual(result['read_diagnostics']['available_units'],102)
+        self.assertEqual(result['read_diagnostics']['eligible_units'],1)
+        self.assertFalse(result['read_diagnostics']['truncated'])
+        self.assertEqual(result['read_diagnostics']['unit_scope']['unconfirmed_market_units'],1)
+
+    async def test_no_matching_native_unit_does_not_read_unrelated_parts(self):
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value=json.dumps([
+            dict(unitid='glass',name='Window washer fluid')])))
+        result=await full_group(native,None,dict(s_id='context'),dict(full_category_id='1',requested_item='ulei motor'),100)
+        self.assertEqual(native._evaluate.await_count,1)
+        self.assertTrue(result['read_diagnostics']['scope_unconfirmed'])
+
+    async def test_auxiliary_parent_does_not_expand_to_glass_and_care_child_categories(self):
+        from quote_test_oe_catalogue import full_targets
+        tree=dict(categs=[dict(name='Auxiliary materials, fluids/ColorSystem',categoryid='1',childs=[
+            dict(name='Bodywork / Glass repair',categoryid='2'),dict(name='Care products',categoryid='3')])])
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value=json.dumps(tree)))
+        rows=await full_targets(native,None,dict(lx_catalog={'one':dict(catalog='1',ssd='context')}),'SYNTHETIC',
+            [dict(requested_item='ulei motor')],{'engine_oil'})
+        self.assertEqual([r['full_category_id'] for r in rows],['1'])
+
     async def test_missing_rear_pads_use_only_scoped_english_original_categories(self):
         from quote_test_oe_catalogue import full_targets
         tree=dict(categs=[dict(name='Brakes',childs=[dict(name='Front brake / brake disc',categoryid='1'),

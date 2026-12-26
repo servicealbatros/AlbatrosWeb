@@ -102,6 +102,11 @@ def install(app,data_root,require_master):
         access(request)
         return FileResponse(Path(__file__).parent/'static'/'quote_test_lab.html',headers={'Cache-Control':'no-store'})
 
+    @app.get('/static/quote_test_comparison.js')
+    def comparison_script(request:Request):
+        access(request)
+        return FileResponse(Path(__file__).parent/'static'/'quote_test_comparison.js',media_type='application/javascript',headers={'Cache-Control':'no-store'})
+
     @app.get('/api/dashboard/master/quote-tests')
     def listing(request:Request):
         access(request);value=lab.dashboard(db,preview=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true')
@@ -309,10 +314,13 @@ def install(app,data_root,require_master):
     @app.get('/api/dashboard/master/quote-tests/export.csv')
     def export(request:Request):
         access(request);state=lab.dashboard(db);out=io.StringIO();writer=csv.writer(out)
-        writer.writerow(['Lot','Masina','Deviz DSM','Stare test','Ore robot','Ore oferta consilier','Ore factura','Diferenta ore confirmata','Pozitii diferite','Lipsuri','Validare robot'])
+        writer.writerow(['Lot','Masina','Deviz DSM','Stare test','Ore robot','Ore oferta consilier','Ore factura','Diferenta ore confirmata','Pozitii diferite','Lipsuri','Validare robot','Repere oferta consilier','Coduri gasite oferta','Procent coduri gasite oferta','Procent confirmate oferta','Repere factura','Coduri gasite factura','Procent coduri gasite factura','Procent confirmate factura'])
         for c in state['cases']:
             d=c['data'];cmp=c['comparison'];h=cmp['hours']
             values=[c['batch_id'],d['registration'],d['work_order_code'],cmp['status'],h['robot'],h['advisor'],h['invoice'],h['invoice_delta'],cmp['differences'],'; '.join(cmp['issues']),(c.get('robot') or {}).get('validation_kind','nevalidat')]
+            for stage in ('advisor','invoice'):
+                diagnostic=c['coverage']['references'][stage]
+                values.extend(diagnostic[k] for k in ('total','found','found_percent','confirmed_percent'))
             # Neutralize spreadsheet formulas in text originating from DSM/imports.
             writer.writerow(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in values])
         return Response('\ufeff'+out.getvalue(),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="comparatii-ofertare.csv"','Cache-Control':'no-store'})

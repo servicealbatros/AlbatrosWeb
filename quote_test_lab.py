@@ -208,7 +208,7 @@ def latest_run(path,case_id):
         review=db.execute('SELECT payload FROM lab_reviews WHERE run_id=? ORDER BY created_at DESC LIMIT 1',(row['id'],)).fetchone()
         if result and review:
             value=json.loads(review[0]);result={**result,
-                'frozen_prediction':{k:result.get(k) for k in ('parts','proposed_parts','technical_hours','scope_confirmed')},
+                'frozen_prediction':{k:result.get(k) for k in ('parts','proposed_parts','technical_hours','scope_confirmed','source_evidence')},
                 **{k:value[k] for k in ('parts','scope_confirmed','technical_hours')},
                 'source_evidence':{**result['source_evidence'],'parts_reference':value['parts_reference']},
                 'human_review':value['evidence'],'validation_kind':'human_reviewed_catalogue_candidates'}
@@ -348,6 +348,8 @@ def public_case(path,ident):
                 comparison=comparison(data,result))
     from quote_test_quality import per_case
     view['quality']=per_case(view)
+    from quote_test_coverage import coverage
+    view['coverage']=coverage(data,result,{**(run or {}),'stale':stale})
     return json.loads(encode(view).replace(data['vin'],details['vin_masked']))
 
 

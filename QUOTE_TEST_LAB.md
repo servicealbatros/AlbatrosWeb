@@ -7,6 +7,20 @@ cererile și programările operaționale.
 
 ## Funcții disponibile
 
+- Două tabele aliniate, ofertare robot și ofertare consilier, cu aceleași devize
+  în aceeași ordine. Fiecare rând deschide detaliul comparativ. Referința poate
+  fi schimbată între oferta consilierului și factura finală.
+- Pentru fiecare document: coduri găsite / repere comparabile, procentul de
+  coduri găsite și procentul confirmat integral. Numitorul grupează codul,
+  producătorul și unitatea; cantitățile pozițiilor duplicate se însumează.
+  Codurile incomplete rămân în numitor, cu avertizare. În modul OE, reperele
+  aftermarket sunt excluse explicit și numărate separat.
+- Un cod prezent între candidați înseamnă numai „cod găsit”. Nu dovedește
+  aplicabilitatea, cantitatea, unitatea sau precizia ofertării. Confirmarea
+  integrală folosește doar piesele validate din predicția inițială; corecțiile
+  umane nu îi îmbunătățesc retroactiv procentul. Fără rulare ori referință
+  verificată se afișează „—”, nu 0% sau 100%. Aceste diagnostice nu modifică
+  scorul existent de acuratețe pe lot.
 - Loturi de maximum 20 de cazuri, căutare după mașină, deviz sau lucrare.
 - Solicitare inițială și dovada sursei, distincte de documentele consilierului.
 - Trei coloane: rezultatul robotului, oferta consilierului și factura fiscală.

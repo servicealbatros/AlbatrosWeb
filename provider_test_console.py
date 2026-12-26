@@ -20,7 +20,7 @@ router = APIRouter()
 GRANTS, SESSIONS = {}, {}
 LOCK = asyncio.Lock()
 PROVIDERS = {'DSM': 'https://apps.dsmpro.ro/',
-             'DSM mecanic': 'https://apps.dsmpro.ro/',
+             'DSM mecanic': 'https://s.servicemanager.q-service.ro/',
              'Inter Cars': 'https://ro.e-cat.intercars.eu/',
              'AutoTotal': 'https://www3.eoriginal.ro/',
              'Haynes': 'https://www.workshopdata.com/touch/site/layout/makesOverview'}

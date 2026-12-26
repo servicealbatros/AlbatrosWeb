@@ -82,6 +82,15 @@ FULL_PATH_RULES={
 }
 FULL_RULES.update({ident:(pattern,RULES[ident][2],RULES[ident][3]) for ident,pattern in FULL_PATH_RULES.items()})
 
+
+def original_catalogue_families(plan,candidates):
+    """One quick fluid/kit variant is not the whole original service section."""
+    from quote_test_parts import oe_only_product
+    from quote_test_fluids import FLUID_IDS
+    wanted={family(p['requested_item']) for p in plan}
+    present={family(p['requested_item']) for p in candidates if oe_only_product(p) is not None}
+    return (wanted-present)|(wanted&FLUID_IDS)|{i for i in wanted if i and i.startswith('timing_')}
+
 async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
     relevant=[p for p in plan if family(p['requested_item']) in missing and family(p['requested_item']) in FULL_RULES]
     lx=next(iter((context.get('lx_catalog') or {}).values()),{})

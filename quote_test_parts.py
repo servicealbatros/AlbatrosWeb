@@ -182,9 +182,8 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         diagram_barrier=any(read.get('category') in source_barriers or any(f.get('category') in source_barriers
             for f in (read.get('unit_scan') or {}).get('failed_units') or []) for read in diagram_reads)
         if oe_only and oe_targets is not None and not diagram_barrier:
-            from quote_test_oe_catalogue import full_targets
-            present={family(p['requested_item']) for p in candidates if oe_only_product(p) is not None}
-            missing=({family(p['requested_item']) for p in plan}-present)|{family(p['requested_item']) for p in plan if (family(p['requested_item']) or '').startswith('timing_')}
+            from quote_test_oe_catalogue import full_targets,original_catalogue_families
+            missing=original_catalogue_families(plan,candidates)
             fallback=await bounded('vin_oe_original_categories',lambda:full_targets(auto,ws,context,vin,plan,missing),25,[])
             if fallback:
                 native_navigation['full_category_fallbacks']=[{k:v for k,v in t.items() if k in {'requested_item','full_category_id','native_category_path'}} for t in fallback]

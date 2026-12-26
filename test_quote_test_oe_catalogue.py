@@ -11,6 +11,12 @@ def node(g,name,link=1,childs=None):return dict(quickgroupid=str(g),name=name,li
 def vehicle(i,name,**facts):return dict(typeIdField=i,typeNameField=name,typeDetailsField=[dict(addInfoKeyIdField=int(k),addInfoKeyValueField=str(v)) for k,v in facts.items()])
 
 class LinkedOeTests(unittest.TestCase):
+    def test_quick_fluid_reference_does_not_skip_original_service_catalogue(self):
+        from quote_test_oe_catalogue import original_catalogue_families
+        candidate=dict(requested_item='ulei motor',manufacturer_ref='SYNTHETIC',vin_exact=True,match=1)
+        plan=[dict(requested_item='ulei motor'),dict(requested_item='filtru ulei')]
+        self.assertEqual(original_catalogue_families(plan,[candidate]),{'engine_oil','oil_filter'})
+
     def test_explicit_front_and_rear_pad_request_gets_two_axle_specific_targets(self):
         tree=dict(categs=[node(1,'Sistem de franare',0,[node(2,'Placute frana')])])
         query='inloc placute fata spate';plan=scoped_plan(query,[])

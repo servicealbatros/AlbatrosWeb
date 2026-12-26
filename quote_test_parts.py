@@ -114,6 +114,17 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
             await standard_page(100)
             labels,demand_diagnostics=await bounded('native_work_component_labels',
                 lambda:resolve_labels(auto,ws,type_id,identity.get('_component_manifest')),60,({},dict(status='read_failed')))
+            for read in demand_diagnostics.get('reads') or []:
+                if read.get('error'):
+                    failures.append(dict(phase='native_work_component_labels',category_id=read.get('category_id'),
+                        category=read.get('failure_category') or 'native_metadata_read_failed',
+                        exception=read.get('exception_type') or 'UnknownSourceError'))
+            if any(f['category'] in {'authentication_required','read_forbidden_or_throttled','read_throttled',
+                    'provider_access_blocked','provider_maintenance'} for f in failures):
+                return dict(status='no_parts_returned',products=products,parts_policy=parts_policy,
+                    identified_oe_candidates=[],read_failures=failures,scope=coverage(query,plan,products),
+                    lookup_diagnostics=[dict(component_demand=demand_diagnostics)],fluid_compartments=fluid_evidence,
+                    history_reuse=False)
             associated,unresolved=associated_plan(identity.get('_component_manifest'),labels,plan)
             plan.extend(associated)
             demand_diagnostics.update(associated_components=[dict(name=p['requested_item'],source=p['source_component_demand']) for p in associated],

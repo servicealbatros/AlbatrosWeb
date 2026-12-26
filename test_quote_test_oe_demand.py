@@ -51,6 +51,26 @@ class Demands(unittest.TestCase):
         self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
 
 class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_access_denial_is_reported_without_repeating_the_metadata_scan(self):
+        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(10)])])
+        native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',
+            _evaluate=AsyncMock(side_effect=RuntimeError('HTTP status 403; synthetic secret must not escape')))
+        labels,diag=await resolve_labels(native,None,'1',manifest())
+        self.assertEqual(native._evaluate.await_count,1)
+        self.assertEqual(labels,{})
+        self.assertEqual(diag['reads'][0]['failure_category'],'read_forbidden_or_throttled')
+        self.assertNotIn('synthetic secret',json.dumps(diag))
+
+    async def test_one_metadata_timeout_keeps_later_successful_native_labels(self):
+        tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(3)])])
+        native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',
+            _evaluate=AsyncMock(side_effect=[TimeoutError(),json.dumps({'135':'Inel etansare, surub drena ulei'})]))
+        with patch('quote_test_oe_demand.asyncio.sleep',new_callable=AsyncMock):
+            labels,diag=await resolve_labels(native,None,'1',manifest())
+        self.assertEqual(labels[135],'Inel etansare, surub drena ulei')
+        self.assertEqual(diag['reads'][0]['failure_category'],'browser_read_timeout')
+        self.assertEqual(len(diag['reads']),2)
+
     async def test_metadata_lookup_is_serial_and_stays_within_the_request_budget(self):
         from quote_test_oe_demand import resolve_labels
         tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(80)])])

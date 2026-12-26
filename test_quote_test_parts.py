@@ -9,6 +9,21 @@ class Connection:
     async def __aexit__(self,*args):return False
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_metadata_access_barrier_stops_later_parts_queries(self):
+        import autototal_request_worker as auto
+        failure=dict(category_id='native',error='metadata_read_failed',failure_category='read_forbidden_or_throttled',exception_type='RuntimeError')
+        identity=dict(vehicle=dict(autototal_type_id='1'),_vin_context=dict(link='https://www3.eoriginal.ro/auto/vin/SYNTHETIC'),
+            _component_manifest=[dict(intent='oil_filter',variant_confirmed=True,categories=[])])
+        with patch.object(auto,'_autototal_target',return_value=dict(webSocketDebuggerUrl='offline')),\
+             patch.object(auto.websockets,'connect',return_value=Connection()),\
+             patch.object(auto,'_evaluate',AsyncMock(return_value=True)),\
+             patch.object(auto,'_discover_oe_vin_candidates',AsyncMock()) as diagrams,\
+             patch('quote_test_parts.asyncio.sleep',new_callable=AsyncMock),\
+             patch('quote_test_oe_demand.resolve_labels',AsyncMock(return_value=({},dict(status='partial',reads=[failure])))):
+            result=await read_parts(auto,identity,'SYNTHETIC','filtru ulei',AsyncMock(),MagicMock(),parts_policy='oe_only')
+        diagrams.assert_not_awaited()
+        self.assertEqual(result['read_failures'][0]['category'],'read_forbidden_or_throttled')
+
     async def test_native_articles_beyond_visible_ui_cards_are_identified(self):
         import json
         import autototal_request_worker as auto

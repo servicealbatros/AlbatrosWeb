@@ -73,8 +73,11 @@ async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=32,budg
             raw=await auto._evaluate(ws,call_id+offset+1,expression,True)
             parsed=json.loads(raw) if isinstance(raw,str) else raw
             values=[dict(category_id=category,result=parsed)]
-        except Exception:
-            values=[dict(category_id=category,error='metadata_read_failed')]
+        except Exception as exc:
+            from quote_test_worker import failure_category
+            category_error='browser_read_timeout' if isinstance(exc,TimeoutError) else failure_category(str(exc))
+            values=[dict(category_id=category,error='metadata_read_failed',failure_category=category_error,
+                         exception_type=type(exc).__name__)]
         for row in values if isinstance(values,list) else []:
             result=row.get('result') or {};found={}
             if isinstance(result,dict):
@@ -85,7 +88,10 @@ async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=32,budg
                     # last-response-wins component selection.
                     labels[ident]=None
                 elif ident not in labels:labels[ident]=label
-            reads.append(dict(category_id=row.get('category_id'),matched_generic_ids=sorted(found),error=row.get('error')))
+            reads.append(dict(category_id=row.get('category_id'),matched_generic_ids=sorted(found),error=row.get('error'),
+                **{k:row[k] for k in ('failure_category','exception_type') if row.get(k)}))
+        if any(row.get('failure_category') in {'authentication_required','read_forbidden_or_throttled',
+                'read_throttled','provider_access_blocked','provider_maintenance'} for row in values):break
     missing=sorted(i for i in wanted if not labels.get(i))
     return labels,dict(status='resolved' if not missing else 'partial',reads=reads,remaining_generic_ids=missing,
         resolved_generic_labels=labels,available_category_count=len(leaves),read_limit=max_reads,complete_repair_bom=False)

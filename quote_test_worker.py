@@ -54,6 +54,7 @@ def part_candidates(products):
                  price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
                  source_quantity_raw=p.get('source_quantity_raw'),quantity_scope=p.get('quantity_scope'),
                  component_only=p.get('component_only'),
+                 repair_quantity_verified=p.get('repair_quantity_verified') is True,
                  catalog_notes=p.get('catalog_notes'),
                  native_article=p.get('native_article'),structured_identity_status=p.get('structured_identity_status'),
                  generic_article_id=p.get('generic_article_id'),generic_article_label=p.get('generic_article_label'),

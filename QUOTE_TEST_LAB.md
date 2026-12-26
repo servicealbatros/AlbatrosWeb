@@ -47,7 +47,9 @@ unitate, un interval ori o valoare presupusă nu devine cantitate confirmată.
 Aceasta este cantitatea din planșa de ansamblu, nu o validare a reparației.
 O piesă este promovată în rezultatul validat numai dacă are aplicabilitate
 nativă FULLY, fără filtre deschise, opțiune unică, cantitate și unitate explicite
-și fără note care cer verificarea conținutului reparației. O potrivire de grup
+și fără note care cer verificarea conținutului reparației. Cantitatea trebuie
+confirmată pentru operația de reparație, nu doar pentru întregul ansamblu auto.
+O potrivire de grup
 `match=1` nu dovedește aplicabilitatea.
 
 Manopera păstrează separat normele fiecărei operații și subtotalurile pentru

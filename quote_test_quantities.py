@@ -31,6 +31,7 @@ def confirmed_parts(candidates,*,vehicle_verified=False):
         elif not applicable:reason='native_applicability_unconfirmed'
         elif len(signatures)!=1:reason='applicable_alternatives_require_selection'
         elif any(not p.get('quantity_confirmed') or not p.get('unit_confirmed') or p.get('quantity') is None or not unit(p.get('unit')) for p in applicable):reason='native_amount_or_unit_missing'
+        elif any(p.get('quantity_scope')!='repair_operation' or p.get('repair_quantity_verified') is not True for p in applicable):reason='repair_quantity_not_confirmed'
         elif any(p.get('component_only') or p.get('catalog_notes') for p in applicable):reason='repair_scope_or_catalogue_notes_require_review'
         else:
             p=applicable[0];selected.append(dict(code=p['part_code'],manufacturer=p['brand'],name=group[0],

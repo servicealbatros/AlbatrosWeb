@@ -132,8 +132,12 @@ UNIT_PATTERNS={
 }
 
 
+def unit_scope_key(target):
+    return UNIT_PATTERNS.get(family(target.get('requested_item')))
+
+
 def scoped_units(units,target):
-    ident=family(target.get('requested_item'));pattern=UNIT_PATTERNS.get(ident)
+    pattern=unit_scope_key(target)
     if not pattern:return units,dict(status='category_scope',excluded_units=0)
     selected=[];market_pending=0
     for row in units:

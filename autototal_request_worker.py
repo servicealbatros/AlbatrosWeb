@@ -709,7 +709,10 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
     group_cache: dict[tuple, dict] = {}
     for index, target in enumerate(_oe_vin_targets(query) if targets is None else targets):
         group_id = int(target["group_id"])
-        cache_key=('full' if target.get('full_category_id') else 'quick',group_id)
+        if target.get('full_category_id'):
+            from quote_test_oe_catalogue import unit_scope_key
+            cache_key=('full',group_id,unit_scope_key(target))
+        else:cache_key=('quick',group_id)
         if cache_key not in group_cache:
             payload = {"t_id": "0", "c_id": catalog, "s_id": ssd,
                        "g_id": group_id, "vin": vin}

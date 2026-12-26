@@ -103,6 +103,19 @@ class LinkedOeTests(unittest.TestCase):
             self.assertFalse(allowed('POST','https://www3.eoriginal.ro/car/'+endpoint))
 
 class OriginalCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_original_category_keeps_distinct_fluid_unit_scopes(self):
+        from unittest.mock import patch
+        import autototal_request_worker as auto
+        responses=[dict(groups=[dict(units=[dict(name='Engine oils',details=[dict(oem='ENGINE-OIL',name='Engine oil')])])]),
+            dict(groups=[dict(units=[dict(name='Transmission oils',details=[dict(oem='GEAR-OIL',name='Transmission oil')])])])]
+        targets=[dict(requested_item='ulei motor',group_id=1,full_category_id='1',terms=('engine oil',)),
+            dict(requested_item='ulei cutie viteze',group_id=1,full_category_id='1',terms=('transmission oil',))]
+        with patch('quote_test_oe_catalogue.full_group',AsyncMock(side_effect=responses)) as read:
+            rows=await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='native-context')}),
+                'SYNTHETIC','ulei motor si ulei cutie',100,targets=targets,reference_only=True)
+        self.assertEqual(read.await_count,2)
+        self.assertEqual({r['manufacturer_ref'] for r in rows},{'ENGINE-OIL','GEAR-OIL'})
+
     async def test_engine_oil_after_many_unrelated_units_is_read_within_budget(self):
         units=[dict(unitid=str(i),name='Workshop paper wipe') for i in range(100)]
         units+=[dict(unitid='genuine-oils',name='Engine oils'),dict(unitid='other-market',name='BMW Engine Oil Japan')]

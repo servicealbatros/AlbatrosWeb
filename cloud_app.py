@@ -44,6 +44,11 @@ class CloudGateway:
         request = Request(scope, receive=receive)
         path, method = request.url.path, request.method
         response = None
+        from haynes_local_bridge import WORKER_PATHS
+        if path in WORKER_PATHS and method == 'POST':
+            # These handlers require a short-lived, Haynes-only worker
+            # credential (or a one-use master pairing code). No dashboard role.
+            return await self.application(scope, receive, send)
         if path == '/provider-auth' or path.startswith('/api/provider-auth/'):
             # A one-use administrator grant unlocks login-only supplier controls.
             # The scoped cookie grants no dashboard or robot permissions.
@@ -97,7 +102,7 @@ class CloudGateway:
             user = POLICY.verify_dashboard_session(request.cookies.get('albatros_reception'))
             if not user:
                 POLICY.require_admin(request.headers.get('authorization'))
-                user = 'master:cloud-administrator' if path in {'/master','/acuratete/teste'} or path.startswith('/api/dashboard/master/') else 'cloud-administrator'
+                user = 'master:cloud-administrator' if path in {'/master','/acuratete/teste','/acuratete/haynes-local'} or path.startswith('/api/dashboard/master/') else 'cloud-administrator'
             elif POLICY.is_master_session(request.cookies.get('albatros_reception')):
                 user = 'master:' + user
             if method not in {'GET', 'HEAD', 'OPTIONS'} and user not in {'cloud-administrator', 'master:cloud-administrator'}:

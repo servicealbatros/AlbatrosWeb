@@ -1,5 +1,31 @@
 # Haynes din contul de mecanic
 
+## Citire prin laptopul conectat
+
+În Master → **Haynes de pe laptop** (`/acuratete/haynes-local`) există un
+conector local separat. Pachetul `haynes_mechanic_bridge` se instalează și se
+activează manual în Edge, în sesiunea de mecanic deja autorizată de utilizator.
+Instrucțiunile sunt în [README](haynes_mechanic_bridge/README.md).
+
+Browserul citește cele trei rute native permise (identitate, căutare norme,
+detalii norme). În Render transmite numai identificarea tehnică, normele,
+operațiile incluse și hashurile documentului. Nu exportă sesiunea DSM, CSRF,
+parole, contactele clientului sau liniile comerciale.
+
+Codul de asociere se emite numai pentru master, expiră în 2 minute și este de
+unică folosință. Cheia laptopului expiră în 8 ore, nu conferă rol în Dashboard
+și este păstrată doar în memoria extensiei. Fiecare citire are o rezervare de
+5 minute, legată de laptop, VIN, deviz și varianta Haynes. Rezultatele expirate,
+contradictorii sau primite de la alt laptop se resping. O citire refuzată de
+furnizor nu se reia automat.
+
+Laptopul și fila DSM trebuie să rămână disponibile. Rezultatele apar numai în
+această pagină de verificare; fluxul de ofertare existent nu este înlocuit
+înaintea testului real. Testele protocolului și ale cititorului folosesc date
+sintetice și nu dovedesc accesul real din extensie.
+
+## Cititorul separat de pe server
+
 Conectorul automat este `dsm_haynes.py`. Folosește numai cookie-urile și
 localStorage din sesiunea mecanicului salvată criptat pe Render. Nu se atașează
 la Edge-ul utilizatorului, nu citește parole locale și nu importă sesiunea InPrivate.

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Albatros Haynes — numai citire",
+  "version": "1.0.0",
+  "description": "Citește timpii Haynes din fila DSM activată de utilizator și trimite rezultatele robotului Albatros.",
+  "permissions": ["activeTab", "scripting", "storage", "alarms"],
+  "host_permissions": ["https://albatros-robot-linux-test.onrender.com/*"],
+  "incognito": "split",
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "Albatros Haynes — numai citire", "default_popup": "popup.html"}
+}

@@ -30,6 +30,29 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_local_haynes_worker_has_no_dashboard_role_or_arbitrary_public_paths(self):
+        import haynes_local_bridge as bridge
+        from unittest.mock import patch
+        doc=dict(transaction_id='9',vin='WVWZZZ1KZAW000001',model_id='100',repair_type_id='200',vehicle='Test')
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}):
+            store=bridge.Store(Path(root)/'bridge.db')
+            with patch.object(bridge,'store',return_value=store),TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.93',50000)) as client:
+                master={'Authorization':'Bearer test-administrator-secret'}
+                base='/api/dashboard/master/haynes-local'
+                self.assertEqual(client.get(base).status_code,401)
+                self.assertEqual(client.get('/acuratete/haynes-local').status_code,401)
+                self.assertEqual(client.post('/api/haynes-local/claim').status_code,401)
+                code=client.post(base+'/pairing',headers=master).json()['code']
+                pair=client.post('/api/haynes-local/pair',json=dict(code=code,label='Test',document=doc))
+                self.assertEqual(pair.status_code,200)
+                key={'Authorization':'Bearer '+pair.json()['token']}
+                self.assertEqual(client.post('/api/haynes-local/claim',headers=key).json(),{'job':None})
+                for path in (base,'/api/requests','/api/haynes-local/anything','/api/haynes-local/claim','/acuratete/haynes-local'):
+                    self.assertEqual(client.get(path,headers=key).status_code,401,path)
+                self.assertEqual(client.post(base+'/jobs',headers=key,json={}).status_code,401)
+                self.assertEqual(client.get(base,headers=master).status_code,200)
+                self.assertEqual(client.get('/acuratete/haynes-local',headers=master).status_code,200)
+
     def test_quote_laboratory_is_separate_and_requires_master(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {'RECEPTION_BRIDGE_URL':''}):

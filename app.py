@@ -1168,6 +1168,8 @@ async def rebuild_dsm_signed_dashboard(request: Request):
 
 from dsm_haynes_routes import register_routes as _register_dsm_haynes_routes
 _register_dsm_haynes_routes(app, _master_access)
+from haynes_local_bridge import register_routes as _register_haynes_local_routes
+_register_haynes_local_routes(app, _master_access)
 
 
 @app.get('/api/dashboard/master/labour-catalogue-evidence/{request_id}')

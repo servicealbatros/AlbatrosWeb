@@ -57,7 +57,7 @@ subpoziții native reconciliate. Un subtotal parțial nu este prezentat ca total
 ofertei. Varianta Standard poate fi folosită pentru o cutie manuală confirmată
 numai când toate celelalte variante sunt explicit pentru cutia automată.
 
-La rerulare, detaliul arată progresul față de rularea precedentă salvată pe
+La rerulare, detaliul arată progresul față de ultima rulare încheiată salvată pe
 aceeași intrare sigilată. Referințele consilierului rămân exclusiv în comparație;
 nu furnizează robotului coduri, cantități, condiții tehnice sau ore.
 
@@ -142,3 +142,5 @@ formular ofertă/factură și lipsa depășirii lățimii paginii pe desktop.
 Publicarea acestui increment necesită actualizarea serviciului Render existent.
 Brief-ul inițial cere „nu modifica producția”; până la confirmarea publicării,
 implementarea rămâne locală și serviciul Render nu este modificat.
+
+Blocarea accesului la furnizor nu produce 0% și nu înlocuiește rezultatele anterioare cu o falsă regresie. Nu se reîncearcă ocolind refuzul; este necesară restabilirea accesului autorizat.

@@ -40,6 +40,13 @@ class LaboratoryTests(TestCase):
         self.assertTrue(progress['same_frozen_input'])
         self.assertEqual(progress['previous']['references']['advisor']['confirmed'],0)
         self.assertEqual(progress['current']['references']['advisor']['confirmed'],1)
+        third,_=lab.begin_run(self.path,ident);lab.activate_run(self.path,third)
+        lab.finish_run(self.path,third,dict(robot(),status='error',error='provider_access_blocked',stage='source_unavailable'))
+        fourth,_=lab.begin_run(self.path,ident);lab.activate_run(self.path,fourth)
+        lab.finish_run(self.path,fourth,dict(robot(),status='error',error='provider_access_blocked',stage='source_unavailable'))
+        view=lab.public_case(self.path,ident)
+        self.assertEqual(view['progress']['previous_run_id'],second)
+        self.assertIsNone(view['coverage']['references']['advisor']['found_percent'])
         data=fixture();data['intake']='Altfel de solicitare';lab.update_case(self.path,ident,data,1)
         self.assertNotIn('progress',lab.public_case(self.path,ident))
 

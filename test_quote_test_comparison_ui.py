@@ -10,6 +10,18 @@ from test_quote_test_lab import fixture,robot
 
 
 class ComparisonUITests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_block_preserves_previous_diagnostic_without_false_zero(self):
+        run,_=lab.begin_run(self.db,self.ident);lab.activate_run(self.db,run)
+        lab.finish_run(self.db,run,dict(robot(),status='error',error='provider_access_blocked',stage='source_unavailable'))
+        self.state=lab.dashboard(self.db);await self.page.evaluate('load()')
+        row=self.page.locator('#cases tr[data-case-id="'+self.ident+'"]')
+        text=await row.inner_text()
+        self.assertIn('Acces catalog blocat',text)
+        self.assertIn('Ultima rulare încheiată: 1/2 coduri (50%)',text)
+        self.assertIn('Comparație indisponibilă',text)
+        await row.click();await self.page.wait_for_selector('.comparison-detail')
+        self.assertIn('AutoTotal a blocat accesul',await self.page.locator('.comparison-detail').inner_text())
+
     async def asyncSetUp(self):
         self.temp=tempfile.TemporaryDirectory();self.db=Path(self.temp.name)/'lab.sqlite3'
         self.batch=lab.create_batch(self.db,'Lot sintetic · comparații')

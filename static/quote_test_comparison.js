@@ -3,9 +3,10 @@ let labFilterInitialized=false;
 const coverageNames={confirmed:'Confirmat integral',found_unverified:'Cod găsit · de verificat',missing:'Negăsit',not_tested:'Netestat',reference_unusable:'Cod de referință incomplet'};
 function coveragePercent(value){return value===null||value===undefined?'—':new Intl.NumberFormat('ro-RO',{maximumFractionDigits:1}).format(value)+'%'}
 function coverageBasis(){return document.getElementById('coverageBasis').value}
-function coverageCell(report){
+function coverageCell(report,prior){
   const td=node('td');
   append(td,node('strong',coveragePercent(report?.found_percent)),node('span',report?.available?`${report.found} / ${report.total} repere · cod găsit`:'Comparație indisponibilă','sub'),node('span',report?.available?`${coveragePercent(report.confirmed_percent)} confirmate integral`:'Așteaptă rularea și documentul','sub'),node('span',report?.available?`${report.quantity_read??0} cantități citite din sursă`:'','sub'));
+  if(!report?.available&&prior?.available)td.append(node('span',`Ultima rulare încheiată: ${prior.found}/${prior.total} coduri (${coveragePercent(prior.found_percent)})`,'sub'));
   const meter=node('progress');meter.max=100;meter.value=report?.found_percent??0;meter.setAttribute('aria-label','Procent coduri găsite');td.append(meter);return td;
 }
 function caseCell(c){const td=node('td');append(td,node('strong',c.data.work_order_code||'Deviz nespecificat'),node('span',(c.data.registration||'')+' · '+(c.data.vehicle||''),'sub row-vehicle'),node('span',c.data.intake||groupLabel(c.data.work_group),'sub row-intake'));return td}
@@ -19,9 +20,9 @@ function renderParallel(){
     const report=c.coverage?.references?.[basis],tr=selectableRow(c),rt=selectableRow(c),doc=c.data.references[basis];
     const hours=node('td',report?.labour.robot_hours!==null&&report?.labour.robot_hours!==undefined?report.labour.robot_hours+' h':'— h');
     hours.append(node('span',report?.labour.robot_hours!==null&&report?.labour.robot_hours!==undefined?'Timp din sursă':`${report?.labour.normed_operations??0} timpi citiți · total de verificat`,'sub'));
-    const status=node('td');status.append(['queued','running'].includes(c.state)?pill(c.state==='running'?'În curs':'În coadă'):c.state==='error'?pill('Citire incompletă','bad'):c.run?.stale?pill('Rezultat vechi','warn'):c.run?pill('De verificat','warn'):pill('Netestat'));
+    const status=node('td');status.append(['queued','running'].includes(c.state)?pill(c.state==='running'?'În curs':'În coadă'):c.state==='error'?pill(c.robot?.error==='provider_access_blocked'?'Acces catalog blocat':'Citire incompletă','bad'):c.run?.stale?pill('Rezultat vechi','warn'):c.run?pill('De verificat','warn'):pill('Netestat'));
     append(status,button('Deschide →',e=>{e.stopPropagation();openCase(c.id)},'btn small'));
-    append(tr,caseCell(c),coverageCell(report),hours,status);left.append(tr);
+    append(tr,caseCell(c),coverageCell(report,c.progress?.previous?.references?.[basis]),hours,status);left.append(tr);
     const reference=node('td');append(reference,node('strong',doc?.code||'Document lipsă'),node('span',report?.reference_available?report.total+' repere comparabile':'Referință de verificat','sub'),node('span',report?.excluded?report.excluded+' poziții aftermarket în afara modului OE':'','sub'));
     const rh=node('td',report?.labour.reference_hours!==null&&report?.labour.reference_hours!==undefined?report.labour.reference_hours+' h':'— h');
     rh.append(node('span',report?.labour.scope_confirmed?'Același conținut confirmat':'Conținut de verificat','sub'));
@@ -38,12 +39,12 @@ function comparisonDetail(body,c){
   append(tools,node('h3','Robot vs. documentul verificat'),select);section.append(tools);const content=node('div');section.append(content);
   function draw(){
     content.replaceChildren();const report=c.coverage?.references?.[select.value],robot=c.robot||{},original=robot.validation_kind?(robot.frozen_prediction||{}):robot;
-    const summary=node('div','','coverage-summary');
+    const summary=node('div','','coverage-summary');if(c.robot?.error==='provider_access_blocked')summary.append(node('p','AutoTotal a blocat accesul. Rerularea este indisponibilă; rezultatul anterior este păstrat. Este necesară verificarea accesului autorizat la furnizor.'));
     append(summary,node('strong',coveragePercent(report?.found_percent)+' coduri găsite'),node('span',report?.available?`${report.found} din ${report.total} repere · ${report.confirmed} confirmate integral (${coveragePercent(report.confirmed_percent)})`:'Procentul se calculează după o rulare independentă și un document verificat.'));
     const missing=(report?.parts||[]).filter(p=>p.status==='missing');
     if(report?.available)summary.append(node('p',missing.length?'Negăsite: '+missing.map(p=>[p.code,p.name].filter(Boolean).join(' · ')).join('; '):'Nu există coduri negăsite în referința comparabilă. Verifică separat aplicabilitatea și cantitățile.'));
     if(report?.available)summary.append(node('p',`${report.quantity_read??0} cantități cu UM citite din sursă; ${report.quantity_matches??0} coincid cu referința. Aplicabilitatea rămâne o verificare separată.`));
-    const prior=c.progress?.previous?.references?.[select.value];if(prior&&c.progress.same_frozen_input)summary.append(node('p',`Progres pe aceeași solicitare: coduri ${prior.found??'—'} → ${report?.found??'—'}; cantități citite ${prior.quantity_read??0} → ${report?.quantity_read??0}; repere confirmate ${prior.confirmed??0} → ${report?.confirmed??0}.`));
+    const prior=c.progress?.previous?.references?.[select.value];if(prior&&c.progress.same_frozen_input)summary.append(node('p',`Comparație cu ultima rulare încheiată, pe aceeași solicitare: coduri ${prior.found??'—'} → ${report?.found??'—'}; cantități citite ${prior.quantity_read??0} → ${report?.quantity_read??0}; repere confirmate ${prior.confirmed??0} → ${report?.confirmed??0}.`));
     summary.append(node('p','Cod găsit nu înseamnă piesă corect ofertată. Alternativele și codurile aftermarket nu sunt echivalate automat.'));
     if(report?.excluded)summary.append(node('p',report.excluded+' poziții aftermarket excluse din procentul OE; nu sunt declarate găsite.'));
     if(c.coverage?.state==='partial')summary.append(node('p','Rulare incompletă: reperele încă negăsite pot proveni din citiri neîncheiate.'));

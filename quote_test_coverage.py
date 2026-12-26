@@ -9,7 +9,8 @@ def coverage(data, result, run=None):
     source=result.get('source_evidence') or {}
     independent=bool(result.get('vin')==data.get('vin') and result.get('history_reuse') is False
         and source.get('provider')=='TecRMI via AutoTotal' and source.get('captured_at')
-        and run.get('state') in {'finished','error'} and not run.get('stale'))
+        and run.get('state') in {'finished','error'} and not run.get('stale')
+        and result.get('stage')!='source_unavailable' and not result.get('skipped_provider_reads'))
     frozen=result.get('frozen_prediction') if result.get('validation_kind') else result
     frozen=frozen or {};oe=data.get('parts_policy')=='oe_only'
     original_source=frozen.get('source_evidence') or ({} if result.get('validation_kind') else source)

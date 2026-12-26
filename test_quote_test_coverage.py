@@ -6,6 +6,14 @@ from test_quote_test_lab import fixture,robot
 
 
 class CoverageTests(TestCase):
+    def test_source_access_barrier_is_unavailable_not_zero_or_a_regression(self):
+        for extra in ({'stage':'source_unavailable'},{'skipped_provider_reads':True}):
+            r=dict(robot(),status='error',error='provider_access_blocked',**extra)
+            result=self.report(result=r,run={'state':'error'})
+            self.assertEqual(result['state'],'unavailable')
+            self.assertIsNone(result['references']['advisor']['found_percent'])
+            self.assertIsNone(result['references']['advisor']['found'])
+
     def test_native_quantities_are_diagnostic_and_do_not_confirm_applicability(self):
         r=robot();r['parts']=None;r['part_candidates']=[dict(part_code='001-A',brand='BRAND',quantity='2.00',unit='piece',quantity_confirmed=True,unit_confirmed=True)]
         a=self.report(result=r)['references']['advisor']

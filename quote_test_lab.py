@@ -352,7 +352,7 @@ def public_case(path,ident):
     view['coverage']=coverage(data,result,{**(run or {}),'stale':stale})
     if run and not stale:
         with connect(path) as con:
-            previous=con.execute("SELECT id,state,result_json,created_at FROM lab_runs WHERE case_id=? AND input_hash=? AND id!=? AND result_json IS NOT NULL AND created_at<? ORDER BY created_at DESC LIMIT 1",
+            previous=con.execute("SELECT id,state,result_json,created_at FROM lab_runs WHERE case_id=? AND input_hash=? AND id!=? AND state='finished' AND result_json IS NOT NULL AND created_at<? ORDER BY created_at DESC LIMIT 1",
                 (ident,run['input_hash'],run['id'],run['created_at'])).fetchone()
         if previous:
             prior=json.loads(previous['result_json'])

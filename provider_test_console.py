@@ -20,6 +20,7 @@ router = APIRouter()
 GRANTS, SESSIONS = {}, {}
 LOCK = asyncio.Lock()
 PROVIDERS = {'DSM': 'https://apps.dsmpro.ro/',
+             'DSM mecanic': 'https://apps.dsmpro.ro/',
              'Inter Cars': 'https://ro.e-cat.intercars.eu/',
              'AutoTotal': 'https://www3.eoriginal.ro/',
              'Haynes': 'https://www.workshopdata.com/touch/site/layout/makesOverview'}
@@ -67,7 +68,7 @@ def allowed_url(url):
 
 
 def provider_page(url, provider):
-    families = {'DSM': ('dsmpro.ro', 'q-service.ro'), 'Inter Cars': ('intercars.eu',),
+    families = {'DSM': ('dsmpro.ro', 'q-service.ro'), 'DSM mecanic': ('dsmpro.ro','q-service.ro','workshopdata.com'), 'Inter Cars': ('intercars.eu',),
                 'AutoTotal': ('eoriginal.ro',), 'Haynes': ('workshopdata.com',)}
     host = urlparse(url).hostname or ''
     return allowed_url(url) and any(host == d or host.endswith('.' + d) for d in families[provider])
@@ -135,8 +136,13 @@ async def panel():
                         headers={'Cache-Control': 'no-store'})
 
 
-async def context():
+async def context(provider=None):
     global _playwright, _browser, _page, _page_id
+    if provider=='DSM mecanic':
+        if not os.getenv('ALBATROS_PROVIDER_STATE_KEY') or not os.getenv('ALBATROS_BROWSER_PROFILE_DIR'):
+            raise HTTPException(503,'Stocarea criptată pentru sesiunea de mecanic nu este configurată.')
+        from mechanic_browser import get_context
+        return await get_context(create=True)
     if _browser is None or not _browser.is_connected():
         from playwright.async_api import async_playwright
         _playwright = await async_playwright().start()
@@ -211,14 +217,19 @@ async def snapshot():
     captcha_complete = await captcha.evaluate_all('nodes=>nodes.some(e=>!!e.value.trim())') if captcha_present else False
     notice = await _page.locator('[role=alert],.alert-danger,.invalid-feedback').all_text_contents()
     dsm_saved = False
+    from mechanic_browser import is_context, persist
+    mechanic = is_context(_page.context)
     if not forms and os.getenv('ALBATROS_PROVIDER_STATE_KEY'):
         from dsm_session_vault import DsmSessionVault, trusted_landing
-        if trusted_landing(_page.url) and await _page.locator('a[href*="logout"],a[href*="logoff"],form[action*="logout"]').count():
+        if mechanic:
+            dsm_saved = await persist(_page.context)
+        elif trusted_landing(_page.url) and await _page.locator('a[href*="logout"],a[href*="logoff"],form[action*="logout"]').count():
             dsm_saved = DsmSessionVault(os.environ['ALBATROS_BROWSER_PROFILE_DIR'], os.environ['ALBATROS_PROVIDER_STATE_KEY']).save(await _page.context.cookies(), _page.url)
     return {'page_open': True, 'page_id': _page_id, 'host': urlparse(_page.url).hostname,
             'forms': forms, 'image': 'data:image/png;base64,' + base64.b64encode(shot).decode() if shot else '',
             'screenshot_unavailable': shot is None,
             'notice': ' '.join(notice)[:500], 'dsm_session_saved': dsm_saved,
+            'profile_isolated': mechanic,
             'login_form_present': bool(forms), 'auth_navigation': navigation,
             'captcha_present': captcha_present, 'captcha_complete': captcha_complete,
             'captcha_regions': await captcha_regions()}
@@ -264,9 +275,9 @@ async def open_provider(body: Provider, request: Request):
     if body.provider not in PROVIDERS:
         raise HTTPException(422, 'Unknown provider')
     async with LOCK:
-        ctx = await context()
+        ctx = await context(body.provider) if body.provider=='DSM mecanic' else await context()
         cached = _provider_pages.get(body.provider)
-        if cached and not cached[0].is_closed():
+        if cached and not cached[0].is_closed() and cached[0].context is ctx:
             _page, _page_id = cached
         else:
             _page = next((p for p in ctx.pages if not p.is_closed() and provider_page(p.url, body.provider)), None)
@@ -310,8 +321,9 @@ async def reconnection_status(request: Request):
         health = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     except (OSError, ValueError):
         health = {}
-    return {'providers': {p: {'configured': (DsmLoginVault(profile, key) if p == 'DSM' else ProviderLoginVault(profile, key, p)).path.exists(),
-                             'status': str(health.get(p, {}).get('status') or 'unverified')}
+    from mechanic_browser import SessionVault
+    return {'providers': {p: {'configured': (SessionVault(profile,key) if p=='DSM mecanic' else DsmLoginVault(profile, key) if p == 'DSM' else ProviderLoginVault(profile, key, p)).path.exists(),
+                             'status': ('session_saved' if SessionVault(profile,key).path.exists() else 'login_required') if p=='DSM mecanic' else str(health.get(p, {}).get('status') or 'unverified')}
                           for p in PROVIDERS}}
 
 
@@ -351,7 +363,9 @@ async def submit(body: Submit, request: Request):
             captcha_present = await captcha.count() > 0
             captcha_pending = (captcha_present and not
                 await captcha.evaluate_all('nodes=>nodes.some(e=>!!e.value.trim())'))
-            if body.remember_provider and not body.prepare_only:
+            from mechanic_browser import is_context
+            mechanic = is_context(_page.context)
+            if body.remember_provider and not body.prepare_only and not mechanic:
                 from provider_sessions import ProviderLoginVault, DOMAINS, provider_url
                 provider = next((p for p in DOMAINS if provider_url(p, _page.url)), None)
                 password_field = next((str(f['index']) for f in form['fields'] if f['type'] == 'password'), None)
@@ -378,7 +392,7 @@ async def submit(body: Submit, request: Request):
             raise HTTPException(502, 'Formularul nu a răspuns. Actualizează ecranul și verifică autentificarea.') from None
         await asyncio.sleep(2)
         result = await snapshot()
-        if body.remember_dsm and result.get('dsm_session_saved'):
+        if body.remember_dsm and result.get('dsm_session_saved') and not mechanic:
             from dsm_session_vault import DsmLoginVault
             password_field = next((str(f['index']) for f in form['fields'] if f['type'] == 'password'), None)
             username_field = next((str(f['index']) for f in form['fields'] if f['type'] in {'text','email'}), None)
@@ -415,6 +429,8 @@ async def configure_supplier_login(body: SupplierCredentials, request: Request):
     same_origin(request)
     if body.provider not in PROVIDERS:
         raise HTTPException(422, 'Furnizor necunoscut.')
+    if body.provider=='DSM mecanic':
+        raise HTTPException(409,'Conectează contul de mecanic în fila separată. Se păstrează sesiunea criptată, fără parolă.')
     key, profile = os.getenv('ALBATROS_PROVIDER_STATE_KEY'), os.getenv('ALBATROS_BROWSER_PROFILE_DIR')
     if not key or not profile:
         raise HTTPException(503, 'Stocarea criptată nu este configurată.')

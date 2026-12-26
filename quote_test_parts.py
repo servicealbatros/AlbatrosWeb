@@ -178,7 +178,10 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                 for p in candidates:
                     if (family(p['requested_item']) or '').startswith('timing_'):
                         p['requires_human_review']=True;p['timing_family_unconfirmed']=True
-        if oe_only and oe_targets is not None:
+        source_barriers={'authentication_required','read_forbidden_or_throttled','read_throttled','provider_access_blocked','provider_unavailable'}
+        diagram_barrier=any(read.get('category') in source_barriers or any(f.get('category') in source_barriers
+            for f in (read.get('unit_scan') or {}).get('failed_units') or []) for read in diagram_reads)
+        if oe_only and oe_targets is not None and not diagram_barrier:
             from quote_test_oe_catalogue import full_targets
             present={family(p['requested_item']) for p in candidates if oe_only_product(p) is not None}
             missing=({family(p['requested_item']) for p in plan}-present)|{family(p['requested_item']) for p in plan if (family(p['requested_item']) or '').startswith('timing_')}
@@ -235,6 +238,9 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
     scope['native_catalogue_read_incomplete']=bool(incomplete)
     for read in incomplete.values():
         failures.append(dict(phase='vin_oe_diagram',group_id=read['group_id'],category='native_diagram_read_incomplete'))
+        if read.get('category'):failures.append(dict(phase='vin_oe_diagram',group_id=read['group_id'],category=read['category']))
+        failures.extend(dict(phase='vin_oe_diagram',group_id=read['group_id'],category=f['category'],exception=f.get('exception'))
+            for f in (read.get('unit_scan') or {}).get('failed_units') or [] if f.get('category'))
     if oe_only:
         candidates=[{k:v for k,v in row.items() if k!='allowed_brands'} for row in scoped_oe_candidates]
     return dict(status='partial' if products else 'no_parts_returned',products=products,

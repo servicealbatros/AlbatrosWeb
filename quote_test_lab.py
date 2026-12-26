@@ -59,6 +59,9 @@ def validate_case(data):
     if policy=='oe_only':value['parts_policy']=policy
     from quote_test_identity import technical_identity
     value['technical_identity']=technical_identity(data.get('technical_identity'))
+    from quote_test_preoffer import findings
+    verified_findings=findings(data)
+    if verified_findings:value['preoffer_findings']=verified_findings
     for stage in ('advisor','invoice'):
         doc=(data.get('references') or {}).get(stage)
         if doc is None:continue
@@ -122,7 +125,7 @@ def update_case(path,ident,data,revision):
         if db.execute("SELECT 1 FROM lab_runs WHERE case_id=? AND state IN ('queued','running')",(ident,)).fetchone():
             raise ValueError('Așteaptă încheierea rulării înainte de modificare.')
         prior=db.execute('SELECT payload FROM lab_cases WHERE id=?',(ident,)).fetchone()
-        if prior and any(json.loads(prior[0])[k]!=value[k] for k in ('vin','intake')):value['operation_reference']=''
+        if prior and any(json.loads(prior[0]).get(k)!=value.get(k) for k in ('vin','intake','preoffer_findings')):value['operation_reference']=''
         for row in db.execute('SELECT payload FROM lab_cases WHERE batch_id=(SELECT batch_id FROM lab_cases WHERE id=?) AND id<>?',(ident,ident)):
             other=json.loads(row[0])
             if other['vin']==value['vin'] and other['work_order_id']==value['work_order_id']:
@@ -143,7 +146,8 @@ def blind_input(case):
     # Existing immutable runs predate this optional field; preserve their hash.
     if data.get('technical_identity'):payload['technical_identity']=data['technical_identity']
     if data.get('parts_policy')=='oe_only':payload['parts_policy']='oe_only'
-    return payload
+    from quote_test_preoffer import augment
+    return augment(payload,data)
 
 
 def begin_run(path,ident):

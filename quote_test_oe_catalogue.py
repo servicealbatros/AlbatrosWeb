@@ -3,7 +3,7 @@
 No reference invoice, supplier article ranking or guessed assembly quantities.
 Menu nodes without a link are never queried as if they were part diagrams.
 """
-import json,re,time
+import asyncio,json,re,time
 from quote_test_scope import family
 from tecrmi_technical_catalogue import text
 
@@ -26,7 +26,7 @@ RULES={
  'cabin_filter':(r'filtru.*(?:habitaclu|polen|interior)',None,('microfilter','cabin filter','interior filter','filtru habitaclu','filtru polen','filtru cabina','filtru de praf','filtru miros','cartus filtrant cu filtrare miros'),('housing','carcasa')),
  'timing_belt':(r'^(?:set )?curea (?:de )?distributie(?: set)?$',None,('timing belt','toothed belt','curea dintata','curea de distributie','curea distributie','tensioning roller','tensioner pulley','guide pulley'),('cover','capac','bolt','surub')),
  'timing_chain':(r'lant de distributie|ghidaj lant|intinzator lant',None,('timing chain','lant distributie','lant de distributie','chain tensioner','chain guide','guide rail','tensioning rail'),('cover','capac')),
- 'engine_oil':(r'^uleiuri$',r'motor.*ungere',('engine oil','motor oil','ulei motor','longlife'),('gear oil','gearbox','transmission','atf')),
+ 'engine_oil':(r'^uleiuri$',r'motor.*ungere',('engine oil','motor oil','ulei motor'),('gear oil','gearbox','transmission','atf')),
  'coolant':(r'^antigel$',r'racire',('anti-freeze','antifreeze','antigel','coolant'),('sensor','senzor','hose','furtun','pump','pompa')),
  'transmission_oil_unknown':(r'^uleiuri$',r'cutie.*viteze',('transmission oil','transmission fluid','gear oil','gearbox oil','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
  'automatic_transmission_oil':(r'^uleiuri$',r'cutie.*automata',('transmission oil','transmission fluid','automatic gearbox','ulei cutie','atf'),('engine oil','motor oil')),
@@ -62,6 +62,26 @@ FULL_RULES={
  'timing_chain':(r'distribut|valve train|timing chain',RULES['timing_chain'][2],RULES['timing_chain'][3]),
 }
 
+# These factory sections exist independently of the quick component taxonomy.
+# In particular, BMW's service/fluids pages are absent from its quick oil group.
+# Match the full path so an engine filter cannot come from gearbox lubrication.
+FULL_PATH_RULES={
+ 'engine_oil':r'engine oil maintenance service|auxiliary materials fluids|ulei.*motor|fluide.*exploatare',
+ 'coolant':r'auxiliary materials fluids|antigel|fluide.*exploatare',
+ 'transmission_oil_unknown':r'auxiliary materials fluids|(?:cutie|transmission).*(?:ulei|oil)',
+ 'automatic_transmission_oil':r'auxiliary materials fluids|(?:cutie.*automat|automatic transmission).*(?:ulei|oil)',
+ 'haldex_oil':r'auxiliary materials fluids|haldex',
+ 'transfer_case_oil':r'auxiliary materials fluids|transfer.*(?:oil|ulei)',
+ 'differential_oil_front':r'auxiliary materials fluids|diferential.*ulei',
+ 'differential_oil_rear':r'auxiliary materials fluids|diferential.*ulei',
+ 'oil_filter':r'engine oil maintenance service|^engine lubrication system|^motor .*ungere|filtr.*ulei.*motor',
+ 'air_filter':r'intake muffler|air filter|filtr.*aer',
+ 'fuel_filter':r'fuel supply fuel feed|fuel filter|filtr.*(?:combustibil|motorin|benzin)',
+ 'cabin_filter':r'microfilter|cabin filter|filtr.*(?:habitaclu|polen)',
+ 'transmission_filter':r'(?:automatic transmission|cutie.*automat).*(?:oil|filter|ulei|filtr)',
+}
+FULL_RULES.update({ident:(pattern,RULES[ident][2],RULES[ident][3]) for ident,pattern in FULL_PATH_RULES.items()})
+
 async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
     relevant=[p for p in plan if family(p['requested_item']) in missing and family(p['requested_item']) in FULL_RULES]
     lx=next(iter((context.get('lx_catalog') or {}).values()),{})
@@ -72,14 +92,16 @@ async def full_targets(auto,ws,context,vin,plan,missing,call_id=600):
     output=[]
     for item in relevant:
         ident=family(item['requested_item']);pattern,terms,exclude=FULL_RULES[ident]
-        candidates=[r for r in nodes((tree or {}).get('categs')) if str(r.get('categoryid') or '').isdigit() and re.search(pattern,text(r['name']))]
+        candidates=[r for r in nodes((tree or {}).get('categs')) if str(r.get('categoryid') or '').isdigit()
+            and re.search(pattern,text(r['_path'] if ident in FULL_PATH_RULES else r['name']))]
         ordered=sorted(candidates,key=lambda r:(len(r['_path']),str(r['categoryid'])))
-        for row in ordered[:8]:
+        limit=3 if ident in FULL_PATH_RULES else 8
+        for row in ordered[:limit]:
             output.append(dict(requested_item=item['requested_item'],group_id=int(row['categoryid']),full_category_id=str(row['categoryid']),
                 full_category_ssd=row.get('ssd'),native_category_path=row['_path'],terms=terms,exclude=exclude,
                 component_only=ident.startswith('timing_'),front=ident.endswith('_front'),rear=ident.endswith('_rear'),
                 require_position_context=ident.endswith(('_front','_rear')),
-                category_scan=dict(available=len(ordered),selected=min(8,len(ordered)),truncated=len(ordered)>8)))
+                category_scan=dict(available=len(ordered),selected=min(limit,len(ordered)),truncated=len(ordered)>limit)))
     return output
 
 async def full_group(auto,ws,payload,target,call_id):
@@ -94,12 +116,17 @@ async def full_group(auto,ws,payload,target,call_id):
     for i,unit in enumerate(units[:24]):
         if time.monotonic()-started>35:break
         if not isinstance(unit,dict) or not unit.get('unitid'):continue
+        if i:await asyncio.sleep(.25)
         q=dict(p,s_id=unit.get('ssd') or p['s_id'],u_id=unit['unitid'],repere=True)
         expr="(async()=>{const post=%s;return JSON.stringify((await post('/car/get-lcar-image',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(q))
         try:
             raw=await auto._evaluate(ws,call_id+i+1,expr,True);image=json.loads(raw) if isinstance(raw,str) else raw
         except Exception as exc:
-            errors.append(dict(unit_index=i,exception=type(exc).__name__));read_count+=1;continue
+            from quote_test_worker import failure_category
+            category=failure_category(str(exc))
+            errors.append(dict(unit_index=i,exception=type(exc).__name__,category=category));read_count+=1
+            if category in {'authentication_required','read_forbidden_or_throttled','read_throttled','provider_access_blocked','provider_unavailable'}:break
+            continue
         read_count+=1
         details=(image or {}).get('repere')
         if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),filter=unit.get('filter'),attributes=unit.get('attributes') or [],details=details))

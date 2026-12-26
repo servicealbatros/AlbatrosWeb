@@ -51,6 +51,47 @@ class Demands(unittest.TestCase):
         self.assertEqual(targets[0]['source_component_demand']['generic_article_id'],135)
 
 class Reads(unittest.IsolatedAsyncioTestCase):
+    async def test_source_forbidden_stops_quick_diagram_reads_in_the_lab(self):
+        reads=[]
+        targets=[dict(requested_item='filtru ulei',group_id=i,terms=('oil filter',)) for i in [1,2]]
+        with patch.object(auto,'_evaluate',AsyncMock(side_effect=RuntimeError('HTTP status 403'))) as request:
+            found=await auto._discover_oe_vin_candidates(None,dict(lx_catalog={'one':dict(catalog='1',ssd='native-context')}),
+                'SYNTHETIC','filtru ulei',100,targets=targets,reference_only=True,read_diagnostics=reads)
+        self.assertEqual(found,[])
+        self.assertEqual(request.await_count,1)
+        self.assertEqual(reads[0]['category'],'read_forbidden_or_throttled')
+
+    async def test_source_forbidden_stops_original_diagrams_and_keeps_previous_units(self):
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=[
+            json.dumps([dict(unitid='a'),dict(unitid='b'),dict(unitid='c')]),
+            json.dumps(dict(repere=[dict(oem='OE-A')])),RuntimeError('HTTP status 403')]))
+        with patch('quote_test_oe_catalogue.asyncio.sleep',new_callable=AsyncMock):
+            result=await full_group(native,None,dict(s_id='context'),dict(full_category_id='1'),100)
+        self.assertEqual(native._evaluate.await_count,3)
+        self.assertEqual(result['groups'][0]['units'][0]['details'][0]['oem'],'OE-A')
+        self.assertEqual(result['read_diagnostics']['failed_units'][0]['category'],'read_forbidden_or_throttled')
+        self.assertTrue(result['read_diagnostics']['truncated'])
+
+    async def test_original_filter_lookup_stays_in_engine_compartment(self):
+        from quote_test_oe_catalogue import full_targets
+        tree=dict(categs=[dict(name='Engine',childs=[dict(name='Lubrication system',categoryid='11')]),
+            dict(name='Automatic Transmission',childs=[dict(name='Lubrication system',categoryid='22')]),
+            dict(name='Service and scope of repair work',childs=[dict(name='Engine oil / maintenance service',categoryid='33')])])
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value=json.dumps(tree)))
+        found=await full_targets(native,None,dict(lx_catalog={'one':dict(catalog='1',ssd='native-context')}),'SYNTHETIC',
+            [dict(requested_item='filtru ulei')],{'oil_filter'})
+        self.assertEqual({r['full_category_id'] for r in found},{'11','33'})
+
+    async def test_original_fluid_lookup_is_scoped_and_not_a_complete_vehicle_scan(self):
+        from quote_test_oe_catalogue import full_targets
+        tree=dict(categs=[dict(name='Auxiliary materials, fluids/ColorSystem',categoryid='11'),
+            dict(name='Engine housing',categoryid='22'),dict(name='Steering',categoryid='33')])
+        native=SimpleNamespace(_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(return_value=json.dumps(tree)))
+        found=await full_targets(native,None,dict(lx_catalog={'one':dict(catalog='1',ssd='native-context')}),'SYNTHETIC',
+            [dict(requested_item='ulei motor')],{'engine_oil'})
+        self.assertEqual([r['full_category_id'] for r in found],['11'])
+        self.assertNotIn('longlife',found[0]['terms'])
+
     async def test_access_denial_is_reported_without_repeating_the_metadata_scan(self):
         tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(10)])])
         native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',

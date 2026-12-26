@@ -726,8 +726,13 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                 # One inaccessible OE diagram must not discard other results
                 # or prevent the independent TecDoc/oil search.
                 group_cache[cache_key] = {}
+                category=None
+                if reference_only:
+                    from quote_test_worker import failure_category
+                    category=failure_category(str(exc))
                 if read_diagnostics is not None:
-                    read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read_failed',exception=type(exc).__name__))
+                    read_diagnostics.append(dict(group_id=group_id,kind=cache_key[0],status='read_failed',exception=type(exc).__name__,category=category))
+                if category in {'authentication_required','read_forbidden_or_throttled','read_throttled','provider_access_blocked','provider_unavailable'}:break
         result = group_cache[cache_key]
         if read_diagnostics is not None:
             native_details=[d for g in result.get('groups') or [] for u in g.get('units') or [] for d in u.get('details') or []]
@@ -834,6 +839,9 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
         if on_candidates is not None:
             # A later slow diagram must not erase already parsed native codes.
             await on_candidates(found)
+        if any(f.get('category') in {'authentication_required','read_forbidden_or_throttled','read_throttled',
+                'provider_access_blocked','provider_unavailable'} for f in (result.get('read_diagnostics') or {}).get('failed_units') or []):
+            break
     return sorted(found, key=lambda row: (-int(row.get("match") or 0), row["requested_item"], row["manufacturer_ref"]))
 
 

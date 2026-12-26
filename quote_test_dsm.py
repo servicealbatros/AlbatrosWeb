@@ -69,6 +69,19 @@ async def probe(cases):
         if(!/^[A-HJ-NPR-Z0-9]{17}$/.test(input.vin||''))throw Error('missing identity');
         if(String(h.transaction_head__id)!==input.id||String(h.car_body_series||'').trim().toUpperCase()!==input.vin
           ||(input.code&&h.transaction_head__code!==input.code))throw Error('identity mismatch');
+        if(input.read_preoffer_chronology===true){
+          const scalar=v=>v===null||['string','number','boolean'].includes(typeof v);
+          const timeFields=Object.fromEntries(Object.entries(h).filter(([k,v])=>scalar(v)&&
+            /(?:date|datetime|created|updated|modified|recorded|timestamp)/i.test(k)&&!/contact|client|customer|damage|insurance/i.test(k)));
+          const notes=Object.fromEntries(['transaction_head__obs','transaction_head__car_obs'].filter(k=>h[k]).map(k=>[k,String(h[k]).slice(0,6000)]));
+          const schema=(v,depth=0)=>depth>3?'nested':Array.isArray(v)?{array_count:v.length,item:v.length?schema(v[0],depth+1):null}:
+            v&&typeof v==='object'?Object.fromEntries(Object.entries(v).filter(([k])=>!/contact|client|customer|phone|mobile|bank|cnp|email|address/i.test(k)).map(([k,x])=>[k,schema(x,depth+1)])):typeof v;
+          out.push({id:input.id,code:h.transaction_head__code,identity_verified:true,type:h.transaction_head__type,
+            chronology_fields:timeFields,current_observation_fields:notes,observation_version_time_confirmed:false,
+            document_metadata_schema:schema(p.documents),source_fields:Object.keys(p),
+            finding_record_fields:Object.keys(p).filter(k=>/finding|constatar|history|audit|log|observ|note/i.test(k)),
+            excluded_reference_rows:true});continue;
+        }
         const [car,client]=await Promise.all([
           h.car_id?read('/special/car/get_car',{car_id:String(h.car_id)}):{},
           h.contact_id?read('/special/contact/get_client',{contact_id:String(h.contact_id),transaction_id:input.id}):{}]);

@@ -77,10 +77,13 @@ def provider_page(url, provider):
 def captcha_url(url):
     parsed = urlparse(url)
     host = parsed.hostname or ''
+    trusted_frame = (any(host == domain or host.endswith('.' + domain)
+                         for domain in ('google.com', 'recaptcha.net'))
+                     and parsed.path.startswith('/recaptcha/'))
+    trusted_frame = trusted_frame or (host == 'challenges.cloudflare.com'
+                                      and parsed.path.startswith('/cdn-cgi/challenge-platform/'))
     return (parsed.scheme == 'https' and not parsed.username and not parsed.password
-            and any(host == domain or host.endswith('.' + domain)
-                    for domain in ('google.com', 'recaptcha.net'))
-            and parsed.path.startswith('/recaptcha/'))
+            and parsed.port in (None,443) and trusted_frame)
 
 
 async def captcha_regions():
@@ -212,10 +215,13 @@ async def snapshot():
     if forms:
         navigation = [item for item in navigation if account_change
                       and item['text'].lower() == 'use a different account']
-    captcha = _page.locator('[name="g-recaptcha-response"]')
+    captcha = _page.locator('[name="g-recaptcha-response"],[name="cf-turnstile-response"]')
     captcha_present = await captcha.count() > 0
     captcha_complete = await captcha.evaluate_all('nodes=>nodes.some(e=>!!e.value.trim())') if captcha_present else False
     notice = await _page.locator('[role=alert],.alert-danger,.invalid-feedback').all_text_contents()
+    from dsm_haynes import barrier
+    verification_required = barrier(await _page.locator('body').inner_text(timeout=5000)) == 'human_verification_required'
+    verification_regions = await captcha_regions()
     dsm_saved = False
     from mechanic_browser import is_context, persist
     mechanic = is_context(_page.context)
@@ -231,8 +237,9 @@ async def snapshot():
             'notice': ' '.join(notice)[:500], 'dsm_session_saved': dsm_saved,
             'profile_isolated': mechanic,
             'login_form_present': bool(forms), 'auth_navigation': navigation,
+            'security_verification_required': verification_required,
             'captcha_present': captcha_present, 'captcha_complete': captcha_complete,
-            'captcha_regions': await captcha_regions()}
+            'captcha_regions': verification_regions}
 
 
 class PageAction(BaseModel):
@@ -359,7 +366,7 @@ async def submit(body: Submit, request: Request):
                     await field.fill(value, timeout=15000)
             # Human verification is left intact: unchanged credentials must
             # not fire input events again after the CAPTCHA has been solved.
-            captcha = _page.locator('[name="g-recaptcha-response"]')
+            captcha = _page.locator('[name="g-recaptcha-response"],[name="cf-turnstile-response"]')
             captcha_present = await captcha.count() > 0
             captcha_pending = (captcha_present and not
                 await captcha.evaluate_all('nodes=>nodes.some(e=>!!e.value.trim())'))

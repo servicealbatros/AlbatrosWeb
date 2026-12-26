@@ -1,0 +1,63 @@
+# Haynes din contul de mecanic
+
+Conectorul automat este `dsm_haynes.py`. Folosește numai cookie-urile și
+localStorage din sesiunea mecanicului salvată criptat pe Render. Nu se atașează
+la Edge-ul utilizatorului, nu citește parole locale și nu importă sesiunea InPrivate.
+
+## Activare și verificare
+
+1. Master → Autentificare furnizori → DSM mecanic / HaynesPro.
+2. Utilizatorul se autentifică în sesiunea Render. O verificare interactivă
+   reCAPTCHA/Turnstile se rezolvă numai manual. Dacă furnizorul nu afișează un
+   control interactiv sau refuză serverul, este necesar acces autorizat de furnizor.
+   Nu se schimbă IP-ul, nu se reutilizează tokenuri de verificare locale și nu
+   se încearcă rute alternative pentru a ocoli refuzul.
+3. `GET /api/dashboard/master/dsm-mechanic-haynes/status` arată dacă există
+   sesiunea serverului. Existența fișierului nu dovedește accesul Haynes.
+4. `POST /api/dashboard/master/dsm-mechanic-haynes/read` primește
+   `transaction_id`, `vin`, `query` și opțional `gearbox`. Folosește aceleași
+   mecanisme de autorizare master ca restul API-ului; nu expune parole sau cookie-uri.
+   `dsm_unchanged: true` apare numai după două citiri concordante ale devizului.
+
+Se poate rula și `dsm_haynes_worker.py --transaction-id ID --vin VIN --query
+LUCRARE --output RAPORT.json` în mediul robotului. Nu există opțiune de salvare
+în DSM. CLI-ul afișează doar starea și numărul de operații găsite.
+
+## Contractul numai pentru citire
+
+Au fost inspectate fișierele client DSM salvate în biblioteca locală:
+`haynes.js`, `haynes-implement.js`, `transaction_head.js` și șabloanele Haynes.
+Se permit exclusiv:
+
+- GET `/special/transaction/index/{id}` — pagina pentru tokenul CSRF.
+- GET `/special/transaction/get_transaction/{id}` — identitatea și liniile existente.
+- POST `/client_receptionist/transactions/haynes_repair_time_search/{id}` — numai `haynes_rt_search`.
+- POST `/client_receptionist/transactions/haynes_repair_info/{id}` — numai ID-ul
+  operației, tipul Haynes și categoria CAR.
+
+Conectorul nu execută JavaScript-ul DSM sau clickuri în catalog. Nu poate
+selecta rânduri comerciale, transfera manopere, modifica identificarea mașinii,
+crea documente, salva, factura sau schimba programări. Orice alt apel este
+refuzat înainte de cererea de rețea. Redirecturile nu sunt urmărite.
+
+## Limite intenționate
+
+Sunt necesare un deviz existent, VIN concordant și identificarea Haynes deja
+salvată. Nu se creează un deviz și nu se schimbă mașina pentru o căutare nouă.
+Rândurile trebuie să aibă propriul ID, timp numeric și aceleași ID-uri Haynes
+ca documentul. Cantitățile, costurile și ciornele istorice nu devin timpi tehnici.
+
+Sunt acoperite distribuția, ambreiajul, uleiul/filtrele, amortizoarele și frânele.
+Un disc de ambreiaj nu dovedește un kit complet; o normă pentru un lanț nu
+dovedește toate lanțurile/întregul set. Un singur amortizor, flanșele și perechea
+de amortizoare sunt operații distincte. Datele neclare rămân pentru verificare.
+
+Conectorul returnează normele individuale și operațiile incluse. Nu produce
+un total pentru lucrări multiple fără dovada suprapunerilor și nu publică
+automat o ofertă. Este un cititor separat; fluxul existent TecRMI/Inter Cars
+nu este înlocuit înaintea validării reale a accesului nou.
+
+Testele folosesc răspunsuri sintetice cu denumiri observate în UI și verifică
+inclusiv refuzul scrierilor, nepotrivirile VIN/model, refuzurile furnizorului,
+conflictele de timpi și modificările concurente ale documentului. Nu constituie
+dovadă de conectare în producție.

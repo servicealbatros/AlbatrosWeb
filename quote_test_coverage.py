@@ -49,6 +49,11 @@ def coverage(data, result, run=None):
         for item in grouped.values():
             ident=item.pop('_ident');um=item.pop('_um');qty=item.pop('_qty');valid=item.pop('_valid')
             item['quantity']=str(qty) if valid else None
+            amounts={(number(p.get('quantity')),unit(p.get('unit'))) for p in candidates.get(ident,[])
+                     if p.get('quantity_confirmed') and p.get('unit_confirmed') and number(p.get('quantity')) is not None and unit(p.get('unit'))}
+            item['native_quantity']=str(next(iter(amounts))[0]) if len(amounts)==1 else None
+            item['native_unit']=next(iter(amounts))[1] if len(amounts)==1 else None
+            item['quantity_matches_reference']=bool(len(amounts)==1 and valid and um and (qty,um) in amounts)
             if independent and reference:
                 item['status']='reference_unusable' if not ident else 'missing'
                 if ident in candidates:item['status']='found_unverified'
@@ -64,12 +69,17 @@ def coverage(data, result, run=None):
                           and source.get('vehicle_identity_verified'))
         reports[stage]=dict(available=available,reference_available=reference,total=total,excluded=excluded,
             found=found if available else None,confirmed=complete if available else None,
+            quantity_read=sum(p['native_quantity'] is not None for p in items) if available else None,
+            quantity_matches=sum(p['quantity_matches_reference'] for p in items) if available else None,
             found_percent=round(100*found/total,1) if available and total else None,
             confirmed_percent=round(100*complete/total,1) if available and total else None,
             missing=sum(p['status']=='missing' for p in items) if available else None,parts=items,
             labour=dict(robot_hours=str(robot_hours) if robot_hours is not None else None,
                         reference_hours=str(reference_hours) if reference_hours is not None else None,
                         scope_confirmed=common_scope,
+                        normed_operations=(result.get('labour_calculation') or {}).get('available_source_operation_count',0) if independent else 0,
+                        requested_operations=len(result.get('operation_plan') or []) if independent else 0,
+                        native_partition_subtotal=(result.get('labour_calculation') or {}).get('native_partition_subtotal') if independent else None,
                         delta=str(robot_hours-reference_hours) if common_scope and robot_hours is not None and reference_hours is not None else None))
     return dict(references=reports,candidate_codes=len(candidates),
         state='partial' if independent and (result.get('status')=='error' or result.get('stage')!='completed') else 'available' if independent else 'unavailable',

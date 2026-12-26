@@ -52,6 +52,8 @@ def part_candidates(products):
                  native_oe_reference=p.get('native_oe_reference'),native_applicability=p.get('native_applicability'),
                  native_filter_pending=p.get('native_filter_pending'),query_group_match=p.get('query_group_match'),
                  price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
+                 source_quantity_raw=p.get('source_quantity_raw'),quantity_scope=p.get('quantity_scope'),
+                 component_only=p.get('component_only'),
                  catalog_notes=p.get('catalog_notes'),
                  native_article=p.get('native_article'),structured_identity_status=p.get('structured_identity_status'),
                  generic_article_id=p.get('generic_article_id'),generic_article_label=p.get('generic_article_label'),
@@ -294,6 +296,12 @@ async def execute(root):
             if 'scope_coverage' not in result:
                 result['scope_coverage']=coverage(data['query'],scoped_plan(data['query'],auto._independent_plan(data['query'])),result['part_candidates'])
             result['proposal_policy']='independent_test_proposal_not_validated_for_sending'
+            from quote_test_quantities import confirmed_parts
+            selection=confirmed_parts(result['part_candidates'],vehicle_verified=result['source_evidence']['vehicle_identity_verified'])
+            result['parts_selection']=selection
+            if selection['parts']:
+                result['parts']=selection['parts']
+                result['source_evidence']['parts_reference']='Native VIN/OE applicability + explicit diagram amount/UOM'
             result['blocked_read_count']=len(blocked)
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')

@@ -41,6 +41,24 @@ trimitere WhatsApp, aprobare ofertă sau comandă de piese.
 
 ## Rularea independentă în Render
 
+Cantitățile și unitățile explicite din atributul nativ `amount` sunt păstrate
+în candidați și în propunere (de exemplu `1 piece` sau `1 Kit`). Un număr fără
+unitate, un interval ori o valoare presupusă nu devine cantitate confirmată.
+Aceasta este cantitatea din planșa de ansamblu, nu o validare a reparației.
+O piesă este promovată în rezultatul validat numai dacă are aplicabilitate
+nativă FULLY, fără filtre deschise, opțiune unică, cantitate și unitate explicite
+și fără note care cer verificarea conținutului reparației. O potrivire de grup
+`match=1` nu dovedește aplicabilitatea.
+
+Manopera păstrează separat normele fiecărei operații și subtotalurile pentru
+subpoziții native reconciliate. Un subtotal parțial nu este prezentat ca totalul
+ofertei. Varianta Standard poate fi folosită pentru o cutie manuală confirmată
+numai când toate celelalte variante sunt explicit pentru cutia automată.
+
+La rerulare, detaliul arată progresul față de rularea precedentă salvată pe
+aceeași intrare sigilată. Referințele consilierului rămân exclusiv în comparație;
+nu furnizează robotului coduri, cantități, condiții tehnice sau ore.
+
 Workerul primește o proiecție fixă: VIN, vehicul, solicitare, sursa solicitării
 și eventuala operație aleasă din catalog. Codurile, cantitățile, prețurile și
 orele consilierului/facturii nu intră în această proiecție. Intrarea are o

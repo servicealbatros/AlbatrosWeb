@@ -19,6 +19,14 @@ def select_variant(variants,vehicle=None):
             'cu cutie de viteze '+wanted,'cu cutie viteze '+wanted,
             'with automatic transmission' if automatic else 'with manual transmission'}]
         if len(matched)==1:return matched[0],None
+        # Standard is the source's base variant, not an automatic choice.
+        # It can be selected for a confirmed manual gearbox only when every
+        # other variant is explicitly for automatic transmission.
+        base=[v for v in variants if neutral_qualifier(v.get('qualifiers'))]
+        others=[v for v in variants if v not in base]
+        automatic_labels={'cu cutie de viteze automata','cu cutie viteze automata','with automatic transmission'}
+        if manual and len(base)==1 and others and all(text(v.get('qualifiers')) in automatic_labels for v in others):
+            return base[0],None
     if len(variants)==1 and neutral_qualifier(variants[0].get('qualifiers')):
         return variants[0],None
     return None,'work_variant_not_selected' if len(variants)!=1 else 'source_qualifiers_require_confirmation'
@@ -79,8 +87,19 @@ def calculate(plan,details,*,vehicle=None):
         if row['source_partition'] is not None:row['source_partition']={k:float(v) for k,v in row['source_partition'].items()}
     ready=bool(rows) and not blockers
     total=rows[0]['technical_hours'] if len(rows)==1 else combined
+    partial={};partial_valid=True;partial_refs=[]
+    for row in rows:
+        if row['source_partition'] is None:continue
+        partial_refs.append(row['reference'])
+        for wid,h in row['source_partition'].items():
+            value=Decimal(str(h))
+            if wid in partial and partial[wid]!=value:partial_valid=False
+            partial[wid]=value
     return dict(status=('single_source_operation' if len(rows)==1 else 'native_subposition_union') if ready else 'requires_source_calculation',
         technical_hours=total if ready else None,time_unit='h',
         selected_source_works=rows,duplicate_works_omitted=duplicates,blockers=blockers,
         available_source_operation_count=len(rows),duplicate_subpositions_omitted=sorted(set(removed)),
+        native_partition_subtotal=float(sum(partial.values())) if partial and partial_valid else None,
+        subtotal_operation_references=partial_refs if partial_valid else [],
+        subtotal_is_full_quote=ready and len(partial_refs)==len(rows),
         arithmetic_sum_used=False,compound_calculation_source='TecRMI exclusiveWorkPositionsField, reconciled by workIdField' if combined is not None else None)

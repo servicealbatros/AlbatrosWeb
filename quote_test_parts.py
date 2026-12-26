@@ -26,6 +26,9 @@ def oe_only_product(row):
     if value is None:return None
     value.pop('allowed_brands',None)
     value.update(quantity=None,unit=None,identification_kind='vin_oe_diagram')
+    from quote_test_quantities import native_amount
+    amount=native_amount(row.get('source_quantity_raw'))
+    if amount:value.update(amount)
     if row.get('component_only'):
         value['catalog_notes']=list(value.get('catalog_notes') or [])+['Component from a source assembly diagram; a complete repair kit/BOM is not established.']
     return value

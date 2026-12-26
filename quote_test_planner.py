@@ -33,8 +33,10 @@ def propose_oe_parts(candidates):
         unique_codes={str(p['part_code']) for _,p in options}
         for index,p in options:
             output.append(dict(candidate_index=index,code=p['part_code'],manufacturer='OE',name=group[0],
-                position=group[1],side=group[2],quantity=None,unit=None,
-                quantity_confirmed=False,unit_confirmed=False,oe_code=p.get('oe_code') or p['part_code'],
+                position=group[1],side=group[2],quantity=p.get('quantity'),unit=p.get('unit'),
+                quantity_confirmed=p.get('quantity_confirmed') is True,unit_confirmed=p.get('unit_confirmed') is True,
+                quantity_source=p.get('quantity_source'),quantity_scope=p.get('quantity_scope'),
+                oe_code=p.get('oe_code') or p['part_code'],
                 vin_cross_reference=bool(p.get('vin_exact_oe_cross_reference')),application_review_required=True,
                 native_applicability=p.get('native_applicability') or 'NOT_EXPOSED',
                 native_filter_pending=p.get('native_filter_pending') or [],

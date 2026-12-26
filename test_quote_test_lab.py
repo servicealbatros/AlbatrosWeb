@@ -29,6 +29,20 @@ def robot():
 
 
 class LaboratoryTests(TestCase):
+    def test_rerun_progress_uses_saved_original_on_the_same_frozen_input(self):
+        ident=lab.add_case(self.path,self.batch,fixture())
+        first,_=lab.begin_run(self.path,ident);lab.activate_run(self.path,first)
+        old=robot();old['parts']=None;lab.finish_run(self.path,first,old)
+        second,_=lab.begin_run(self.path,ident);lab.activate_run(self.path,second)
+        lab.finish_run(self.path,second,robot())
+        view=lab.public_case(self.path,ident);progress=view['progress']
+        self.assertEqual(progress['previous_run_id'],first)
+        self.assertTrue(progress['same_frozen_input'])
+        self.assertEqual(progress['previous']['references']['advisor']['confirmed'],0)
+        self.assertEqual(progress['current']['references']['advisor']['confirmed'],1)
+        data=fixture();data['intake']='Altfel de solicitare';lab.update_case(self.path,ident,data,1)
+        self.assertNotIn('progress',lab.public_case(self.path,ident))
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.path=Path(self.temp.name)/'quote_test_lab'/'laboratory.sqlite3'

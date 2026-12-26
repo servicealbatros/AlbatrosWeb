@@ -6,6 +6,13 @@ from test_quote_test_lab import fixture,robot
 
 
 class CoverageTests(TestCase):
+    def test_native_quantities_are_diagnostic_and_do_not_confirm_applicability(self):
+        r=robot();r['parts']=None;r['part_candidates']=[dict(part_code='001-A',brand='BRAND',quantity='2.00',unit='piece',quantity_confirmed=True,unit_confirmed=True)]
+        a=self.report(result=r)['references']['advisor']
+        self.assertEqual((a['quantity_read'],a['quantity_matches'],a['confirmed']),(1,1,0))
+        r['part_candidates'].append(dict(r['part_candidates'][0],quantity='4'))
+        self.assertEqual(self.report(result=r)['references']['advisor']['quantity_read'],0)
+
     def report(self,data=None,result=None,run=None):
         return coverage(data or fixture(),result if result is not None else robot(),run or {'state':'finished'})
 

@@ -3,6 +3,24 @@ from quote_test_labour import calculate
 def row(ref,work,hours=1,qualifiers=None):return dict(operation={'reference':ref},variants=[dict(work_id=work,technical_hours=hours,hours_status='available',qualifiers=qualifiers)])
 def op(ref):return dict(intent=ref,status='selected',reference=ref)
 class LabourTests(unittest.TestCase):
+    def test_manual_gearbox_can_use_source_base_only_against_explicit_automatic_variant(self):
+        from quote_test_labour import select_variant
+        base=dict(qualifiers='Standard',technical_hours=2)
+        auto=dict(qualifiers='cu cutie de viteze automată',technical_hours=3)
+        self.assertEqual(select_variant([base,auto],{'gearbox':'Manual'})[0],base)
+        self.assertEqual(select_variant([base,auto],{'gearbox':'Automatic'})[0],auto)
+        self.assertIsNone(select_variant([base,auto],{})[0])
+        self.assertIsNone(select_variant([base,dict(auto,qualifiers='with air conditioning')],{'gearbox':'Manual'})[0])
+
+    def test_partial_source_union_is_visible_but_not_a_complete_total(self):
+        a=row('a','A',2.7);b=row('b','B',2.7);c=row('c','C',.4)
+        def sub(w,h):return dict(workIdField=w,workTimeField=h)
+        a['variants'][0]['included_operations']=dict(status='available',items=[sub('alignment',1.2),sub('left',1.5)])
+        b['variants'][0]['included_operations']=dict(status='available',items=[sub('alignment',1.2),sub('right',1.5)])
+        r=calculate([op('a'),op('b'),op('c')],[a,b,c])
+        self.assertEqual(r['native_partition_subtotal'],4.2)
+        self.assertIsNone(r['technical_hours']);self.assertFalse(r['subtotal_is_full_quote'])
+
     def test_native_standard_is_neutral_but_equipment_is_not(self):
         self.assertEqual(calculate([op('a')],[row('a','1',1.25,'Standard')])['technical_hours'],1.25)
         self.assertIsNone(calculate([op('a')],[row('a','1',1.25,'with air conditioning')])['technical_hours'])

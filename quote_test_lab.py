@@ -350,6 +350,14 @@ def public_case(path,ident):
     view['quality']=per_case(view)
     from quote_test_coverage import coverage
     view['coverage']=coverage(data,result,{**(run or {}),'stale':stale})
+    if run and not stale:
+        with connect(path) as con:
+            previous=con.execute("SELECT id,state,result_json,created_at FROM lab_runs WHERE case_id=? AND input_hash=? AND id!=? AND result_json IS NOT NULL AND created_at<? ORDER BY created_at DESC LIMIT 1",
+                (ident,run['input_hash'],run['id'],run['created_at'])).fetchone()
+        if previous:
+            prior=json.loads(previous['result_json'])
+            view['progress']=dict(previous_run_id=previous['id'],previous_created_at=previous['created_at'],
+                same_frozen_input=True,previous=coverage(data,prior,dict(previous)),current=view['coverage'])
     return json.loads(encode(view).replace(data['vin'],details['vin_masked']))
 
 

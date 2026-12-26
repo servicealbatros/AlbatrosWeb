@@ -81,6 +81,7 @@ class TrafficTests(TestCase):
 
     def test_audit_paths_do_not_store_vins_queries_or_request_bodies(self):
         self.read(path='/auto/vin/PRIVATE12345678901?token=SECRET')
+        self.now+=6;self.read(path='/auto/vin/PRIVATEIDENTIFIER')
         with self.traffic.db() as con:
             text=str(con.execute('SELECT * FROM requests').fetchall())
         self.assertNotIn('PRIVATE',text);self.assertNotIn('SECRET',text)

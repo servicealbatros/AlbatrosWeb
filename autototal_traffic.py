@@ -10,7 +10,6 @@ import json
 import hashlib
 import os
 from pathlib import Path
-import re
 import sqlite3
 import time
 import uuid
@@ -30,6 +29,9 @@ STOP_STATUSES = {401: 'provider_authentication_required',
 SOURCE_STOPS = {'provider_access_blocked', 'provider_authentication_required',
                 'authentication_required', 'read_forbidden_or_throttled',
                 'read_throttled', 'provider_unavailable'}
+SAFE_PATHS={'/', '/search/searchVin', '/search/doSearch', '/car/getModels', '/car/getTypes',
+            '/car/getArticles', '/search/getArticles', '/getPrices', '/getEcoPrices', '/getLinks',
+            '/uleiuri/getArticles', '/broadcasting/auth', '/maintenance/getAuthenticationVrid'}
 
 
 class TrafficStopped(RuntimeError):
@@ -206,7 +208,8 @@ class Traffic:
                 return delay, None
             ident = uuid.uuid4().hex
             # No VINs, query strings, account values or unbounded URL paths.
-            safe = endpoint if re.fullmatch(r'/(?:[A-Za-z_-]+/){0,3}[A-Za-z_-]*', endpoint) else '[document]'
+            from quote_test_native_cache import PATHS
+            safe=endpoint if endpoint in SAFE_PATHS | PATHS else '[static]' if static else '[document]'
             con.execute('INSERT INTO requests VALUES (?,?,?,?,NULL,?)', (ident, now, run_id, safe,kind))
             self.put(con, 'request_lease', dict(owner=ident, until=now+45))
             con.execute('DELETE FROM requests WHERE at<?', (now-7*86400,))
@@ -284,6 +287,7 @@ class NetworkGuard:
                 reason = STOP_STATUSES.get(status)
                 if not reason and req.resource_type == 'document':
                     from quote_test_source_guard import page_barrier
+                    import re
                     body = await response.text()
                     reason = page_barrier(re.sub('<[^>]+>', ' ', body))
                 if reason:

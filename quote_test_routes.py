@@ -194,7 +194,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/source-contract')
     async def source_contract(request:Request):
-        access(request);source_ready()
+        access(request);source_ready(queue=True)
         from quote_test_source_contract import inspect
         source_url=None
         from urllib.parse import urlsplit
@@ -219,7 +219,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/source-capabilities')
     async def source_capabilities(case_id:str,request:Request):
-        access(request);source_ready();run=handle(lab.latest_run,db,case_id)
+        access(request);source_ready(queue=True);run=handle(lab.latest_run,db,case_id)
         if not run:raise HTTPException(409,'Lipsește rezultatul tehnic.')
         result=run.get('result') or {};pairs=[]
         for detail in result.get('operation_details') or []:
@@ -281,7 +281,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/native-facts')
     async def native_facts(case_id:str,request:Request):
-        access(request);source_ready();case=handle(lab.read_case,db,case_id)
+        access(request);source_ready(queue=True);case=handle(lab.read_case,db,case_id)
         from quote_test_native_facts import probe
         from browser_resources import browser_activity
         try:

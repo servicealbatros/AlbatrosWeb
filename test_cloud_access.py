@@ -30,6 +30,54 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_haynes_offer_queue_requires_advisor_action_and_has_no_dsm_or_message_side_effects(self):
+        import app as core
+        import haynes_offer as offer
+        import haynes_local_bridge as bridge
+        from unittest.mock import patch,AsyncMock
+        from test_haynes_local_bridge import DOC
+        with tempfile.TemporaryDirectory() as root,patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}):
+            store=bridge.Store(Path(root)/'bridge.db')
+            store.pair(bridge.Pair(code=store.code()['code'],label='Test',document=DOC))
+            row={'id':999,'vin':DOC['vin'],'symptom':'Înlocuire plăcuțe frână față'}
+            with patch.object(bridge,'store',return_value=store),patch.object(offer,'store',return_value=store),\
+                 patch.object(core,'_request_by_id',return_value=row),patch.object(core,'_archive_ids',return_value=set()),\
+                 patch.object(core,'_load_offer_drafts',return_value={}),patch.object(core.POLICY,'require_robot'),\
+                 patch.object(core,'send_whatsapp_notification',AsyncMock()) as send,\
+                 TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.94',50000)) as client:
+                path='/api/requests/999/haynes-local';master={'Authorization':'Bearer test-administrator-secret'}
+                self.assertEqual(client.get(path).status_code,401)
+                self.assertEqual(client.post(path+'-start',json={}).status_code,401)
+                self.assertEqual(client.post(path+'-start',json={},headers=master).status_code,403)
+                headers={**master,'X-Human-Action':'extract-haynes-offer'}
+                self.assertEqual(client.post(path+'-start',json={'save_in_dsm':True},headers=headers).status_code,422)
+                self.assertEqual(client.post(path+'-start',json={},headers=headers).status_code,200)
+                listing=client.get(path,headers=master).json();self.assertEqual(listing['status'],'queued')
+                self.assertIsNone(listing['draft_patch']);send.assert_not_awaited()
+
+    def test_local_haynes_worker_has_no_dashboard_role_or_arbitrary_public_paths(self):
+        import haynes_local_bridge as bridge
+        from unittest.mock import patch
+        doc=dict(transaction_id='9',vin='WVWZZZ1KZAW000001',model_id='100',repair_type_id='200',vehicle='Test')
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}):
+            store=bridge.Store(Path(root)/'bridge.db')
+            with patch.object(bridge,'store',return_value=store),TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.93',50000)) as client:
+                master={'Authorization':'Bearer test-administrator-secret'}
+                base='/api/dashboard/master/haynes-local'
+                self.assertEqual(client.get(base).status_code,401)
+                self.assertEqual(client.get('/acuratete/haynes-local').status_code,401)
+                self.assertEqual(client.post('/api/haynes-local/claim').status_code,401)
+                code=client.post(base+'/pairing',headers=master).json()['code']
+                pair=client.post('/api/haynes-local/pair',json=dict(code=code,label='Test',document=doc))
+                self.assertEqual(pair.status_code,200)
+                key={'Authorization':'Bearer '+pair.json()['token']}
+                self.assertEqual(client.post('/api/haynes-local/claim',headers=key).json(),{'job':None})
+                for path in (base,'/api/requests','/api/haynes-local/anything','/api/haynes-local/claim','/acuratete/haynes-local'):
+                    self.assertEqual(client.get(path,headers=key).status_code,401,path)
+                self.assertEqual(client.post(base+'/jobs',headers=key,json={}).status_code,401)
+                self.assertEqual(client.get(base,headers=master).status_code,200)
+                self.assertEqual(client.get('/acuratete/haynes-local',headers=master).status_code,200)
+
     def test_quote_laboratory_is_separate_and_requires_master(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {'RECEPTION_BRIDGE_URL':''}):

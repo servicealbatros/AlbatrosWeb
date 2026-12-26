@@ -1166,6 +1166,12 @@ async def rebuild_dsm_signed_dashboard(request: Request):
     return result
 
 
+from dsm_haynes_routes import register_routes as _register_dsm_haynes_routes
+_register_dsm_haynes_routes(app, _master_access)
+from haynes_local_bridge import register_routes as _register_haynes_local_routes
+_register_haynes_local_routes(app, _master_access)
+
+
 @app.get('/api/dashboard/master/labour-catalogue-evidence/{request_id}')
 async def labour_catalogue_evidence(request_id: int, request: Request, inspect_vehicle: bool = False):
     _master_access(request)
@@ -1712,7 +1718,13 @@ def _reset_draft_parts_from_selection(request_id: int) -> None:
     _save_offer_drafts(drafts)
 
 def _draft_for_request(request_id: int) -> dict:
-    return (_load_offer_drafts().get(str(request_id)) or {}).copy()
+    raw = (_load_offer_drafts().get(str(request_id)) or {}).copy()
+    from haynes_local_bridge import store
+    bridge = store()
+    if not bridge.for_offer(request_id):return raw
+    from haynes_offer import project,archived_request
+    if archived_request(DB_PATH,request_id):return raw
+    return project(request_id,raw,_request_by_id(request_id),_partial_tech_defaults,bridge)[0]
 
 def _save_draft_for_request(request_id: int, draft: dict) -> None:
     data = _load_offer_drafts()
@@ -2277,6 +2289,14 @@ def _dsm_history_labour_fallback(request_id: int) -> dict | None:
 
 
 def _load_technician_result(request_id: int) -> dict:
+    from haynes_offer import catalogue,project,archived_request
+    local_row = _request_by_id(request_id) or {}
+    local = catalogue(request_id,local_row)
+    if local is not None and archived_request(DB_PATH,request_id):local=None
+    if local is not None:
+        raw = _load_offer_drafts().get(str(request_id)) or {}
+        application = project(request_id,raw,local_row,_partial_tech_defaults)[1]
+        if local['status']!='ready' or application in {'added_to_draft','already_in_draft'}:return local
     haynes = _load_labour_source(_technician_result_file(request_id), "HaynesPro")
     tecrmi = _load_labour_source(_tecrmi_result_file(request_id), "AutoTotal TecRMI")
     from labour_vehicle import matching
@@ -4719,6 +4739,12 @@ def request_technician_start(request_id: int, live_catalogues: bool = False, sta
     if not symptom:
         raise HTTPException(status_code=400, detail="Cererea nu are lucrare/solicitare.")
     technical_symptom = expand_technical_request(symptom)
+    from haynes_offer import matching_workers, start as start_local_haynes, Start
+    if matching_workers(request_row):
+        import sys
+        return start_local_haynes(sys.modules[__name__],request_id,Start(query=symptom))
+    from haynes_local_bridge import store as local_haynes_store
+    local_haynes_store().supersede_offer(request_id)
     active_parts = [job for job in _load_robot_jobs() if job.get('status') in {'QUEUED', 'RUNNING'}]
     if standalone is None:
         standalone = not any(int(job.get('request_id') or 0) == request_id for job in active_parts)
@@ -6507,6 +6533,26 @@ def request_labour_only_start(request_id: int, data: OfferSearchInput | None = N
     }
 
 
+@app.post('/api/requests/{request_id}/haynes-local-start')
+def request_haynes_local_start(request_id:int,request:Request,data:dict,
+                              human_action:str|None=Header(None,alias='X-Human-Action')):
+    _require_local_vehicle_action(request,human_action,'extract-haynes-offer')
+    try:POLICY.require_robot(Action.SEARCH_LABOUR)
+    except SecurityViolation as exc:raise _security_error(exc)
+    from haynes_offer import Start,start
+    import sys
+    try:body=Start.model_validate(data)
+    except Exception:raise HTTPException(422,'Datele căutării Haynes nu sunt valide.') from None
+    return start(sys.modules[__name__],request_id,body)
+
+
+@app.get('/api/requests/{request_id}/haynes-local')
+def request_haynes_local_status(request_id:int):
+    from haynes_offer import view
+    import sys
+    return view(sys.modules[__name__],request_id)
+
+
 def _require_local_vehicle_action(request: Request, human_action: str | None, expected: str) -> None:
     if not getattr(request.state, "dashboard_user", None) or human_action != expected:
         raise HTTPException(status_code=403, detail="Acțiune permisă numai unui consilier autentificat.")
@@ -7423,10 +7469,11 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
     <input id="search_query" style="width:100%;padding:10px;margin:8px 0 12px" value="{_escape_html(search_query)}">
     <div class="actions">
       <button id="all_search_btn" class="{search_button_class}" onclick="startAllSearches()"{' disabled' if search_active else ''}>{search_button_text}</button>
-      <button id="labour_only_btn" class="purple" onclick="startLabourOnly()">Ofertare timpi</button>
+      <button id="labour_only_btn" class="purple" onclick="startLabourOnly()">Ofertare timpi Haynes</button>
     </div>
     <div id="all_search_status" class="search-feedback" role="status" aria-live="polite">Se verifică starea căutării…</div>
-    <details style="margin-top:10px"><summary>Sursele rezultatelor</summary><p>Timpii provin din Haynes prin Inter Cars și TecRMI prin AutoTotal. Consilierul verifică rezultatele înainte de trimitere.</p><a href="/api/requests/{request_id}/catalogue-sources" target="_blank" rel="noopener">Vezi rezultatele pe surse ↗</a></details>
+    <div id="haynes_offer_status" class="search-feedback" role="status" aria-live="polite" hidden></div>
+    <details style="margin-top:10px"><summary>Sursele rezultatelor</summary><p>Ofertare timpi Haynes citește prin laptopul conectat în contul de mecanic și completează ciorna. Sursele existente Inter Cars și TecRMI rămân disponibile în fluxul complet. Consilierul verifică oferta înainte de trimitere.</p><label for="haynes_gearbox">Cutie de viteze confirmată, dacă operația o cere</label><input id="haynes_gearbox" placeholder="Ex.: manuală"><a href="/api/requests/{request_id}/catalogue-sources" target="_blank" rel="noopener">Vezi rezultatele pe surse ↗</a></details>
   </section>
 
   <details class="card compact-section"{' open' if identity_review.get('status') not in {None,'ready','confirmed'} or warning_items else ''}>
@@ -7473,7 +7520,7 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
   <div class="card">
     <h2 style="margin-top:0">Oferta finală — editabilă</h2>
     <div class="formgrid">
-      {labour_breakdown_html}
+      <div id="haynes-offer-labour-editor" class="span3">{labour_breakdown_html}</div>
       <div class="field span3">
         <label>Operație / lucrare</label>
         <textarea id="operation">{_escape_html(operation)}</textarea>
@@ -7604,6 +7651,7 @@ table{{width:100%;border-collapse:collapse;margin-top:12px}} th,td{{padding:9px;
 </div>
 
 <script src="/static/offer_search.js" defer></script>
+<script src="/static/haynes_offer.js" defer></script>
 <script>
 function n(id){{
   const x=parseFloat(document.getElementById(id).value);

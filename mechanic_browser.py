@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from urllib.parse import urlsplit
@@ -98,7 +99,10 @@ async def persist(context):
     for page in context.pages:
         if page.is_closed() or not trusted(page.url):continue
         if await page.locator('input[type=password]:visible').count():continue
-        if await page.locator('a[href*="logout"],a[href*="logoff"],form[action*="logout"]').count():
+        logout = await page.locator('a[href*="logout"],a[href*="logoff"],form[action*="logout"]').count()
+        # Current DSM renders logout as a button in its navigation menu.
+        logout = logout or await page.get_by_role('button',name=re.compile(r'^(?:Delogare|Deconectare|Logout|Log out)$',re.I),include_hidden=True).count()
+        if logout:
             return vault().save(await context.storage_state(),page.url)
     return False
 

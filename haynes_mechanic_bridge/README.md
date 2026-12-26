@@ -34,8 +34,11 @@ oprește citirea; nu se fac reconectări ori rezolvări CAPTCHA automate.
 - Render verifică rezultatul, păstrează timpii individuali și marchează neclaritățile.
 
 Nu există funcții de salvare, transfer, facturare, editare sau creare DSM.
-Nu se execută handler-ele paginii și nu se apasă butoane în DSM. Rezultatele
-nu sunt adăugate automat în oferte și nu schimbă programatorul.
+Nu se execută handler-ele paginii și nu se apasă butoane în DSM. Citirile
+pornite din „Ofertare timpi Haynes” sunt legate de acea ofertă: Render completează
+automat manopera din ciornă numai când norma este verificată și valorile
+consilierului nu au fost modificate. Citirile de test pornite separat din
+Master nu completează o ofertă. Nu se schimbă programatorul.
 
 Permisiunile extensiei sunt `activeTab`, `scripting`, `storage`, `alarms` și
 accesul la originea HTTPS Albatros din Render. Nu cere acces permanent la toate

@@ -19,10 +19,30 @@ unică folosință. Cheia laptopului expiră în 8 ore, nu conferă rol în Dash
 contradictorii sau primite de la alt laptop se resping. O citire refuzată de
 furnizor nu se reia automat.
 
-Laptopul și fila DSM trebuie să rămână disponibile. Rezultatele apar numai în
-această pagină de verificare; fluxul de ofertare existent nu este înlocuit
-înaintea testului real. Testele protocolului și ale cititorului folosesc date
-sintetice și nu dovedesc accesul real din extensie.
+Laptopul și fila DSM trebuie să rămână disponibile. Citirile pornite manual
+din această pagină rămân teste separate. În oferta editabilă, **Ofertare timpi
+Haynes** trimite automat lucrarea laptopului cu același VIN și completează
+ciorna când există o singură normă complet verificată. Păstrează tariful și
+TVA-ul ofertei, sursa și ID-ul nativ al operației. Norma tehnică și marja de
+ofertare sunt separate, folosind calculul existent Albatros.
+
+Rezultatul se păstrează în SQLite legat de cerere. Toate citirile ciornei îl
+includ automat; salvarea obișnuită a ofertei materializează aceleași rânduri.
+Nu există un al doilea scriitor concurent al fișierului de ciorne. Modificarea
+VIN-ului, a solicitării sau a manoperei consilierului împiedică înlocuirea
+automată. Interfața păstrează celelalte câmpuri și editările nesalvate.
+Repetarea unei cereri active nu dublează extragerea.
+
+Normele incomplete și lucrările multiple cu suprapuneri neconfirmate se
+afișează separat, fără însumare în ofertă. Verificarea consilierului rămâne
+obligatorie pentru trimitere. Nu se trimit mesaje și nu se schimbă DSM sau
+programatorul. În fluxul complet, laptopul conectat pentru același VIN este
+preferat la căutarea timpilor; în lipsa lui se păstrează sursele existente.
+O nouă căutare în acele surse înlocuiește selecția vechiului rezultat local,
+păstrând dovada citirii.
+
+Testele protocolului, ale cititorului și ale formularului de ofertă folosesc
+date sintetice și nu dovedesc accesul real din extensie.
 
 ## Cititorul separat de pe server
 

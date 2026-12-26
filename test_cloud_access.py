@@ -30,6 +30,31 @@ from security import POLICY
 
 
 class CloudAccessTests(unittest.TestCase):
+    def test_haynes_offer_queue_requires_advisor_action_and_has_no_dsm_or_message_side_effects(self):
+        import app as core
+        import haynes_offer as offer
+        import haynes_local_bridge as bridge
+        from unittest.mock import patch,AsyncMock
+        from test_haynes_local_bridge import DOC
+        with tempfile.TemporaryDirectory() as root,patch.dict(os.environ,{'RECEPTION_BRIDGE_URL':''}):
+            store=bridge.Store(Path(root)/'bridge.db')
+            store.pair(bridge.Pair(code=store.code()['code'],label='Test',document=DOC))
+            row={'id':999,'vin':DOC['vin'],'symptom':'Înlocuire plăcuțe frână față'}
+            with patch.object(bridge,'store',return_value=store),patch.object(offer,'store',return_value=store),\
+                 patch.object(core,'_request_by_id',return_value=row),patch.object(core,'_archive_ids',return_value=set()),\
+                 patch.object(core,'_load_offer_drafts',return_value={}),patch.object(core.POLICY,'require_robot'),\
+                 patch.object(core,'send_whatsapp_notification',AsyncMock()) as send,\
+                 TestClient(app,base_url='https://app.servicealbatros.ro',client=('192.0.2.94',50000)) as client:
+                path='/api/requests/999/haynes-local';master={'Authorization':'Bearer test-administrator-secret'}
+                self.assertEqual(client.get(path).status_code,401)
+                self.assertEqual(client.post(path+'-start',json={}).status_code,401)
+                self.assertEqual(client.post(path+'-start',json={},headers=master).status_code,403)
+                headers={**master,'X-Human-Action':'extract-haynes-offer'}
+                self.assertEqual(client.post(path+'-start',json={'save_in_dsm':True},headers=headers).status_code,422)
+                self.assertEqual(client.post(path+'-start',json={},headers=headers).status_code,200)
+                listing=client.get(path,headers=master).json();self.assertEqual(listing['status'],'queued')
+                self.assertIsNone(listing['draft_patch']);send.assert_not_awaited()
+
     def test_local_haynes_worker_has_no_dashboard_role_or_arbitrary_public_paths(self):
         import haynes_local_bridge as bridge
         from unittest.mock import patch

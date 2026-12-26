@@ -183,19 +183,38 @@ class Store:
             db.execute('UPDATE workers SET last_seen=?,document=? WHERE id=?',(time.time(),document.model_dump_json(),row['id']))
         return dict(ok=True)
 
-    def enqueue(self,body):
+    def enqueue(self,body,*,offer_binding=None):
         from technician_request_worker_v6_time_parse_fix import detect_operations
         operations=detect_operations(body.query)
         if not operations:raise HTTPException(422,'Nu am identificat lucrarea solicitată.')
+        if not query_terms(operations):raise HTTPException(422,'Lucrarea nu este încă acoperită de cititorul Haynes local.')
         with self.db() as db:
             worker=db.execute('SELECT * FROM workers WHERE id=?',(body.worker_id,)).fetchone()
             if not worker or worker['revoked'] or worker['expires']<time.time() or time.time()-worker['last_seen']>90:
                 raise HTTPException(409,'Laptopul nu este conectat. Activează extensia în fila DSM.')
             ident=str(uuid.uuid4());payload=dict(query=body.query,gearbox=body.gearbox,
                 document=json.loads(worker['document']),operations=operations,queries=query_terms(operations))
+            if offer_binding is not None:payload['offer']=offer_binding
             db.execute('INSERT INTO jobs(id,worker_id,status,input,created) VALUES (?,?,?,?,?)',
                        (ident,worker['id'],'queued',json.dumps(payload,ensure_ascii=False),time.time()))
         return dict(id=ident,status='queued')
+
+    def for_offer(self,request_id):
+        if not self.path.exists():return None
+        with self.db() as db:
+            row=db.execute("SELECT * FROM jobs WHERE json_extract(input,'$.offer.request_id')=? ORDER BY created DESC LIMIT 1",(int(request_id),)).fetchone()
+            if not row:return None
+            data=dict(id=row['id'],worker_id=row['worker_id'],status=row['status'],input=json.loads(row['input']),
+                      result=json.loads(row['result']) if row['result'] else None)
+            worker=db.execute('SELECT * FROM workers WHERE id=?',(row['worker_id'],)).fetchone()
+            data['worker_connected']=bool(worker and not worker['revoked'] and worker['expires']>time.time() and time.time()-worker['last_seen']<90)
+            if row['status']=='running' and row['lease_expires']<time.time():data['status']='expired'
+            return data
+
+    def supersede_offer(self,request_id):
+        if not self.path.exists():return
+        with self.db() as db:
+            db.execute("UPDATE jobs SET input=json_set(input,'$.offer.superseded',1) WHERE json_extract(input,'$.offer.request_id')=?",(int(request_id),))
 
     def claim(self,auth):
         with self.db() as db:
@@ -209,7 +228,8 @@ class Store:
             if not row:return dict(job=None)
             lease=secrets.token_urlsafe(32)
             db.execute("UPDATE jobs SET status='running',lease_hash=?,lease_expires=? WHERE id=?",(digest(lease),now+300,row['id']))
-            return dict(job=dict(json.loads(row['input']),id=row['id'],lease_token=lease))
+            payload=json.loads(row['input'])
+            return dict(job=dict({k:payload[k] for k in ('query','gearbox','document','operations','queries')},id=row['id'],lease_token=lease))
 
     def finish(self,auth,body):
         payload=body.result.model_dump_json();result_hash=digest(payload)
@@ -235,10 +255,15 @@ class Store:
             result=verified_result(json.loads(row['input']),body.result)
         return dict(work_ids=sorted({r['source_work_id'] for r in result.get('resolved_operations',[])}))
 
-    def overview(self):
+    def workers(self):
+        if not self.path.exists():return []
         with self.db() as db:
-            workers=[dict(id=r['id'],label=r['label'],connected=not r['revoked'] and r['expires']>time.time() and time.time()-r['last_seen']<90,
+            return [dict(id=r['id'],label=r['label'],connected=not r['revoked'] and r['expires']>time.time() and time.time()-r['last_seen']<90,
                 document=json.loads(r['document'])) for r in db.execute('SELECT * FROM workers ORDER BY last_seen DESC')]
+
+    def overview(self):
+        workers=self.workers()
+        with self.db() as db:
             jobs=[dict(id=r['id'],worker_id=r['worker_id'],status=r['status'],input=json.loads(r['input']),
                 result=json.loads(r['result']) if r['result'] else None,created=r['created']) for r in db.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 50')]
         return dict(workers=workers,jobs=jobs)

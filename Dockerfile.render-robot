@@ -39,7 +39,7 @@ RUN python -m unittest test_customer_intake_conversation.py
 RUN python -m unittest test_labour_independent.py test_labour_fallback_runner.py test_tecrmi_technical_catalogue.py
 RUN python -m unittest test_labour_accuracy.py
 RUN python -m unittest test_dsm_haynes.py
-RUN python -m unittest test_haynes_local_bridge.py
+RUN python -m unittest test_haynes_local_bridge.py test_haynes_offer.py
 RUN python -m unittest test_quote_test_lab.py test_quote_test_routes.py test_quote_test_coverage.py test_quote_test_quantities.py test_quote_test_comparison_ui.py test_technical_benchmark.py test_technical_benchmark_cli.py
 RUN python -m unittest test_quote_scope_manifest.py test_quote_catalogue_names.py test_quote_test_identity.py test_quote_test_articles.py test_quote_test_demand.py test_quote_test_fluids.py test_quote_test_labour.py test_quote_test_parts.py test_quote_test_worker.py test_quote_test_planner.py
 RUN python -m unittest test_offer_queue_readiness.py test_provider_sessions.py test_provider_continuity.py

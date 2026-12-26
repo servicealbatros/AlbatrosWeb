@@ -75,6 +75,6 @@
     }
   }
   window.startAllSearches=(live=false)=>start('parts_and_labour',live);
-  window.startLabourOnly=()=>start('labour_only');
+  window.startLabourOnly=()=>window.AlbatrosHaynesOffer?window.AlbatrosHaynesOffer.start():start('labour_only');
   poll();
 })();

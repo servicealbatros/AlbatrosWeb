@@ -19,7 +19,7 @@ function renderParallel(){
   for(const c of rows){
     const report=c.coverage?.references?.[basis],tr=selectableRow(c),rt=selectableRow(c),doc=c.data.references[basis];
     const hours=node('td',report?.labour.robot_hours!==null&&report?.labour.robot_hours!==undefined?report.labour.robot_hours+' h':'— h');
-    hours.append(node('span',report?.labour.robot_hours!==null&&report?.labour.robot_hours!==undefined?'Timp din sursă':`${report?.labour.normed_operations??0} timpi citiți · total de verificat`,'sub'));
+    hours.append(node('span',report?.labour.robot_hours!==null&&report?.labour.robot_hours!==undefined?'Timp din sursă':(report?.available?`${report.labour.normed_operations??0} timpi citiți · total de verificat`:'Citire indisponibilă'),'sub'));
     const status=node('td');status.append(['queued','running'].includes(c.state)?pill(c.state==='running'?'În curs':'În coadă'):c.state==='error'?pill(c.robot?.error==='provider_access_blocked'?'Acces catalog blocat':'Citire incompletă','bad'):c.run?.stale?pill('Rezultat vechi','warn'):c.run?pill('De verificat','warn'):pill('Netestat'));
     append(status,button('Deschide →',e=>{e.stopPropagation();openCase(c.id)},'btn small'));
     append(tr,caseCell(c),coverageCell(report,c.progress?.previous?.references?.[basis]),hours,status);left.append(tr);
@@ -44,7 +44,7 @@ function comparisonDetail(body,c){
     const missing=(report?.parts||[]).filter(p=>p.status==='missing');
     if(report?.available)summary.append(node('p',missing.length?'Negăsite: '+missing.map(p=>[p.code,p.name].filter(Boolean).join(' · ')).join('; '):'Nu există coduri negăsite în referința comparabilă. Verifică separat aplicabilitatea și cantitățile.'));
     if(report?.available)summary.append(node('p',`${report.quantity_read??0} cantități cu UM citite din sursă; ${report.quantity_matches??0} coincid cu referința. Aplicabilitatea rămâne o verificare separată.`));
-    const prior=c.progress?.previous?.references?.[select.value];if(prior&&c.progress.same_frozen_input)summary.append(node('p',`Comparație cu ultima rulare încheiată, pe aceeași solicitare: coduri ${prior.found??'—'} → ${report?.found??'—'}; cantități citite ${prior.quantity_read??0} → ${report?.quantity_read??0}; repere confirmate ${prior.confirmed??0} → ${report?.confirmed??0}.`));
+    const prior=c.progress?.previous?.references?.[select.value];if(prior&&c.progress.same_frozen_input)summary.append(node('p',`Comparație cu ultima rulare încheiată, pe aceeași solicitare: coduri ${prior.found??'—'} → ${report?.found??'—'}; cantități citite ${prior.quantity_read??0} → ${report?.quantity_read??'—'}; repere confirmate ${prior.confirmed??0} → ${report?.confirmed??'—'}.`));
     summary.append(node('p','Cod găsit nu înseamnă piesă corect ofertată. Alternativele și codurile aftermarket nu sunt echivalate automat.'));
     if(report?.excluded)summary.append(node('p',report.excluded+' poziții aftermarket excluse din procentul OE; nu sunt declarate găsite.'));
     if(c.coverage?.state==='partial')summary.append(node('p','Rulare incompletă: reperele încă negăsite pot proveni din citiri neîncheiate.'));

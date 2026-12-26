@@ -229,6 +229,7 @@ async def execute(root):
                     except (ValueError,TypeError,AttributeError):pass
                 if '/search/searchVin' in expression:
                     captured=identity_response(value)
+                    if captured:native_reads.remember_identity(captured)
                     if captured:vin_context=captured;vin_read_at=time.monotonic()
                 return value
             auto._evaluate=observed

@@ -72,3 +72,24 @@ class NativeReads:
 
     def summary(self):return dict(records=self.records,bytes=self.used_bytes,cache_hits=self.hits,
         binding_sha256=self.binding,kind='native_technical_responses_only')
+
+    def remember_identity(self,value):
+        """Keep the verified native VIN response for offline fact inspection.
+
+        This response is never memoized: VIN search may also establish the
+        supplier's page context. Replay cannot replace that live action.
+        """
+        from urllib.parse import urlsplit,unquote
+        link=urlsplit(str(value.get('link') or '')) if isinstance(value,dict) else None
+        if (not link or link.hostname!='www3.eoriginal.ro' or not self.vin
+                or self.vin.upper() not in unquote(link.path).upper()
+                or not isinstance(value.get('td_catalog'),dict) or not isinstance(value.get('lx_catalog'),dict)):
+            return
+        record=dict(source_path='/search/searchVin',request={'vin':'[VIN bound to frozen input]','return_car':1},
+            response=scrub(value,self.vin),binding_sha256=self.binding,source_response_sha256=digest(value),
+            captured_at=datetime.now(timezone.utc).isoformat(),kind='native_identity_response_not_memoized')
+        raw=encoded(record).encode()
+        if self.records>=self.max_records or len(raw)>2_000_000 or self.used_bytes+len(raw)>self.max_bytes:return
+        self.root.mkdir(parents=True,exist_ok=True)
+        (self.root/(digest([self.binding,'native_identity',self.records])+'.json')).write_bytes(raw)
+        self.records+=1;self.used_bytes+=len(raw)

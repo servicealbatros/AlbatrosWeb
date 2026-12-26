@@ -78,6 +78,33 @@ def propose_parts(candidates,query,*,parts_policy='mixed'):
     return proposed
 
 
+def side_requests(intents,operations,matcher):
+    """An explicit pair can use native side-specific jobs, without doubling one.
+
+    Prefer a genuine native pair job. Otherwise retain each side as a separate
+    source operation; the labour calculator still requires overlap evidence.
+    """
+    expanded=[]
+    plural={'lower_arm_front':r'\bbascule(?:le)?\b|\bbrate(?:le)?\b',
+            'stabilizer_link_front':r'\bbielete(?:le)?\b'}
+    for intent in intents:
+        ident=intent['id'];explicit=text(intent.get('explicit_source') or '')
+        sides={s for s in ('stanga','dreapta') if re.search(r'\b'+s+r'\b',explicit)}
+        pair=(intent.get('quantity_scope')=='pair' or bool(re.search(plural.get(ident,r'(?!)'),explicit))
+              or bool(re.search(r'\b(?:ambele|ambelor|pereche)\b',explicit)) or len(sides)==2)
+        if ident not in plural or intent.get('mode','requested')!='requested' or not pair or len(sides)==1 or re.search(r'bucs|garnitur',explicit):
+            expanded.append(intent);continue
+        pair_intent=dict(intent,quantity_scope='pair')
+        combined=[o for o in operations if re.search(r'\b(?:ambele|ambelor|pereche)\b',text(o['description']))
+                  and matcher(pair_intent,native_label(o['description']))]
+        if combined:
+            expanded.append(pair_intent);continue
+        for side in ('stanga','dreapta'):
+            expanded.append(dict(intent,canonical=intent['canonical']+' '+side,
+                requested_side=side,quantity_scope='single',source_pair_request=True))
+    return expanded
+
+
 def plan(query,operations):
     from technician_request_worker_v6_time_parse_fix import tecrmi_row_matches_request
     from quote_test_scope import intents as scope_intents
@@ -90,6 +117,7 @@ def plan(query,operations):
         intents=[i for i in intents if i['id'] not in {'timing_belt','timing_chain'}]
     if re.search(r'\bulei si filtru (?:de )?ulei\b',text(normalized_query)) and not any(i['id']=='engine_oil' for i in intents):
         intents.append(dict(id='engine_oil',canonical='schimb ulei motor',matched_alias='ulei + filtru ulei'))
+    intents=side_requests(intents,operations,tecrmi_row_matches_request)
     for intent in intents:
         mode=intent.get('mode','requested')
         extra_patterns={
@@ -118,6 +146,10 @@ def plan(query,operations):
                 candidates=[o for o in operations if re.search(r'verific|control|diagn',text(o['description']))
                     and re.search(r'etanse|pierder|scurger|presiun',text(o['description']))
                     and (not intent['id'].startswith('coolant') or re.search(r'racir|antigel',text(o['description'])))]
+        if intent.get('requested_side'):
+            side=intent['requested_side'];other='dreapta' if side=='stanga' else 'stanga'
+            candidates=[o for o in candidates if re.search(r'\b'+side+r'\b',text(o['description']))
+                        and not re.search(r'\b'+other+r'\b',text(o['description']))]
         # A filter is distinct from its flange/housing and from transmission
         # filtration. These source titles occur together in the real tree.
         if intent['id']=='oil_filter':
@@ -152,6 +184,7 @@ def plan(query,operations):
         # selection. Never choose the largest norm or consult an invoice.
         output.append(dict(intent=intent['id'],request=intent['canonical'],
             mode=mode,
+            requested_side=intent.get('requested_side'),source_pair_request=intent.get('source_pair_request',False),
             status='selected' if selected else 'ambiguous' if candidates else 'not_found',
             reference=selected['reference'] if selected else None,
             candidates=[dict(reference=o['reference'],description=o['description']) for o in candidates]))

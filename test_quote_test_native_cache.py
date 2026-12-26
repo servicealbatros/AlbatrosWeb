@@ -6,6 +6,17 @@ def read(path='/car/get-lcar-categ',payload=None):
     return "(async()=>{const post=()=>{};return JSON.stringify((await post('%s',%s)).data.result)})()"%(path,json.dumps(payload or dict(g_id=1,vin='SYNTHETIC')))
 
 class CacheTests(unittest.TestCase):
+    def test_native_vin_facts_are_saved_without_replacing_live_vin_context_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache=NativeReads(tmp,dict(vin='SYNTHETIC'))
+            value=dict(link='https://www3.eoriginal.ro/auto/vin/SYNTHETIC#/graphics',td_catalog={'types':[]},lx_catalog={})
+            cache.remember_identity(value)
+            self.assertEqual(cache.summary()['records'],1)
+            self.assertFalse(cache.get(read('/search/searchVin',dict(vin='SYNTHETIC',return_car=1)))[0])
+            saved=next(Path(tmp).glob('*.json')).read_text(encoding='utf-8');self.assertNotIn('SYNTHETIC',saved)
+            cache.remember_identity(dict(value,link='https://www3.eoriginal.ro/auto/vin/OTHER'))
+            self.assertEqual(cache.summary()['records'],1)
+
     def test_only_literal_native_read_payloads_are_cached(self):
         self.assertIsNotNone(literal_read(read()))
         for expression in [read('/getPrices'),read('/car/getArticles'),read()+';location.href="x"',

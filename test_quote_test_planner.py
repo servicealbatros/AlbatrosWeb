@@ -8,6 +8,31 @@ def operation(ref,description):return dict(reference=ref,description=description
 
 
 class PlannerTests(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_front_arm_and_link_pairs_keep_four_native_side_jobs(self):
+        ops=[operation('arm-l','Braț de suspensie axa fata stânga înlocuire'),
+             operation('arm-r','Braț de suspensie Punte față dreapta înlocuire'),
+             operation('link-l','Bieletă antiruliu axa fata stânga înlocuire'),
+             operation('link-r','Bieletă antiruliu Punte față dreapta înlocuire')]
+        rows=plan('BASCULE FATA + BIELETE BARA STAB',ops)
+        self.assertEqual({r['reference'] for r in rows},{'arm-l','arm-r','link-l','link-r'})
+        self.assertTrue(all(r['status']=='selected' for r in rows))
+        self.assertTrue(all(r['source_pair_request'] for r in rows))
+
+    def test_singular_arm_does_not_guess_both_sides(self):
+        rows=plan('brat suspensie fata',[operation('left','Braț suspensie fata stanga înlocuire'),operation('right','Braț suspensie fata dreapta înlocuire')])
+        self.assertEqual(len(rows),1);self.assertIsNone(rows[0]['reference'])
+
+    def test_native_pair_job_is_preferred_over_two_single_jobs(self):
+        rows=plan('ambele bascule fata',[operation('pair','Braț suspensie fata ambele înlocuire'),
+            operation('left','Braț suspensie fata stanga înlocuire'),operation('right','Braț suspensie fata dreapta înlocuire')])
+        self.assertEqual(len(rows),1);self.assertEqual(rows[0]['reference'],'pair')
+
+    def test_one_missing_side_is_retained_as_a_missing_operation(self):
+        rows=plan('bascule fata',[operation('left','Braț suspensie fata stanga înlocuire')])
+        self.assertEqual(len(rows),2)
+        self.assertEqual(sum(r['status']=='selected' for r in rows),1)
+        self.assertEqual(sum(r['status']=='not_found' for r in rows),1)
+
     def test_native_toothed_belt_is_a_timing_operation_not_an_accessory_belt(self):
         value=plan('schimb distributie',[operation('timing','Set de curea dințată înlocuire'),operation('drive','Curea agregate înlocuire')])
         self.assertEqual(value[0]['reference'],'timing')

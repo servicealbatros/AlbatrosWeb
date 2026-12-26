@@ -63,21 +63,23 @@ class MechanicIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.page=await self.ctx.new_page();await self.page.goto('https://apps.dsmpro.ro/special/home/index')
 
     async def asyncTearDown(self):
-        await self.browser.close();await self.driver.stop();self.env.stop();self.temp.cleanup()
+        await mechanic.close_browser();await self.browser.close();await self.driver.stop();self.env.stop();self.temp.cleanup()
 
     async def test_mechanic_cookies_never_replace_admin_and_are_restored(self):
         self.assertNotEqual(self.ctx,self.admin)
+        self.assertIsNot(self.ctx.browser,self.browser)
+        self.assertFalse(any(p.url==mechanic.MARKER for c in self.browser.contexts for p in c.pages))
         self.assertEqual(await self.ctx.cookies(),[])
         await self.ctx.add_cookies([{'name':'sid','value':'mechanic-session','url':'https://apps.dsmpro.ro/'}])
         self.assertTrue(await mechanic.persist(self.ctx))
         self.assertEqual((await self.admin.cookies())[0]['value'],'admin-session')
         await self.ctx.close()
-        original_new=self.browser.new_context
+        original_new=self.ctx.browser.new_context
         async def local_context(**kwargs):
             ctx=await original_new(**kwargs)
             async def local_route(req):await req.fulfill(content_type='text/html',body='<a href="/logout">Logout</a>')
             await ctx.route('**/*',local_route);return ctx
-        with patch.object(self.browser,'new_context',local_context):
+        with patch.object(self.ctx.browser,'new_context',local_context):
             restored=await mechanic.get_context(self.browser,create=True)
         self.assertNotEqual(restored,self.admin)
         self.assertEqual((await restored.cookies())[0]['value'],'mechanic-session')

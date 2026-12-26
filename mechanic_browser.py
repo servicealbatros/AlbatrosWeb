@@ -11,6 +11,7 @@ PROVIDER='DSM mecanic'
 MARKER='about:blank#albatros-dsm-mechanic'
 DOMAINS=('dsmpro.ro','servicemanager.q-service.ro','workshopdata.com')
 _tasks=set()
+_playwright=_browser=_context=None
 
 
 def trusted(url):
@@ -59,15 +60,23 @@ def is_context(context):
 
 
 def find_context(browser):
-    # The default profile can never be selected as the mechanic profile.
-    return next((c for c in browser.contexts[1:] if is_context(c)),None)
+    return next((c for c in browser.contexts if is_context(c)),None)
 
 
-async def get_context(browser,create=False):
-    found=find_context(browser)
+async def get_context(browser=None,create=False):
+    # Never attach the mechanic's account to the operational CDP browser.
+    # Other CDP clients can otherwise misclassify foreign incognito pages as
+    # belonging to their default context. Use an owned browser process.
+    global _playwright,_browser,_context
+    found=find_context(_browser) if _browser is not None and _browser.is_connected() else None
     if found is not None or not create:return found
     saved=vault().load()
-    ctx=await browser.new_context(**({'storage_state':saved['state']} if saved else {}))
+    if _browser is None or not _browser.is_connected():
+        from playwright.async_api import async_playwright
+        _playwright=await async_playwright().start()
+        _browser=await _playwright.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+    ctx=await _browser.new_context(**({'storage_state':saved['state']} if saved else {}))
+    _context=ctx
     marker=await ctx.new_page();await marker.goto(MARKER)
     if saved:
         page=await ctx.new_page()
@@ -75,6 +84,13 @@ async def get_context(browser,create=False):
         except Exception:pass
     task=asyncio.create_task(keep_session(ctx));_tasks.add(task);task.add_done_callback(_tasks.discard)
     return ctx
+
+
+async def close_browser():
+    global _playwright,_browser,_context
+    if _browser is not None:await _browser.close()
+    if _playwright is not None:await _playwright.stop()
+    _playwright=_browser=_context=None
 
 
 async def persist(context):

@@ -1,7 +1,9 @@
 # DSM mecanic / HaynesPro în Render
 
 Consola protejată de autentificare are o intrare `DSM mecanic` separată de DSM
-operațional. Intrarea deschide portalul DSM existent într-un context izolat.
+operațional. Intrarea deschide portalul DSM existent într-un proces Chromium
+propriu, separat de browserul CDP operațional. Alte conexiuni CDP nu pot
+selecta accidental fila mecanicului ca filă DSM operațională.
 Utilizatorul introduce datele de mecanic direct în consolă.
 
 `mechanic_browser.SessionVault` păstrează criptat cookie-urile și localStorage

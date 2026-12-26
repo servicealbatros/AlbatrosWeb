@@ -138,17 +138,17 @@ async def panel():
 
 async def context(provider=None):
     global _playwright, _browser, _page, _page_id
+    if provider=='DSM mecanic':
+        if not os.getenv('ALBATROS_PROVIDER_STATE_KEY') or not os.getenv('ALBATROS_BROWSER_PROFILE_DIR'):
+            raise HTTPException(503,'Stocarea criptată pentru sesiunea de mecanic nu este configurată.')
+        from mechanic_browser import get_context
+        return await get_context(create=True)
     if _browser is None or not _browser.is_connected():
         from playwright.async_api import async_playwright
         _playwright = await async_playwright().start()
         _browser = await _playwright.chromium.connect_over_cdp('http://127.0.0.1:9222', timeout=30000)
         _provider_pages.clear()
         _page, _page_id = None, ''
-    if provider=='DSM mecanic':
-        if not os.getenv('ALBATROS_PROVIDER_STATE_KEY') or not os.getenv('ALBATROS_BROWSER_PROFILE_DIR'):
-            raise HTTPException(503,'Stocarea criptată pentru sesiunea de mecanic nu este configurată.')
-        from mechanic_browser import get_context
-        return await get_context(_browser,create=True)
     return _browser.contexts[0]
 
 

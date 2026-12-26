@@ -46,6 +46,9 @@ test('native matching rejects another vehicle, wrong units and wrong source cate
   const rows=r.rows(source(row(),row({id:'11',id_model:'101'}),row({id:'12',id_repair_type:'201'}),row({id:'13',time_value:'40 min'}),row({id:'14',typeCategory:'TRUCK'})),identity);
   assert.equal(rows.length,1);assert.equal(rows[0].technical_hours,.7);
   for(const value of [true,false,'inf','NaN',0,-2,'40 min','EUR 1.3'])assert.equal(r.hours(value),null);
+  for(const payload of [{status:1,data:1},{status:1,data:[]},{status:0,data:{}},{status:1,data:{},haynes_incomplete:1}])assert.throws(()=>r.rows(payload,identity));
+  let deep=row();for(let i=0;i<9;i++)deep={name:'Level',nodes:[deep]};
+  assert.throws(()=>r.rows({status:1,data:{repair_times_search:[deep]}},identity));
 });
 
 test('full extraction posts only native catalogue reads and sends no commercial or session data',async()=>{

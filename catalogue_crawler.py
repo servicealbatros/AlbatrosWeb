@@ -42,6 +42,9 @@ class Crawl:
         self.searches = []
 
     async def visit(self, url, supplier):
+        if supplier=='autototal':
+            from autototal_traffic import Traffic
+            Traffic().assert_ready()
         if not safe_url(url, supplier) or len(self.pages) >= 24:
             raise RuntimeError('unsafe_url_or_page_limit')
         response = await self.page.goto(url, wait_until='domcontentloaded', timeout=25000)
@@ -51,6 +54,9 @@ class Crawl:
         if not safe_url(self.page.url, supplier):
             raise RuntimeError('login_or_unapproved_redirect')
         if response and response.status in {401,403,429}:
+            if supplier=='autototal':
+                from autototal_traffic import Traffic,STOP_STATUSES
+                Traffic().trip(STOP_STATUSES[response.status])
             raise RuntimeError('supplier_access_denied_'+str(response.status))
         if await self.page.locator('input[type=password]:visible').count():
             raise RuntimeError('supplier_login_required')
@@ -104,6 +110,8 @@ async def crawler_page(browser):
 
 @browser_operation
 async def run_crawler(request_id, vin, query, seeds, output, vehicle_make=''):
+    from autototal_traffic import Traffic
+    Traffic().assert_ready()
     started = time.monotonic()
     required = _required_product_kinds(query)
     report = {'request_id':request_id,'vin':vin,'query':query,'mode':'crawler',

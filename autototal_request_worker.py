@@ -78,7 +78,7 @@ async def _cdp_call(ws, call_id: int, method: str, params: dict | None = None) -
     await ws.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
     while True:
         try:
-            raw_message = await asyncio.wait_for(ws.recv(), timeout=35)
+            raw_message = await asyncio.wait_for(ws.recv(), timeout=300 if os.getenv('ALBATROS_QUOTE_TEST_RUN_ID') else 35)
         except asyncio.TimeoutError as exc:
             raise RuntimeError(
                 f"AutoTotal nu a răspuns în 35 secunde la {method}; workerul a fost eliberat controlat."
@@ -99,6 +99,10 @@ def _autototal_target() -> dict:
 
 
 async def _evaluate(ws, call_id: int, expression: str, await_promise: bool = False):
+    # All cooperating catalogue/technical readers honor the same persisted stop.
+    # HTTP pacing for laboratory contexts is enforced at the network boundary.
+    from autototal_traffic import Traffic
+    Traffic().assert_ready()
     reply = await _cdp_call(ws, call_id, "Runtime.evaluate", {
         "expression": expression, "awaitPromise": await_promise, "returnByValue": True,
     })

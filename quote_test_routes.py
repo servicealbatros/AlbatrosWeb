@@ -54,36 +54,57 @@ class ProbeInput(BaseModel):
 
 async def run_worker(db,root,run_id,payload):
     async with LOCK:
-        if not lab.activate_run(db,run_id):return
-        batch_id=lab.read_case(db,payload['case_id'])['batch_id']
-        if batch_id in SOURCE_BARRIERS:
-            reason=SOURCE_BARRIERS[batch_id]
-            lab.finish_run(db,run_id,dict(vin=payload['vin'],status='error',stage='source_unavailable',error=reason,
-                reason=reason,history_reuse=False,parts_policy=payload.get('parts_policy','mixed'),
-                worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),skipped_provider_reads=True))
-            return
-        run_root=(root/'runs'/run_id).resolve();run_root.mkdir(parents=True,exist_ok=True)
-        (run_root/'input.json').write_text(json.dumps(payload),encoding='utf-8')
-        env=dict(os.environ)
-        for key in list(env):
-            if key.startswith(('WHATSAPP_','META_')) or key in {'OPENAI_API_KEY','ALBATROS_WORKER_RUN_TOKEN','ADMIN_API_TOKEN','RECEPTION_BRIDGE_SECRET','ALBATROS_PROVIDER_STATE_KEY'}:env.pop(key,None)
-        env.update(ALBATROS_DATA_DIR=str(run_root),ALBATROS_OFFERING_DIR=str(run_root),ROBOT_ENABLED='false')
-        proc=None
+        from autototal_traffic import Traffic, TrafficStopped
+        traffic=Traffic(root.parent)
         try:
-            from browser_resources import browser_activity
-            async with browser_activity():
-                proc=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('quote_test_worker.py')),str(run_root),
-                    env=env,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(proc.wait(),timeout=780)
-            result=json.loads((run_root/'result.json').read_text(encoding='utf-8'))
-            result=completed_result(result,proc.returncode)
-        except (Exception,asyncio.CancelledError):
-            if proc and proc.returncode is None:
-                proc.kill();await proc.wait()
-            result=dict(status='error',vin=payload['vin'],error='test_interrupted',history_reuse=False)
-        from quote_test_source_guard import BARRIERS
-        if result.get('error') in BARRIERS:SOURCE_BARRIERS[batch_id]=result['error']
-        lab.finish_run(db,run_id,result)
+            traffic.assert_ready()
+            async with traffic.case(run_id):
+                return await _run_worker(db,root,run_id,payload)
+        except TrafficStopped as exc:
+            lab.activate_run(db,run_id)
+            lab.finish_run(db,run_id,dict(vin=payload['vin'],status='error',stage='source_unavailable',
+                error=exc.reason,reason=exc.reason,history_reuse=False,
+                parts_policy=payload.get('parts_policy','mixed'),skipped_provider_reads=True))
+
+
+async def _run_worker(db,root,run_id,payload):
+    if not lab.activate_run(db,run_id):return
+    batch_id=lab.read_case(db,payload['case_id'])['batch_id']
+    if batch_id in SOURCE_BARRIERS:
+        reason=SOURCE_BARRIERS[batch_id]
+        lab.finish_run(db,run_id,dict(vin=payload['vin'],status='error',stage='source_unavailable',error=reason,
+            reason=reason,history_reuse=False,parts_policy=payload.get('parts_policy','mixed'),
+            worker_revision=os.getenv('RENDER_GIT_COMMIT','unknown'),skipped_provider_reads=True))
+        return
+    run_root=(root/'runs'/run_id).resolve();run_root.mkdir(parents=True,exist_ok=True)
+    (run_root/'input.json').write_text(json.dumps(payload),encoding='utf-8')
+    env=dict(os.environ)
+    for key in list(env):
+        if key.startswith(('WHATSAPP_','META_')) or key in {'OPENAI_API_KEY','ALBATROS_WORKER_RUN_TOKEN','ADMIN_API_TOKEN','RECEPTION_BRIDGE_SECRET','ALBATROS_PROVIDER_STATE_KEY'}:env.pop(key,None)
+    env.update(ALBATROS_DATA_DIR=str(run_root),ALBATROS_OFFERING_DIR=str(run_root),ROBOT_ENABLED='false',
+               ALBATROS_AUTOTOTAL_CONTROL_DIR=str(root.parent),ALBATROS_QUOTE_TEST_RUN_ID=run_id)
+    proc=None
+    try:
+        from browser_resources import browser_activity
+        async with browser_activity():
+            proc=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('quote_test_worker.py')),str(run_root),
+                env=env,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(proc.wait(),timeout=1500)
+        result=json.loads((run_root/'result.json').read_text(encoding='utf-8'))
+        result=completed_result(result,proc.returncode)
+    except (Exception,asyncio.CancelledError):
+        if proc and proc.returncode is None:
+            proc.kill();await proc.wait()
+        result=dict(status='error',vin=payload['vin'],error='test_interrupted',history_reuse=False)
+    from autototal_traffic import SOURCE_STOPS,Traffic
+    reasons={result.get(k) for k in ('error','reason','technical_error_category','catalogue_error_category')
+             if isinstance(result.get(k),str)}
+    reasons.update(f.get('category') for f in result.get('parts_read_failures') or [] if isinstance(f.get('category'),str))
+    barrier=next((x for x in sorted(reasons) if x in SOURCE_STOPS),None)
+    if barrier:
+        SOURCE_BARRIERS[batch_id]=barrier
+        Traffic(root.parent).trip(barrier)
+    lab.finish_run(db,run_id,result)
 
 
 def install(app,data_root,require_master):
@@ -96,6 +117,16 @@ def install(app,data_root,require_master):
     def handle(fn,*args):
         try:return fn(*args)
         except ValueError as exc:raise HTTPException(409,str(exc)) from None
+
+    def source_ready(*,queue=False):
+        from autototal_traffic import Traffic
+        state=Traffic(data_root).status()
+        if not state['allowed']:
+            raise HTTPException(409,dict(reason=state['reason'],message='AutoTotal este oprit. Este necesară verificarea explicită a sursei sau eliberarea bugetului de citiri.'))
+        if queue:
+            with lab.connect(db) as con:
+                if con.execute("SELECT 1 FROM lab_runs WHERE state IN ('queued','running') LIMIT 1").fetchone():
+                    raise HTTPException(409,'Există deja teste active; nu se adaugă un lot suprapus.')
 
     @app.get('/acuratete/teste')
     def page(request:Request):
@@ -111,11 +142,19 @@ def install(app,data_root,require_master):
     def listing(request:Request):
         access(request);value=lab.dashboard(db,preview=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true')
         value['preview']=os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true'
+        from autototal_traffic import Traffic
+        value['source_traffic']=Traffic(data_root).status()
         return JSONResponse(value,headers={'Cache-Control':'no-store'})
 
     @app.post('/api/dashboard/master/quote-tests/source/recheck')
     async def recheck_source(data:RecheckInput,request:Request):
         access(request,True)
+        from autototal_traffic import Traffic
+        import time
+        stopped=Traffic(data_root).status().get('stopped') or {}
+        if stopped.get('retry_at',0)>time.time():
+            return JSONResponse(dict(status='recheck_cooldown',previous_status=stopped['reason'],
+                retry_after_seconds=int(stopped['retry_at']-time.time())+1,status_requests=0,catalogue_queries=0))
         from browser_resources import busy_reason,browser_activity
         from quote_test_source_recovery import recheck
         async with LOCK:
@@ -125,6 +164,13 @@ def install(app,data_root,require_master):
             if busy_reason(data_root,include_queued=False):raise HTTPException(409,'Există activitate în browser; verificarea este amânată.')
             async with browser_activity():
                 value=await recheck(root,refresh_if_available=data.refresh_if_available)
+        from autototal_traffic import Traffic,SOURCE_STOPS
+        traffic=Traffic(data_root)
+        if value.get('status')=='connected':
+            if traffic.recovered(value['checked_at']):SOURCE_BARRIERS.clear()
+            else:value=dict(value,status='recovery_not_released',traffic=traffic.status())
+        elif value.get('status') in SOURCE_STOPS:
+            traffic.trip(value['status'],observed_at=value.get('checked_at'))
         return JSONResponse(value,headers={'Cache-Control':'no-store'})
 
     @app.post('/api/dashboard/master/quote-tests/reference-probe')
@@ -148,7 +194,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/source-contract')
     async def source_contract(request:Request):
-        access(request)
+        access(request);source_ready()
         from quote_test_source_contract import inspect
         source_url=None
         from urllib.parse import urlsplit
@@ -173,7 +219,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/source-capabilities')
     async def source_capabilities(case_id:str,request:Request):
-        access(request);run=handle(lab.latest_run,db,case_id)
+        access(request);source_ready();run=handle(lab.latest_run,db,case_id)
         if not run:raise HTTPException(409,'Lipsește rezultatul tehnic.')
         result=run.get('result') or {};pairs=[]
         for detail in result.get('operation_details') or []:
@@ -235,7 +281,7 @@ def install(app,data_root,require_master):
 
     @app.get('/api/dashboard/master/quote-tests/cases/{case_id}/native-facts')
     async def native_facts(case_id:str,request:Request):
-        access(request);case=handle(lab.read_case,db,case_id)
+        access(request);source_ready();case=handle(lab.read_case,db,case_id)
         from quote_test_native_facts import probe
         from browser_resources import browser_activity
         try:
@@ -280,8 +326,8 @@ def install(app,data_root,require_master):
         access(request,True)
         if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':
             raise HTTPException(409,'Previzualizare locală. Rularea din catalog va folosi sesiunile robotului în Render.')
+        source_ready(queue=True)
         run_id,payload=handle(lab.begin_run,db,case_id)
-        SOURCE_BARRIERS.pop(handle(lab.read_case,db,case_id)['batch_id'],None)
         background_tasks.add_task(run_worker,db,root,run_id,payload)
         return JSONResponse({'run_id':run_id,'state':'queued'},status_code=202)
 
@@ -303,7 +349,7 @@ def install(app,data_root,require_master):
         access(request,True)
         if os.getenv('ALBATROS_QUOTE_LAB_PREVIEW')=='true':raise HTTPException(409,'Previzualizare locală. Rularea din catalog se face în Render.')
         with lab.connect(db) as con:ids=[r[0] for r in con.execute('SELECT id FROM lab_cases WHERE batch_id=?',(batch_id,))]
-        SOURCE_BARRIERS.pop(batch_id,None)
+        source_ready(queue=True)
         queued=[];skipped=[]
         for ident in ids:
             try:run_id,payload=lab.begin_run(db,ident)

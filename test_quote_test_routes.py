@@ -32,14 +32,33 @@ class RouteTests(TestCase):
             response=self.client.post(endpoint,json={},headers=self.mutate)
             self.assertEqual(response.status_code,200);check.assert_awaited_once();worker.assert_not_awaited()
 
-    def test_explicit_rerun_clears_only_the_selected_batch_source_barrier(self):
+    def test_rerun_does_not_erase_a_supplier_barrier(self):
         from quote_test_routes import SOURCE_BARRIERS
+        from autototal_traffic import Traffic
         batch=lab.create_batch(self.db);ident=lab.add_case(self.db,batch,fixture())
+        Traffic(self.root).trip('provider_access_blocked')
         with patch.dict(SOURCE_BARRIERS,{batch:'provider_access_blocked','OTHER':'provider_access_blocked'},clear=True),\
              patch('quote_test_routes.run_worker',new_callable=AsyncMock):
             response=self.client.post('/api/dashboard/master/quote-tests/cases/'+ident+'/run',json={},headers=self.mutate)
-            self.assertEqual(response.status_code,202)
-            self.assertNotIn(batch,SOURCE_BARRIERS);self.assertIn('OTHER',SOURCE_BARRIERS)
+            self.assertEqual(response.status_code,409)
+            self.assertIn(batch,SOURCE_BARRIERS);self.assertIn('OTHER',SOURCE_BARRIERS)
+
+    def test_only_verified_session_recheck_releases_global_stop(self):
+        from autototal_traffic import Traffic
+        import time
+        Traffic(self.root).trip('provider_access_blocked')
+        with patch('quote_test_source_recovery.recheck',new_callable=AsyncMock,
+                   return_value={'status':'connected','checked_at':time.time()+1}):
+            response=self.client.post('/api/dashboard/master/quote-tests/source/recheck',json={},headers=self.mutate)
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(Traffic(self.root).status()['allowed'])
+
+    def test_another_batch_cannot_queue_while_one_is_active(self):
+        a=lab.create_batch(self.db);ident=lab.add_case(self.db,a,fixture());lab.begin_run(self.db,ident)
+        b=lab.create_batch(self.db);other=lab.add_case(self.db,b,fixture())
+        with patch('quote_test_routes.run_worker',new_callable=AsyncMock) as worker:
+            response=self.client.post('/api/dashboard/master/quote-tests/cases/'+other+'/run',json={},headers=self.mutate)
+            self.assertEqual(response.status_code,409);worker.assert_not_awaited()
 
     def test_partial_checkpoint_cannot_be_a_successful_completed_run(self):
         partial=dict(status='needs_review',stage='parts_catalogue',part_candidates=[{'part_code':'SYNTHETIC'}])

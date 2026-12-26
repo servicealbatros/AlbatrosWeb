@@ -194,6 +194,12 @@ def probe_browser(keep_provider_tabs=False):
         from provider_sessions import provider_url
         provider_names = {'dsm': 'DSM', 'autototal': 'AutoTotal', 'intercars': 'Inter Cars'}
         for name, url in public_pages:
+            if name == 'autototal':
+                from autototal_traffic import Traffic
+                traffic=Traffic().status()
+                if not traffic['allowed']:
+                    reachability[name]={'paused':True,'reason':traffic['reason'],'authenticated':False}
+                    continue
             page = next((p for p in context.pages if not p.is_closed()
                          and provider_url(provider_names[name], p.url)), None) if keep_provider_tabs else None
             existing = page is not None

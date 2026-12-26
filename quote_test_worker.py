@@ -115,6 +115,10 @@ async def execute(root):
     data=json.loads((root/'input.json').read_text(encoding='utf-8'))
     from quote_test_native_cache import NativeReads
     native_reads=NativeReads(root/'native-source-snapshots',data)
+    from autototal_traffic import Traffic, NetworkGuard
+    traffic=Traffic()
+    traffic.assert_ready()
+    network_guard=NetworkGuard(traffic,os.getenv('ALBATROS_QUOTE_TEST_RUN_ID') or root.name)
     if data.get('history_reuse') is not False:raise ValueError('Independent intake required')
     parts_policy=data.get('parts_policy','mixed')
     if parts_policy not in {'mixed','oe_only'}:raise ValueError('Unknown parts policy')
@@ -139,12 +143,12 @@ async def execute(root):
     async def technical_from(identity):
         checkpoint('technical_catalogue')
         try:
-            technical=await asyncio.wait_for(read_technical(1,identity,data['vin']),timeout=45)
+            technical=await asyncio.wait_for(read_technical(1,identity,data['vin']),timeout=90)
             result['operations']=technical.get('operations') or []
             checkpoint('technical_detail')
             from quote_test_planner import extract
             proposal=await asyncio.wait_for(extract(read_technical,identity,data['vin'],data['query'],
-                result['operations'],data.get('operation_reference')),timeout=90)
+                result['operations'],data.get('operation_reference')),timeout=240)
             result['source_evidence']['hours_reference']=proposal.pop('hours_reference')
             result.update(proposal)
             from quote_test_demand import manifest as demand_manifest
@@ -166,15 +170,17 @@ async def execute(root):
         state['cookies']=[c for c in state['cookies'] if c['domain'].lstrip('.') in {'eoriginal.ro','www3.eoriginal.ro'}]
         state=provider_state(state)
         checkpoint('isolated_context')
-        isolated=await browser.new_context(storage_state=state);state=None
+        isolated=await browser.new_context(storage_state=state,service_workers='block');state=None
         try:
             result['browser_isolation_policy']='Provider cookies only; no local/session storage, IndexedDB, commercial history or reference documents copied.'
             blocked=set()
             async def guard(route):
                 req=route.request
-                if not allowed(req.method,req.url,req.resource_type):
+                if req.resource_type in {'image','font','media'}:
+                    await route.abort()
+                elif not allowed(req.method,req.url,req.resource_type):
                     blocked.add((req.method,urlsplit(req.url).path));blocked_diagnostics(blocked);await route.abort()
-                else:await route.continue_()
+                else:await network_guard.forward(route)
             await isolated.route('**/*',guard)
             checkpoint('catalogue_page')
             page=await isolated.new_page()
@@ -190,7 +196,7 @@ async def execute(root):
                     checkpoint(result['stage'])
                 except Exception:pass
             page.on('response',catalogue_response)
-            await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=30000)
+            await page.goto('https://www3.eoriginal.ro/',wait_until='domcontentloaded',timeout=90000)
             source_error=await page_state(page)
             if source_error:
                 result.update(status='error',error=source_error,reason=source_error,parts_status='source_unavailable')
@@ -271,6 +277,7 @@ async def execute(root):
             else:
                 result['source_evidence']['vehicle_identity_verified']=True
                 await technical_from(identity_file)
+            traffic.assert_ready()
             # Parts cannot hold the already captured technical result hostage.
             checkpoint('parts_catalogue')
             from quote_test_parts import read_parts
@@ -286,7 +293,7 @@ async def execute(root):
             private_identity=dict(payload,_vin_context=vin_context,_native_articles=native_articles,_component_manifest=result.get('operation_component_manifest') or [],
                                   _timing_family=timing_family(result.get('operation_plan') or []))
             try:
-                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic,parts_policy=parts_policy),timeout=410)
+                parts=await asyncio.wait_for(read_parts(auto,private_identity,data['vin'],data['query'],parts_checkpoint,parts_diagnostic,parts_policy=parts_policy),timeout=720)
                 result.update(parts_status=parts['status'],catalogue_status=parts['status'],
                     scope_coverage=parts['scope'],parts_read_failures=parts.get('read_failures') or [],
                     identified_oe_candidates=parts.get('identified_oe_candidates') or [])
@@ -307,6 +314,10 @@ async def execute(root):
             if blocked:result['read_limitations']='Unele citiri nu sunt încă validate pentru modul de test.'
             checkpoint('completed')
         finally:
+            result['provider_traffic']=network_guard.summary()
+            if network_guard.reason:
+                result.update(status='error',error=network_guard.reason,reason=network_guard.reason,
+                              stage='source_unavailable',candidate_policy_unfinished=True)
             blocked_diagnostics(blocked if 'blocked' in locals() else set())
             await isolated.close()
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
@@ -329,10 +340,12 @@ def main():
                 result['catalogue_status']=captured.get('status')
                 result['part_candidates']=part_candidates(captured.get('products') or [])
                 result['catalogue_error_category']=failure_category(captured.get('message')) if captured.get('status')=='error' else None
+        from autototal_traffic import TrafficStopped
+        reason=exc.reason if isinstance(exc,TrafficStopped) else (result.get('provider_traffic') or {}).get('stopped_reason') or 'catalogue_read_failed'
         result.update(status='error',vin=data['vin'],history_reuse=False,
-            error='catalogue_read_failed',exception_type=type(exc).__name__,
+            error=reason,exception_type=type(exc).__name__,
             locations=[dict(file=Path(f.filename).name,line=f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-5:]],
-            message='Citirea catalogului nu s-a încheiat. Verifică sesiunea și reîncearcă.')
+            message='Citirea catalogului s-a oprit. Verifică starea sursei și limitele înaintea reluării manuale.')
         (root/'result.json').write_text(json.dumps(result),encoding='utf-8')
         return 1
     return 0

@@ -21,6 +21,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         page.goto.assert_not_awaited();response.dispose.assert_awaited_once()
         self.assertNotIn('203.0.113.8',json.dumps(result));self.assertEqual(result['catalogue_queries'],0)
 
+    async def test_explicit_recheck_after_restart_keeps_blank_tab_offline_when_still_banned(self):
+        page,response=native_page('IP blocked',403);page.url='about:blank'
+        result=await check_page(page,owned_blank=True)
+        self.assertEqual(result['status'],'provider_access_blocked')
+        page.goto.assert_not_awaited();page.request.get.assert_awaited_once()
+
     async def test_untrusted_redirect_is_not_followed(self):
         page,response=native_page('',302,{'location':'https://other.invalid/login'})
         result=await check_page(page)

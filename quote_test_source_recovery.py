@@ -24,7 +24,7 @@ def result_status(status,checked_at,**fields):
         next_recheck_at=checked_at+RECHECK_INTERVAL,catalogue_queries=0,**fields)
 
 
-async def check_page(page,*,refresh_if_available=True):
+async def check_page(page,*,refresh_if_available=True,owned_blank=False):
     """One canonical HTTP read, disposing the response even on failure."""
     from provider_sessions import authenticated,active_verification
     stamp=time.time();response=None
@@ -52,7 +52,7 @@ async def check_page(page,*,refresh_if_available=True):
             status='unverified'
         # Refresh only the already-owned home/login tab after the response no
         # longer contains a restriction. Preserve supplier document tabs.
-        if refresh_if_available and trusted_home(page.url):
+        if refresh_if_available and (trusted_home(page.url) or owned_blank and page.url=='about:blank'):
             result['page_refreshed']=True
             await page.goto(LOGIN if status=='provider_authentication_required' else HOME,
                 wait_until='domcontentloaded',timeout=20000)
@@ -83,7 +83,16 @@ async def recheck(root,*,refresh_if_available=True):
         async with async_playwright() as pw:
             browser=await pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=10000)
             page=next((p for c in browser.contexts for p in c.pages if not p.is_closed() and trusted_home(p.url)),None)
-            result=await check_page(page,refresh_if_available=refresh_if_available) if page else result_status('provider_home_tab_missing',stamp,status_requests=0)
+            owned_blank=False
+            if page is None and browser.contexts:
+                # Startup keeps a banned provider offline. Only this explicit
+                # operator recheck may prepare a replacement tab. The first
+                # provider read is still canonical HOME, never a VIN search.
+                page=await browser.contexts[0].new_page();owned_blank=True
+            try:
+                result=await check_page(page,refresh_if_available=refresh_if_available,owned_blank=owned_blank) if page else result_status('provider_home_tab_missing',stamp,status_requests=0)
+            finally:
+                if owned_blank and page.url=='about:blank':await page.close()
     except Exception as exc:result=result_status('provider_unavailable',stamp,status_requests=0,error_type=type(exc).__name__)
     path.write_text(json.dumps(result),encoding='utf-8')
     return result

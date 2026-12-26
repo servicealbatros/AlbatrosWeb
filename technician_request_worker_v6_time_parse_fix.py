@@ -1208,6 +1208,9 @@ async def _autototal_repair_times(request_id: int, offer_result_path: str,
         return None
     if not type_id:
         return None
+    from autototal_traffic import Traffic
+    if not Traffic().status()['allowed']:
+        return None
     targets = json.load(urlopen(f"{CDP_URL}/json", timeout=5))
     target = next((x for x in targets if x.get("type") == "page" and "eoriginal.ro" in x.get("url", "")), None)
     if not target:

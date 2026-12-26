@@ -301,6 +301,14 @@ class ProviderSessionKeeper:
             try:
                 state = {'auto_login_configured': vault.path.exists(), 'status': 'tab_missing', 'checked_at': time.time()}
                 state.update(self.keepalive_health.get(provider, {}))
+                if provider == 'AutoTotal':
+                    from autototal_traffic import Traffic
+                    traffic=Traffic().status()
+                    if not traffic['allowed']:
+                        state['status']=traffic['reason']
+                        state['automatic_recovery_paused']=True
+                        result[provider]=state
+                        continue
                 if provider == 'Haynes':
                     state['status'] = 'standby'
                     result[provider] = state

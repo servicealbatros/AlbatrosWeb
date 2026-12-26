@@ -23,6 +23,8 @@ async def _responsive(target):
         return False
 
 async def ensure_autototal_responsive():
+    from autototal_traffic import Traffic
+    Traffic().assert_ready()
     targets=json.load(urlopen('http://127.0.0.1:9222/json/list',timeout=3))
     recovered=[]
     for target in targets:

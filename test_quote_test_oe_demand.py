@@ -95,8 +95,8 @@ class Reads(unittest.IsolatedAsyncioTestCase):
         tree=dict(categs=[dict(t='Motor',c=[dict(i=str(i),t='Garnitura ulei '+str(i)) for i in range(20)])])
         async def read(ws,ident,expression,await_promise):
             self.assertNotIn('getArticles',expression);self.assertIn('getSubCategs',expression)
-            # Last requested batch exposes the generic label, not a SKU.
-            return json.dumps([dict(category_id='19',result={'135':'Inel etansare, surub drena ulei'})] if ident>=9213 else [])
+            # A native metadata response exposes a generic label, not a SKU.
+            return json.dumps({'135':'Inel etansare, surub drena ulei'} if ident>=9213 else {})
         native=SimpleNamespace(_standard_categories=AsyncMock(return_value=tree),_post_helper_js=lambda:'nativePost',_evaluate=AsyncMock(side_effect=read))
         labels,diag=await resolve_labels(native,None,'1',manifest())
         self.assertEqual(labels[135],'Inel etansare, surub drena ulei')

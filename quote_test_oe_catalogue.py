@@ -43,7 +43,8 @@ RULES={
 }
 
 def positive_timing_family(candidates):
-    found={family(p.get('requested_item')) for p in candidates if p.get('match')==1 and p.get('vin_exact') is True
+    from quote_test_oe_evidence import application_verified
+    found={family(p.get('requested_item')) for p in candidates if application_verified(p)
            and family(p.get('requested_item')) in {'timing_belt','timing_chain'}}
     return next(iter(found)).split('_',1)[1] if len(found)==1 else None
 
@@ -101,7 +102,7 @@ async def full_group(auto,ws,payload,target,call_id):
             errors.append(dict(unit_index=i,exception=type(exc).__name__));read_count+=1;continue
         read_count+=1
         details=(image or {}).get('repere')
-        if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),attributes=unit.get('attributes') or [],details=details))
+        if isinstance(details,list):group['units'].append(dict(name=unit.get('name'),filter=unit.get('filter'),attributes=unit.get('attributes') or [],details=details))
     return dict(groups=[group],read_diagnostics=dict(available_units=len(units),read_units=read_count,
         truncated=read_count<len(units),failed_units=errors))
 

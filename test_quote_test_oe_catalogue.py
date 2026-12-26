@@ -28,13 +28,14 @@ class LinkedOeTests(unittest.TestCase):
         self.assertEqual([r['group_id'] for r in targets],[2])
         self.assertNotIn('engine_oil',{family(p['requested_item']) for p in plan})
 
-    def test_timing_can_be_resolved_independently_only_from_one_positive_oe_family(self):
-        chain=dict(requested_item='kit distribuție pe lanț',vin_exact=True,match=1)
-        belt=dict(requested_item='kit distribuție pe curea',vin_exact=True,match=0)
+    def test_timing_requires_explicit_applicability_not_a_search_group_hit(self):
+        evidence=dict(source_catalogue_reference=True,catalogue_context_bound=True,component_name_verified=True)
+        chain=dict(evidence,requested_item='kit distribuție pe lanț',native_applicability='FULLY',match=0)
+        belt=dict(evidence,requested_item='kit distribuție pe curea',native_applicability='PARTIAL',match=1)
         self.assertEqual(positive_timing_family([chain,belt]),'chain')
-        belt['match']=1
+        belt['native_applicability']='FULLY'
         self.assertIsNone(positive_timing_family([chain,belt]))
-        self.assertIsNone(positive_timing_family([dict(chain,match=0)]))
+        self.assertIsNone(positive_timing_family([dict(chain,native_applicability='NOT_EXPOSED',match=1)]))
     def test_timing_heading_is_replaced_by_real_linked_leaves(self):
         tree=dict(categs=[node(1,'Curea distributie',0,[node(2,'Curea distributie/ Set'),node(3,'Set curea de distributie')])])
         query='distributie pe curea';plan=scoped_plan(query,[])

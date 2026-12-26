@@ -689,7 +689,7 @@ def _oe_vin_targets(query: str) -> list[dict]:
 
 async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                                       query: str, call_id: int = 700, *, targets=None,
-                                      on_candidates=None, read_diagnostics=None) -> list[dict]:
+                                      on_candidates=None, read_diagnostics=None,reference_only=False) -> list[dict]:
     """Read exact OE codes from the VIN graphical catalogue, without TecDoc."""
     lx_rows = list((identification.get("lx_catalog") or {}).values())
     if not lx_rows:
@@ -699,6 +699,8 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
     ssd = str(lx.get("ssd") or "")
     if not catalog or not ssd:
         return []
+    if reference_only:
+        from quote_test_oe_evidence import reference_evidence
     found, seen = [], set()
     # Several requested parts often share one graphical catalogue group. Read
     # that group once and apply every axle-specific target to the same snapshot;
@@ -823,6 +825,8 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
                         "catalog_notes": catalog_notes,
                         "match": int(detail.get("match") or 0),
                         "source": "AutoTotal catalog OE după VIN",
+                        **(reference_evidence(detail,unit,context_bound=len(lx_rows)==1)
+                           if reference_only else {}),
                     })
         if on_candidates is not None:
             # A later slow diagram must not erase already parsed native codes.
@@ -833,9 +837,9 @@ async def _discover_oe_vin_candidates(ws, identification: dict, vin: str,
 async def _standard_categories(ws, type_id: str, call_id: int) -> dict:
     script = """(async()=>{
       const post=%s;
-      const r=await post('/car/getCategs',{typeID:%s});
+      const r=await post('/car/getCategs',%s);
       return JSON.stringify(r?.data?.result||{});
-    })()""" % (_post_helper_js(), json.dumps(str(type_id)))
+    })()""" % (_post_helper_js(), json.dumps(dict(typeID=str(type_id))))
     return _json_value(await _evaluate(ws, call_id, script, True), {})
 
 

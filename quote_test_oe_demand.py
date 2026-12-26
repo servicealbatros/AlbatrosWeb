@@ -65,15 +65,16 @@ async def resolve_labels(auto,ws,type_id,manifest,call_id=9200,max_reads=32,budg
     selected=leaves[:max_reads]
     for offset in range(0,len(selected)):
         if wanted<=set(labels) or time.monotonic()-started>=budget:break
-        batch=selected[offset:offset+1]
         if offset:await asyncio.sleep(.25)
-        expression="""(async()=>{const post=%s;return JSON.stringify(await Promise.all(%s.map(async row=>{
-          try{const r=await post('/car/getSubCategs',{typeID:%s,categ:row.category_id},{timeout:5000});
-            return {category_id:row.category_id,result:r.data?.result||{}};
-          }catch(e){return {category_id:row.category_id,error:'metadata_read_failed'};}
-        })));})()"""%(auto._post_helper_js(),json.dumps(batch),json.dumps(str(type_id)))
-        raw=await auto._evaluate(ws,call_id+offset+1,expression,True)
-        values=json.loads(raw) if isinstance(raw,str) else raw
+        category=selected[offset]['category_id']
+        expression="""(async()=>{const post=%s;const r=await post('/car/getSubCategs',%s,{timeout:5000});
+          return JSON.stringify(r.data?.result||{});})()"""%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id),categ=category)))
+        try:
+            raw=await auto._evaluate(ws,call_id+offset+1,expression,True)
+            parsed=json.loads(raw) if isinstance(raw,str) else raw
+            values=[dict(category_id=category,result=parsed)]
+        except Exception:
+            values=[dict(category_id=category,error='metadata_read_failed')]
         for row in values if isinstance(values,list) else []:
             result=row.get('result') or {};found={}
             if isinstance(result,dict):

@@ -25,7 +25,7 @@ def propose_oe_parts(candidates):
     """Retain every source alternative; never pick an OE code lexically."""
     groups={}
     for index,p in enumerate(candidates):
-        if p.get('brand')!='OE' or not p.get('vin_exact_oe_cross_reference') or not p.get('part_code'):continue
+        if p.get('brand')!='OE' or not (p.get('native_oe_reference') or p.get('vin_exact_oe_cross_reference')) or not p.get('part_code'):continue
         group=(p.get('requested_item') or p.get('name'),p.get('position'),p.get('side'))
         groups.setdefault(group,[]).append((index,p))
     output=[]
@@ -35,9 +35,12 @@ def propose_oe_parts(candidates):
             output.append(dict(candidate_index=index,code=p['part_code'],manufacturer='OE',name=group[0],
                 position=group[1],side=group[2],quantity=None,unit=None,
                 quantity_confirmed=False,unit_confirmed=False,oe_code=p.get('oe_code') or p['part_code'],
-                vin_cross_reference=True,application_review_required=True,
+                vin_cross_reference=bool(p.get('vin_exact_oe_cross_reference')),application_review_required=True,
+                native_applicability=p.get('native_applicability') or 'NOT_EXPOSED',
+                native_filter_pending=p.get('native_filter_pending') or [],
+                query_group_match=p.get('query_group_match'),
                 oe_selection_status='single_source_reference' if len(unique_codes)==1 else 'source_alternatives_require_selection',
-                selection_basis='Native positive VIN/OE diagram match; all alternatives retained; no aftermarket ranking',
+                selection_basis='Scoped native OE catalogue reference; group match is not fitment; all alternatives retained',
                 catalog_notes=p.get('catalog_notes') or []))
     return output
 

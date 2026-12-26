@@ -43,7 +43,10 @@ class NativeReads:
         if not read:return None
         path,payload=read
         if payload.get('vin') and str(payload['vin']).upper()!=self.vin.upper():return None
-        return digest([self.binding,path,payload])
+        # A caller may project .result.engOil while another requests the full
+        # result for the same endpoint/payload. Those answers cannot share a
+        # cache entry just because the HTTP request is identical.
+        return digest([self.binding,path,payload,expression])
 
     def get(self,expression):
         key=self.key(expression)
@@ -73,7 +76,7 @@ class NativeReads:
     def summary(self):return dict(records=self.records,bytes=self.used_bytes,cache_hits=self.hits,
         binding_sha256=self.binding,kind='native_technical_responses_only')
 
-    def remember_identity(self,value):
+    def remember_identity(self,value,request_expression=None):
         """Keep the verified native VIN response for offline fact inspection.
 
         This response is never memoized: VIN search may also establish the
@@ -81,8 +84,16 @@ class NativeReads:
         """
         from urllib.parse import urlsplit,unquote
         link=urlsplit(str(value.get('link') or '')) if isinstance(value,dict) else None
-        if (not link or link.hostname!='www3.eoriginal.ro' or not self.vin
-                or self.vin.upper() not in unquote(link.path).upper()
+        requested=None
+        if request_expression:
+            match=re.search(r'''\bpost\(\s*['"]/search/searchVin['"]\s*,\s*\{\s*(?:vin|"vin"|'vin')\s*:\s*''',request_expression)
+            if match:
+                try:requested,_=json.JSONDecoder().raw_decode(request_expression,match.end())
+                except ValueError:pass
+        bound=bool(self.vin and (isinstance(requested,str) and requested.upper()==self.vin.upper()
+                    or link and self.vin.upper() in unquote(link.path).upper()))
+        if (not link or link.scheme!='https' or link.hostname!='www3.eoriginal.ro'
+                or not link.path.startswith('/auto/vin/') or not bound
                 or not isinstance(value.get('td_catalog'),dict) or not isinstance(value.get('lx_catalog'),dict)):
             return
         record=dict(source_path='/search/searchVin',request={'vin':'[VIN bound to frozen input]','return_car':1},

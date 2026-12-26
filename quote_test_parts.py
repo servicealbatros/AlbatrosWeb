@@ -9,13 +9,16 @@ from urllib.parse import urlsplit
 from quote_test_scope import scoped_plan,coverage,intents,clean_code,allowed_part
 
 def oe_identification(row):
-    """Keep positively matched source OE references independently of prices."""
+    """Keep scoped native references; search-group hits never prove fitment."""
+    from quote_test_oe_evidence import is_reference,application_verified
     code=clean_code(row.get('manufacturer_ref'))
-    if row.get('vin_exact') is not True or row.get('match')!=1 or not code:return None
+    native=is_reference(row)
+    legacy=row.get('vin_exact') is True and row.get('match')==1 and not row.get('source_catalogue_reference')
+    if not code or not (native or legacy):return None
     return dict(row,manufacturer_ref=code,brand='OE',price_ron=None,price=None,
-        price_status='not_returned',vin_exact_oe_cross_reference=True,
+        price_status='not_returned',vin_exact_oe_cross_reference=application_verified(row),native_oe_reference=True,
         requires_human_review=True,quantity_confirmed=False,unit_confirmed=False,
-        identification_only=True,source='AutoTotal VIN/OE diagram; price not yet returned')
+        identification_only=True,source='AutoTotal OE catalogue reference; applicability requires independent evidence')
 
 def oe_only_product(row):
     """Native positive VIN/OE evidence; no aftermarket article or guessed qty."""
@@ -92,7 +95,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
         if type_id and (not oe_only or requested&FLUID_IDS):
             await standard_page(10)
             if requested&FLUID_IDS:
-                expression="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',{typeID:%s})).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(str(type_id)))
+                expression="(async()=>{const post=%s;return JSON.stringify((await post('/car/capacitati-umplere',%s)).data?.result||{});})()"%(auto._post_helper_js(),json.dumps(dict(typeID=str(type_id))))
                 raw=await bounded('compartment_capacities',lambda:auto._evaluate(ws,90,expression,True),20,'{}')
                 try:raw=json.loads(raw) if isinstance(raw,str) else raw
                 except ValueError:raw={}
@@ -143,7 +146,7 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
             valid=[p for row in rows if allowed_part(row['requested_item'],part_query,plan)
                 and (p:=oe_only_product(row)) is not None]
             await keep(valid)
-        reader_options=dict(on_candidates=checkpoint_oe,read_diagnostics=diagram_reads) if oe_only else {}
+        reader_options=dict(on_candidates=checkpoint_oe,read_diagnostics=diagram_reads,reference_only=True) if oe_only else {}
         candidates=await bounded('vin_oe_diagrams',lambda:auto._discover_oe_vin_candidates(ws,context,vin,part_query,400,
             **reader_options,**({'targets':oe_targets} if oe_targets is not None else {})),140,[])
         if oe_only:
@@ -159,10 +162,14 @@ async def read_parts(auto,identity,vin,query,on_products,diagnostic,*,parts_poli
                 plan=scoped_plan(part_query,auto._independent_plan(part_query),resolved_timing_family=resolved)+associated
                 candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_') or family(p['requested_item'])=='timing_'+resolved]
             else:
-                candidates=[p for p in candidates if not (family(p['requested_item']) or '').startswith('timing_')]
+                # Preserve both source families for review, without selecting
+                # a belt/chain repair from a search-group membership flag.
+                for p in candidates:
+                    if (family(p['requested_item']) or '').startswith('timing_'):
+                        p['requires_human_review']=True;p['timing_family_unconfirmed']=True
         if oe_only and oe_targets is not None:
             from quote_test_oe_catalogue import full_targets
-            present={family(p['requested_item']) for p in candidates if p.get('match')==1}
+            present={family(p['requested_item']) for p in candidates if oe_only_product(p) is not None}
             missing=({family(p['requested_item']) for p in plan}-present)|{family(p['requested_item']) for p in plan if (family(p['requested_item']) or '').startswith('timing_')}
             fallback=await bounded('vin_oe_original_categories',lambda:full_targets(auto,ws,context,vin,plan,missing),25,[])
             if fallback:

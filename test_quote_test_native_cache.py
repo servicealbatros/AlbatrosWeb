@@ -6,6 +6,24 @@ def read(path='/car/get-lcar-categ',payload=None):
     return "(async()=>{const post=()=>{};return JSON.stringify((await post('%s',%s)).data.result)})()"%(path,json.dumps(payload or dict(g_id=1,vin='SYNTHETIC')))
 
 class CacheTests(unittest.TestCase):
+    def test_different_response_projections_cannot_share_a_cache_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache=NativeReads(tmp,dict(vin='SYNTHETIC'))
+            full=read('/car/capacitati-umplere',dict(typeID='1'))
+            oil=full.replace('.data.result)', '.data.result.engOil)')
+            cache.remember(full,json.dumps(dict(engOil={'capacity':5},gearbox={'capacity':7})))
+            self.assertFalse(cache.get(oil)[0]);self.assertTrue(cache.get(full)[0])
+
+    def test_opaque_vehicle_links_can_be_bound_to_a_literal_vin_request_without_replaying_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache=NativeReads(tmp,dict(vin='SYNTHETIC'))
+            value=dict(link='https://www3.eoriginal.ro/auto/vin/opaque-internal-id',td_catalog={},lx_catalog={})
+            expression="post('/search/searchVin',{vin:\"SYNTHETIC\",return_car:1})"
+            cache.remember_identity(value,expression)
+            self.assertEqual(cache.summary()['records'],1)
+            cache.remember_identity(value,expression.replace('SYNTHETIC','OTHER'))
+            self.assertEqual(cache.summary()['records'],1)
+
     def test_native_vin_facts_are_saved_without_replacing_live_vin_context_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache=NativeReads(tmp,dict(vin='SYNTHETIC'))

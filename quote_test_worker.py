@@ -49,6 +49,8 @@ def part_candidates(products):
                  requires_human_review=p.get('requires_human_review'),
                  pack_liters=p.get('pack_liters'),technical_liters=p.get('technical_liters'),
                  vin_exact_oe_cross_reference=p.get('vin_exact_oe_cross_reference'),
+                 native_oe_reference=p.get('native_oe_reference'),native_applicability=p.get('native_applicability'),
+                 native_filter_pending=p.get('native_filter_pending'),query_group_match=p.get('query_group_match'),
                  price_ron=p.get('price_ron'),quantity_source=p.get('quantity_source'),
                  catalog_notes=p.get('catalog_notes'),
                  native_article=p.get('native_article'),structured_identity_status=p.get('structured_identity_status'),
@@ -229,8 +231,9 @@ async def execute(root):
                     except (ValueError,TypeError,AttributeError):pass
                 if '/search/searchVin' in expression:
                     captured=identity_response(value)
-                    if captured:native_reads.remember_identity(captured)
+                    if captured:native_reads.remember_identity(captured,expression)
                     if captured:vin_context=captured;vin_read_at=time.monotonic()
+                result['native_source_snapshots']=native_reads.summary()
                 return value
             auto._evaluate=observed
             captured_products={}
